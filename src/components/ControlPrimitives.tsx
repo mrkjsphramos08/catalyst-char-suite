@@ -5,9 +5,11 @@ export const SidebarSection: React.FC<{
   action?: React.ReactNode;
   children: React.ReactNode;
 }> = ({ title, action, children }) => (
-  <div className="py-3.5 border-b border-[#E2E4E9] last:border-b-0 space-y-2.5">
+  <div className="p-3 border-b border-[#E4E4E0] last:border-b-0 space-y-2.5">
     <div className="flex items-center justify-between gap-2">
-      <h3 className="text-xs font-semibold text-[#111318] tracking-tight">{title}</h3>
+      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#575753]">
+        {title}
+      </h3>
       {action}
     </div>
     {children}
@@ -40,7 +42,7 @@ export const NumericSlider: React.FC<NumericSliderProps> = ({
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
-        <label htmlFor={id} className="text-xs text-[#5A6070]">
+        <label htmlFor={id} className="text-xs text-[#575753]">
           {label}
         </label>
         <div className="flex items-center gap-1">
@@ -55,10 +57,10 @@ export const NumericSlider: React.FC<NumericSliderProps> = ({
               const v = Number(e.target.value);
               if (Number.isFinite(v)) onChange(v);
             }}
-            className="w-[74px] px-1.5 py-0.5 text-right font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+            className="w-[70px] h-7 px-1.5 text-right font-mono tabular-nums text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
           />
           {unit && (
-            <span className="font-mono text-[11px] text-[#5A6070] min-w-[24px]">
+            <span className="font-mono text-[10px] text-[#8A8A84] min-w-[22px]">
               {unit}
             </span>
           )}
@@ -143,17 +145,21 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   ariaLabel,
+  autoWidth = false,
 }: {
   options: SegmentedOption<T>[];
   value: T;
   onChange: (val: T) => void;
   ariaLabel: string;
+  autoWidth?: boolean;
 }) {
   return (
     <div
       role="group"
       aria-label={ariaLabel}
-      className="flex p-0.5 bg-[#F0F1F4] border border-[#E2E4E9] rounded-md gap-0.5"
+      className={`${
+        autoWidth ? 'inline-flex' : 'flex'
+      } p-0.5 bg-[#EFEFEC] border border-[#D4D4CE] rounded gap-0.5`}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -163,10 +169,12 @@ export function SegmentedControl<T extends string>({
             type="button"
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
-            className={`flex-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap truncate ${
+            className={`${
+              autoWidth ? 'px-2.5' : 'flex-1 px-2 truncate'
+            } h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap flex items-center justify-center ${
               active
-                ? 'bg-white text-[#111318] border border-[#E2E4E9]'
-                : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                ? 'bg-[#18181B] text-white'
+                : 'text-[#575753] hover:text-[#141413] hover:bg-white/60'
             }`}
           >
             {opt.label}
@@ -186,12 +194,24 @@ export const InlineNotice: React.FC<{
     tone === 'error'
       ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
       : tone === 'warning'
-      ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
-      : 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]';
+      ? 'bg-[#FAFAF9] border-[#D4D4CE] text-[#575753]'
+      : 'bg-[#F7F7F5] border-[#E4E4E0] text-[#575753]';
+  const dotColor =
+    tone === 'error' ? '#C81E1E' : tone === 'warning' ? '#B45309' : '#575753';
   return (
-    <div role={tone === 'error' ? 'alert' : 'status'} className={`px-3 py-2 text-xs border rounded ${styles}`}>
-      <span className="font-semibold">{title}: </span>
-      <span>{message}</span>
+    <div
+      role={tone === 'error' ? 'alert' : 'status'}
+      className={`px-3 py-1.5 text-xs border rounded flex items-center gap-2 ${styles}`}
+    >
+      <span
+        className="w-1.5 h-1.5 rounded-full shrink-0"
+        style={{ backgroundColor: dotColor }}
+        aria-hidden="true"
+      />
+      <span>
+        <span className="font-semibold text-[#141413]">{title}: </span>
+        <span>{message}</span>
+      </span>
     </div>
   );
 };

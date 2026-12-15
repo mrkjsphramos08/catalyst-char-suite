@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
   RAMAN_PRESETS,
@@ -38,66 +38,81 @@ import {
   InlineNotice,
   NumericSlider,
   SegmentedControl,
-  SidebarSection,
 } from '../components/ControlPrimitives';
+import {
+  AnalysisDock,
+  InlineEmptyBar,
+  InspectorAccordion,
+  ModuleWorkbench,
+  PinnedDatasetHeader,
+} from '../components/WorkbenchLayout';
+import { useWorkspace } from '../context/WorkspaceContext';
+import { findTopRruffMatchLabel, type RamanDatasetSlot } from '../utils/workspace';
 
-interface RamanDatasetSlot {
-  id: string;
-  label: string;
-  presetId: string | null;
-  uploaded: UploadedDataset | null;
-  points: Point2D[];
-}
-
-const SERIES_COLORS = ['#1D4ED8', '#B45309', '#0F766E'];
+const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 const DECONV_SUBPEAK_COLORS = ['#0F766E', '#B45309', '#6D28D9'];
 const LASER_PRESETS = ['532', '633', '785'] as const;
 
 export const RamanModule: React.FC = () => {
-  const initialPreset = RAMAN_PRESETS[0];
+  const { modules, setRamanState, publishRamanKpis } = useWorkspace();
+  const [dockTab, setDockTab] = useState<'deconv' | 'peaks' | 'equations'>('deconv');
+  const ramanState = modules.raman;
+  const {
+    datasets,
+    baselineMode,
+    modPolyDegree,
+    showFittedBaseline,
+    sgWindow,
+    showModeMarkers,
+    normalize,
+    verticalOffset,
+    laserMode,
+    customLaserNm,
+    prominencePct,
+    winMin,
+    winMax,
+    deconvCount,
+    profileModel,
+    eta,
+    bandAId,
+    bandBId,
+    loadedRefs,
+    refDisplayStyle,
+  } = ramanState;
 
-  const [datasets, setDatasets] = useState<RamanDatasetSlot[]>([
-    {
-      id: 'raman-slot-1',
-      label: initialPreset.shortName,
-      presetId: initialPreset.id,
-      uploaded: null,
-      points: initialPreset.points,
-    },
-  ]);
+  const setDatasets = (u: RamanDatasetSlot[] | ((prev: RamanDatasetSlot[]) => RamanDatasetSlot[])) =>
+    setRamanState((prev) => ({ ...prev, datasets: typeof u === 'function' ? u(prev.datasets) : u }));
+  const setBaselineMode = (v: RamanBaselineMode) => setRamanState((p) => ({ ...p, baselineMode: v }));
+  const setModPolyDegree = (v: ModPolyDegree) => setRamanState((p) => ({ ...p, modPolyDegree: v }));
+  const setShowFittedBaseline = (v: boolean) => setRamanState((p) => ({ ...p, showFittedBaseline: v }));
+  const setSgWindow = (v: SavitzkyGolayWindow) => setRamanState((p) => ({ ...p, sgWindow: v }));
+  const setShowModeMarkers = (v: boolean) => setRamanState((p) => ({ ...p, showModeMarkers: v }));
+  const setNormalize = (v: boolean) => setRamanState((p) => ({ ...p, normalize: v }));
+  const setVerticalOffset = (v: number) => setRamanState((p) => ({ ...p, verticalOffset: v }));
+  const setLaserMode = (v: '532' | '633' | '785' | 'custom') =>
+    setRamanState((p) => ({ ...p, laserMode: v }));
+  const setCustomLaserNm = (v: number) => setRamanState((p) => ({ ...p, customLaserNm: v }));
+  const setProminencePct = (v: number) => setRamanState((p) => ({ ...p, prominencePct: v }));
+  const setWinMin = (v: number) => setRamanState((p) => ({ ...p, winMin: v }));
+  const setWinMax = (v: number) => setRamanState((p) => ({ ...p, winMax: v }));
+  const setDeconvCount = (v: 1 | 2 | 3) => setRamanState((p) => ({ ...p, deconvCount: v }));
+  const setProfileModel = (v: PeakProfileModel) => setRamanState((p) => ({ ...p, profileModel: v }));
+  const setEta = (v: number) => setRamanState((p) => ({ ...p, eta: v }));
+  const setBandAId = (v: string | null) => setRamanState((p) => ({ ...p, bandAId: v }));
+  const setBandBId = (v: string | null) => setRamanState((p) => ({ ...p, bandBId: v }));
+  const setLoadedRefs = (
+    u: LoadedRamanReference[] | ((prev: LoadedRamanReference[]) => LoadedRamanReference[])
+  ) =>
+    setRamanState((prev) => ({ ...prev, loadedRefs: typeof u === 'function' ? u(prev.loadedRefs) : u }));
+  const setRefDisplayStyle = (v: RamanRefDisplayStyle) =>
+    setRamanState((p) => ({ ...p, refDisplayStyle: v }));
 
-  // Preprocessing controls
-  const [baselineMode, setBaselineMode] = useState<RamanBaselineMode>('modpoly');
-  const [modPolyDegree, setModPolyDegree] = useState<ModPolyDegree>(3);
-  const [showFittedBaseline, setShowFittedBaseline] = useState(false);
-  const [sgWindow, setSgWindow] = useState<SavitzkyGolayWindow>(0);
-  const [showModeMarkers, setShowModeMarkers] = useState(true);
-  const [normalize, setNormalize] = useState(false);
-  const [verticalOffset, setVerticalOffset] = useState(0);
-
-  // Laser excitation wavelength (nm)
-  const [laserMode, setLaserMode] = useState<'532' | '633' | '785' | 'custom'>('532');
-  const [customLaserNm, setCustomLaserNm] = useState(514.5);
   const activeLaserNm = laserMode === 'custom' ? customLaserNm : Number(laserMode);
 
-  // Peak detection & fit window / deconvolution
-  const [prominencePct, setProminencePct] = useState(8);
-  const [winMin, setWinMin] = useState(initialPreset.defaultWindow[0]);
-  const [winMax, setWinMax] = useState(initialPreset.defaultWindow[1]);
-  const [deconvCount, setDeconvCount] = useState<1 | 2 | 3>(2);
-  const [profileModel, setProfileModel] = useState<PeakProfileModel>('pseudo-voigt');
-  const [eta, setEta] = useState(0.7);
-
-  // Band ratio selector overrides
-  const [bandAId, setBandAId] = useState<string | null>(null);
-  const [bandBId, setBandBId] = useState<string | null>(null);
-
-  // RRUFF Reference Library & persistent custom phases
+  // Persistent custom RRUFF phases stored in localStorage
   const [customLibrary, setCustomLibrary] = useState<RruffReferencePhase[]>(() =>
     loadCustomRruffLibrary()
   );
-  const [loadedRefs, setLoadedRefs] = useState<LoadedRamanReference[]>([]);
-  const [refDisplayStyle, setRefDisplayStyle] = useState<RamanRefDisplayStyle>('sticks');
 
   const primarySlot = datasets[0];
   const primaryPreset = RAMAN_PRESETS.find((p) => p.id === primarySlot.presetId) ?? null;
@@ -286,7 +301,7 @@ export const RamanModule: React.FC = () => {
                   : 'P-Voigt'
               } Fit`,
         points: deconv.compositeCurve,
-        color: '#DC2626',
+        color: '#C81E1E',
         type: 'line',
         strokeWidth: 1.9,
         includeInAutoScale: false,
@@ -297,7 +312,7 @@ export const RamanModule: React.FC = () => {
           id: 'raman-residual',
           label: 'Residual (I_obs − I_fit)',
           points: deconv.residualCurve,
-          color: '#475569',
+          color: '#575753',
           type: 'line',
           strokeWidth: 1.05,
           opacity: 0.85,
@@ -556,6 +571,44 @@ export const RamanModule: React.FC = () => {
     setLoadedRefs((prev) => prev.filter((r) => r.phaseId !== phaseId));
   };
 
+  // Publish latest Raman summary KPIs to shared WorkspaceContext
+  const topRruffMatch = useMemo(
+    () => findTopRruffMatchLabel(detectedPeakShifts, customLibrary),
+    [detectedPeakShifts, customLibrary]
+  );
+
+  useEffect(() => {
+    publishRamanKpis({
+      datasetName: primarySlot.label,
+      sourceType: primarySlot.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
+      laserNm: activeLaserNm,
+      dominantShiftCm: primaryComp ? primaryComp.shift0 : null,
+      dominantFwhmCm: primaryComp ? primaryComp.fwhm : null,
+      bandRatioLabel: bandRatio.isCarbonDGRatio ? 'I_D / I_G' : 'I_A / I_B',
+      bandRatioHeight: bandRatio.valid
+        ? bandRatio.isCarbonDGRatio
+          ? bandRatio.idOverIgHeight
+          : bandRatio.heightRatio
+        : null,
+      bandRatioArea: bandRatio.valid
+        ? bandRatio.isCarbonDGRatio
+          ? bandRatio.idOverIgArea
+          : bandRatio.areaRatio
+        : null,
+      carbonLaNm: bandRatio.isCarbonDGRatio ? bandRatio.laNm : null,
+      topRruffMatch,
+    });
+  }, [
+    publishRamanKpis,
+    primarySlot.label,
+    primarySlot.presetId,
+    primarySlot.uploaded,
+    activeLaserNm,
+    primaryComp,
+    bandRatio,
+    topRruffMatch,
+  ]);
+
   const kpiItems: KpiItem[] = [
     {
       label: 'Peak Center',
@@ -655,606 +708,564 @@ export const RamanModule: React.FC = () => {
     ]
   );
 
-  return (
-    <div className="flex flex-col lg:flex-row gap-5 items-start">
-      {/* Left Control Sidebar */}
-      <aside className="w-full lg:w-[320px] shrink-0 bg-white border border-[#E2E4E9] rounded-md px-4 py-1 lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto">
-        <SidebarSection title="Primary Raman Spectrum">
-          <label className="block">
-            <span className="block text-[11px] text-[#5A6070] mb-1">Synthetic Preset</span>
+  const libraryBadgeCount = loadedRefs.length + Math.max(0, datasets.length - 1);
+
+  const analyzeInspector = (
+    <>
+      <InspectorAccordion title="Preprocessing & Fluorescence" defaultOpen>
+        <div className="space-y-2.5">
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">
+              Fluorescence Baseline Removal
+            </span>
+            <SegmentedControl
+              ariaLabel="Raman fluorescence baseline mode"
+              value={baselineMode}
+              onChange={setBaselineMode}
+              options={[
+                { value: 'none', label: 'None' },
+                { value: 'modpoly', label: 'ModPoly' },
+                { value: 'piecewise-linear', label: 'Linear' },
+              ]}
+            />
+          </div>
+
+          {baselineMode === 'modpoly' && (
+            <div>
+              <span className="block text-[11px] text-[#575753] mb-1">
+                ModPoly Polynomial Degree
+              </span>
+              <SegmentedControl
+                ariaLabel="ModPoly polynomial degree"
+                value={String(modPolyDegree) as '2' | '3' | '4' | '5'}
+                onChange={(v) => setModPolyDegree(Number(v) as ModPolyDegree)}
+                options={[
+                  { value: '2', label: 'Deg 2' },
+                  { value: '3', label: 'Deg 3' },
+                  { value: '4', label: 'Deg 4' },
+                  { value: '5', label: 'Deg 5' },
+                ]}
+              />
+            </div>
+          )}
+
+          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+            <span>Show Fitted Baseline</span>
+            <input
+              type="checkbox"
+              checked={showFittedBaseline}
+              disabled={baselineMode === 'none' || normalize}
+              onChange={(e) => setShowFittedBaseline(e.target.checked)}
+              className="w-3.5 h-3.5"
+            />
+          </label>
+
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">
+              Savitzky-Golay Smoothing (Quadratic)
+            </span>
+            <SegmentedControl
+              ariaLabel="Raman Savitzky-Golay smoothing window"
+              value={String(sgWindow) as '0' | '5' | '9' | '15'}
+              onChange={(v) => setSgWindow(Number(v) as SavitzkyGolayWindow)}
+              options={[
+                { value: '0', label: 'None' },
+                { value: '5', label: '5-pt' },
+                { value: '9', label: '9-pt' },
+                { value: '15', label: '15-pt' },
+              ]}
+            />
+          </div>
+
+          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+            <span>Reference Mode Markers</span>
+            <input
+              type="checkbox"
+              checked={showModeMarkers}
+              disabled={!primaryPreset}
+              onChange={(e) => setShowModeMarkers(e.target.checked)}
+              className="w-3.5 h-3.5"
+            />
+          </label>
+        </div>
+      </InspectorAccordion>
+
+      <InspectorAccordion title="Peak Fit & Laser" defaultOpen>
+        <div className="space-y-2.5">
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">
+              Laser Excitation (λ_L)
+            </span>
+            <SegmentedControl
+              ariaLabel="Laser excitation wavelength"
+              value={laserMode}
+              onChange={setLaserMode}
+              options={[
+                ...LASER_PRESETS.map((v) => ({ value: v, label: `${v} nm` })),
+                { value: 'custom', label: 'Custom' },
+              ]}
+            />
+            {laserMode === 'custom' && (
+              <label className="mt-1.5 flex items-center justify-between gap-2 text-xs text-[#575753]">
+                <span>Custom λ_L (nm)</span>
+                <input
+                  type="number"
+                  aria-label="Custom laser wavelength in nm"
+                  min={200}
+                  max={1200}
+                  step={0.5}
+                  value={customLaserNm}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 200) setCustomLaserNm(v);
+                  }}
+                  className="w-20 h-7 px-2 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] text-right focus:outline-none focus:border-[#18181B]"
+                />
+              </label>
+            )}
+          </div>
+
+          <DualWindowControl
+            idPrefix="raman-win"
+            minLabel="Window Min"
+            maxLabel="Window Max"
+            minVal={winMin}
+            maxVal={winMax}
+            boundMin={dataBounds.minX}
+            boundMax={dataBounds.maxX}
+            step={2}
+            unit="cm⁻¹"
+            decimals={0}
+            onChange={(lo, hi) => {
+              setWinMin(lo);
+              setWinMax(hi);
+            }}
+          />
+
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">
+              Deconvolution Components
+            </span>
+            <SegmentedControl
+              ariaLabel="Raman deconvolution peak count"
+              value={String(deconvCount) as '1' | '2' | '3'}
+              onChange={(v) => setDeconvCount(Number(v) as 1 | 2 | 3)}
+              options={[
+                { value: '1', label: '1 Peak' },
+                { value: '2', label: '2 Peaks' },
+                { value: '3', label: '3 Peaks' },
+              ]}
+            />
+          </div>
+
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">Peak Profile Model</span>
+            <SegmentedControl
+              ariaLabel="Raman peak profile model"
+              value={profileModel}
+              onChange={setProfileModel}
+              options={[
+                { value: 'gaussian', label: 'Gaussian' },
+                { value: 'lorentzian', label: 'Lorentzian' },
+                { value: 'pseudo-voigt', label: 'P-Voigt' },
+              ]}
+            />
+          </div>
+
+          {profileModel === 'pseudo-voigt' && (
+            <NumericSlider
+              id="raman-eta"
+              label="Initial Lorentzian Mixing (η)"
+              value={eta}
+              min={0}
+              max={1}
+              step={0.05}
+              decimals={2}
+              onChange={setEta}
+            />
+          )}
+        </div>
+      </InspectorAccordion>
+
+      <InspectorAccordion
+        title="Peak Detection"
+        defaultOpen={false}
+        meta={
+          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+            {detectedPeaks.length} found
+          </span>
+        }
+      >
+        <NumericSlider
+          id="raman-prominence"
+          label="Prominence Threshold"
+          value={prominencePct}
+          min={2}
+          max={40}
+          step={1}
+          unit="%"
+          decimals={0}
+          onChange={setProminencePct}
+        />
+      </InspectorAccordion>
+    </>
+  );
+
+  const libraryInspector = (
+    <>
+      <RruffReferencePanel
+        detectedPeakShifts={detectedPeakShifts}
+        customLibrary={customLibrary}
+        loadedRefs={loadedRefs}
+        refDisplayStyle={refDisplayStyle}
+        onChangeRefDisplayStyle={setRefDisplayStyle}
+        onAddReference={handleAddReference}
+        onToggleRefVisible={handleToggleRefVisible}
+        onUpdateRefScale={handleUpdateRefScale}
+        onRemoveRef={handleRemoveRef}
+        onSaveCustomPhase={handleSaveCustomPhase}
+        onDeleteCustomPhase={handleDeleteCustomPhase}
+      />
+
+      <InspectorAccordion
+        title="Multi-Spectrum Overlay"
+        defaultOpen
+        meta={
+          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+            {datasets.length}/3
+          </span>
+        }
+      >
+        {datasets.length < 3 && (
+          <div className="space-y-2">
             <select
-              aria-label="Primary Raman Preset"
-              value={primarySlot.presetId ?? '__custom__'}
+              aria-label="Add Raman comparison preset"
+              value=""
               onChange={(e) => {
-                if (e.target.value !== '__custom__') {
-                  handleSelectPrimaryPreset(e.target.value);
-                }
+                if (e.target.value) handleAddComparisonPreset(e.target.value);
               }}
-              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             >
+              <option value="" disabled>
+                + Add comparison preset...
+              </option>
               {RAMAN_PRESETS.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
-              {!primarySlot.presetId && (
-                <option value="__custom__">Uploaded: {primarySlot.label}</option>
-              )}
             </select>
-          </label>
 
-          <DataUploader
-            label="Upload Raman Spectrum"
-            hint="RRUFF .txt, .csv, .tsv, .xy (Shift cm⁻¹, Intensity)"
-            allowRruff
-            onDataLoaded={handleUploadPrimary}
-            activeDataset={primarySlot.uploaded}
-            onClear={() => handleSelectPrimaryPreset(RAMAN_PRESETS[0].id)}
-            compact
-          />
-        </SidebarSection>
-
-        <RruffReferencePanel
-          detectedPeakShifts={detectedPeakShifts}
-          customLibrary={customLibrary}
-          loadedRefs={loadedRefs}
-          refDisplayStyle={refDisplayStyle}
-          onChangeRefDisplayStyle={setRefDisplayStyle}
-          onAddReference={handleAddReference}
-          onToggleRefVisible={handleToggleRefVisible}
-          onUpdateRefScale={handleUpdateRefScale}
-          onRemoveRef={handleRemoveRef}
-          onSaveCustomPhase={handleSaveCustomPhase}
-          onDeleteCustomPhase={handleDeleteCustomPhase}
-        />
-
-        <SidebarSection title="Preprocessing & Fluorescence">
-          <div className="space-y-2.5">
-            <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">
-                Fluorescence Baseline Removal
-              </span>
-              <SegmentedControl
-                ariaLabel="Raman fluorescence baseline mode"
-                value={baselineMode}
-                onChange={setBaselineMode}
-                options={[
-                  { value: 'none', label: 'None' },
-                  { value: 'modpoly', label: 'ModPoly' },
-                  { value: 'piecewise-linear', label: 'Linear' },
-                ]}
-              />
-            </div>
-
-            {baselineMode === 'modpoly' && (
-              <div>
-                <span className="block text-[11px] text-[#5A6070] mb-1">
-                  ModPoly Polynomial Degree
-                </span>
-                <SegmentedControl
-                  ariaLabel="ModPoly polynomial degree"
-                  value={String(modPolyDegree) as '2' | '3' | '4' | '5'}
-                  onChange={(v) => setModPolyDegree(Number(v) as ModPolyDegree)}
-                  options={[
-                    { value: '2', label: 'Deg 2' },
-                    { value: '3', label: 'Deg 3' },
-                    { value: '4', label: 'Deg 4' },
-                    { value: '5', label: 'Deg 5' },
-                  ]}
-                />
-              </div>
-            )}
-
-            <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
-              <span>Show Fitted Baseline</span>
-              <input
-                type="checkbox"
-                checked={showFittedBaseline}
-                disabled={baselineMode === 'none' || normalize}
-                onChange={(e) => setShowFittedBaseline(e.target.checked)}
-                className="accent-[#1D4ED8] w-3.5 h-3.5"
-              />
-            </label>
-
-            <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">
-                Savitzky-Golay Smoothing (Quadratic)
-              </span>
-              <SegmentedControl
-                ariaLabel="Raman Savitzky-Golay smoothing window"
-                value={String(sgWindow) as '0' | '5' | '9' | '15'}
-                onChange={(v) => setSgWindow(Number(v) as SavitzkyGolayWindow)}
-                options={[
-                  { value: '0', label: 'None' },
-                  { value: '5', label: '5-pt' },
-                  { value: '9', label: '9-pt' },
-                  { value: '15', label: '15-pt' },
-                ]}
-              />
-            </div>
-
-            <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
-              <span>Reference Mode Markers</span>
-              <input
-                type="checkbox"
-                checked={showModeMarkers}
-                disabled={!primaryPreset}
-                onChange={(e) => setShowModeMarkers(e.target.checked)}
-                className="accent-[#1D4ED8] w-3.5 h-3.5"
-              />
-            </label>
-          </div>
-        </SidebarSection>
-
-        <SidebarSection
-          title="Auto-Detect Peaks"
-          action={
-            <span className="font-mono text-[11px] text-[#5A6070]">
-              {detectedPeaks.length} found
-            </span>
-          }
-        >
-          <NumericSlider
-            id="raman-prominence"
-            label="Prominence Threshold"
-            value={prominencePct}
-            min={2}
-            max={40}
-            step={1}
-            unit="%"
-            decimals={0}
-            onChange={setProminencePct}
-          />
-
-          {detectedPeaks.length === 0 ? (
-            <p className="text-[11px] text-[#5A6070]">
-              No Raman bands exceed {prominencePct}% prominence.
-            </p>
-          ) : (
-            <div
-              className="border border-[#E2E4E9] rounded overflow-hidden bg-[#FCFCFB]"
-              data-testid="raman-detected-peaks"
-            >
-              <div className="max-h-40 overflow-y-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead className="sticky top-0 bg-[#F7F7F5] border-b border-[#E2E4E9] text-[10px] text-[#5A6070]">
-                    <tr>
-                      <th className="py-1 pl-2 pr-1 font-medium">Shift (cm⁻¹)</th>
-                      <th className="py-1 px-1 font-medium text-right">Rel. I</th>
-                      <th className="py-1 pl-1 pr-2 font-medium text-right">FWHM</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E2E4E9] font-mono text-[11px] tabular-nums">
-                    {detectedPeaks.map((pk) => {
-                      const active =
-                        Math.abs(pk.windowMin - winMin) < 10 &&
-                        Math.abs(pk.windowMax - winMax) < 10;
-                      return (
-                        <tr
-                          key={pk.id}
-                          onClick={() => {
-                            setWinMin(pk.windowMin);
-                            setWinMax(pk.windowMax);
-                            setDeconvCount(1);
-                          }}
-                          className={`cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#1D4ED8]/10 text-[#1D4ED8] font-semibold'
-                              : 'hover:bg-[#F7F7F5] text-[#111318]'
-                          }`}
-                          title={`Snap fit window to [${pk.windowMin}, ${pk.windowMax}] cm⁻¹`}
-                        >
-                          <td className="py-1 pl-2 pr-1">
-                            <span>{pk.shiftCm.toFixed(1)}</span>
-                            {pk.modeLabel && (
-                              <span className="ml-1 text-[10px] text-[#0F766E]">
-                                {pk.modeLabel}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-1 px-1 text-right">
-                            {pk.relIntensityPct.toFixed(0)}%
-                          </td>
-                          <td className="py-1 pl-1 pr-2 text-right">
-                            {pk.fwhmCm.toFixed(1)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </SidebarSection>
-
-        <SidebarSection title="Peak Fit, Deconvolution & La">
-          <div className="space-y-2.5">
-            <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">
-                Laser Excitation (λ_L)
-              </span>
-              <SegmentedControl
-                ariaLabel="Laser excitation wavelength"
-                value={laserMode}
-                onChange={setLaserMode}
-                options={[
-                  ...LASER_PRESETS.map((v) => ({ value: v, label: `${v} nm` })),
-                  { value: 'custom', label: 'Custom' },
-                ]}
-              />
-              {laserMode === 'custom' && (
-                <label className="mt-1.5 flex items-center justify-between gap-2 text-xs text-[#5A6070]">
-                  <span>Custom λ_L (nm)</span>
-                  <input
-                    type="number"
-                    aria-label="Custom laser wavelength in nm"
-                    min={200}
-                    max={1200}
-                    step={0.5}
-                    value={customLaserNm}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 200) setCustomLaserNm(v);
-                    }}
-                    className="w-20 px-2 py-0.5 font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] text-right"
-                  />
-                </label>
-              )}
-            </div>
-
-            <DualWindowControl
-              idPrefix="raman-win"
-              minLabel="Window Min"
-              maxLabel="Window Max"
-              minVal={winMin}
-              maxVal={winMax}
-              boundMin={dataBounds.minX}
-              boundMax={dataBounds.maxX}
-              step={2}
-              unit="cm⁻¹"
-              decimals={0}
-              onChange={(lo, hi) => {
-                setWinMin(lo);
-                setWinMax(hi);
-              }}
+            <DataUploader
+              label="Upload Comparison Spectrum"
+              hint="RRUFF .txt, .csv, .xy (up to 3 spectra)"
+              allowRruff
+              onDataLoaded={handleUploadComparison}
+              compact
             />
-
-            <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">
-                Deconvolution Components
-              </span>
-              <SegmentedControl
-                ariaLabel="Raman deconvolution peak count"
-                value={String(deconvCount) as '1' | '2' | '3'}
-                onChange={(v) => setDeconvCount(Number(v) as 1 | 2 | 3)}
-                options={[
-                  { value: '1', label: '1 Peak' },
-                  { value: '2', label: '2 Peaks' },
-                  { value: '3', label: '3 Peaks' },
-                ]}
-              />
-            </div>
-
-            <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">Peak Profile Model</span>
-              <SegmentedControl
-                ariaLabel="Raman peak profile model"
-                value={profileModel}
-                onChange={setProfileModel}
-                options={[
-                  { value: 'gaussian', label: 'Gaussian' },
-                  { value: 'lorentzian', label: 'Lorentzian' },
-                  { value: 'pseudo-voigt', label: 'P-Voigt' },
-                ]}
-              />
-            </div>
-
-            {profileModel === 'pseudo-voigt' && (
-              <NumericSlider
-                id="raman-eta"
-                label="Initial Lorentzian Mixing (η)"
-                value={eta}
-                min={0}
-                max={1}
-                step={0.05}
-                decimals={2}
-                onChange={setEta}
-              />
-            )}
-
-            {/* Band Ratio & Carbon La Calculator */}
-            <div
-              className="pt-2.5 border-t border-[#E2E4E9] space-y-2"
-              data-testid="raman-band-ratio"
-            >
-              <div className="text-[11px] font-semibold text-[#111318]">
-                Band Ratio &amp; Carbon La
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <label className="block">
-                  <span className="block text-[10px] text-[#5A6070] mb-0.5">Band A</span>
-                  <select
-                    aria-label="Raman Band A"
-                    value={resolvedRatioIds.idA}
-                    onChange={(e) => setBandAId(e.target.value)}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-[#E2E4E9] rounded text-[#111318]"
-                  >
-                    {detectedPeaks.map((pk) => (
-                      <option key={pk.id} value={pk.id}>
-                        {pk.shiftCm.toFixed(0)} cm⁻¹{pk.modeLabel ? ` (${pk.modeLabel})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="block text-[10px] text-[#5A6070] mb-0.5">Band B</span>
-                  <select
-                    aria-label="Raman Band B"
-                    value={resolvedRatioIds.idB}
-                    onChange={(e) => setBandBId(e.target.value)}
-                    className="w-full px-1.5 py-1 text-[11px] font-mono bg-white border border-[#E2E4E9] rounded text-[#111318]"
-                  >
-                    {detectedPeaks.map((pk) => (
-                      <option key={pk.id} value={pk.id}>
-                        {pk.shiftCm.toFixed(0)} cm⁻¹{pk.modeLabel ? ` (${pk.modeLabel})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              {bandRatio.valid && (
-                <div className="grid grid-cols-2 gap-2 px-2.5 py-1.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded font-mono tabular-nums">
-                  <div>
-                    <div className="text-[10px] font-sans text-[#5A6070]">Height I_A / I_B</div>
-                    <div className="text-xs font-semibold text-[#111318]">
-                      {formatNum(bandRatio.heightRatio, 3)}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-sans text-[#5A6070]">Area A_A / A_B</div>
-                    <div className="text-xs font-semibold text-[#1D4ED8]">
-                      {formatNum(bandRatio.areaRatio, 3)}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {bandRatio.isCarbonDGRatio && bandRatio.laNm !== null && (
-                <div className="px-2.5 py-1.5 bg-[#0F766E]/8 border border-[#0F766E]/25 rounded space-y-0.5">
-                  <div className="flex items-baseline justify-between font-mono text-xs">
-                    <span className="text-[10px] font-sans font-medium text-[#0F766E]">
-                      Cançado La (λ_L = {activeLaserNm} nm)
-                    </span>
-                    <span className="font-semibold text-[#0F766E] tabular-nums">
-                      {bandRatio.laNm.toFixed(1)} nm
-                    </span>
-                  </div>
-                  {bandRatio.laAreaNm !== null && (
-                    <div className="text-[10px] font-mono text-[#5A6070] tabular-nums">
-                      Using A_D/A_G: {bandRatio.laAreaNm.toFixed(1)} nm
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
           </div>
-        </SidebarSection>
-
-        <SidebarSection title={`Multi-Spectrum Overlay (${datasets.length}/3)`}>
-          {datasets.length < 3 && (
-            <div className="space-y-2">
-              <select
-                aria-label="Add Raman comparison preset"
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) handleAddComparisonPreset(e.target.value);
-                }}
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
-              >
-                <option value="" disabled>
-                  + Add comparison preset...
-                </option>
-                {RAMAN_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-
-              <DataUploader
-                label="Upload Comparison Spectrum"
-                hint="RRUFF .txt, .csv, .xy (up to 3 spectra)"
-                allowRruff
-                onDataLoaded={handleUploadComparison}
-                compact
-              />
-            </div>
-          )}
-
-          {datasets.length > 1 && (
-            <div className="space-y-1.5 pt-1">
-              {datasets.slice(1).map((slot, i) => (
-                <div
-                  key={slot.id}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: SERIES_COLORS[(i + 1) % SERIES_COLORS.length] }}
-                    />
-                    <span className="truncate font-medium">{slot.label}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setDatasets((prev) => prev.filter((d) => d.id !== slot.id))}
-                    aria-label={`Remove ${slot.label}`}
-                    className="text-[#5A6070] hover:text-[#DC2626] p-0.5"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="space-y-2 pt-1">
-            <NumericSlider
-              id="raman-waterfall"
-              label="Vertical Waterfall Offset"
-              value={verticalOffset}
-              min={0}
-              max={120}
-              step={5}
-              unit="%"
-              decimals={0}
-              onChange={setVerticalOffset}
-            />
-            <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
-              <span>Normalize Intensity (0–1)</span>
-              <input
-                type="checkbox"
-                checked={normalize}
-                onChange={(e) => setNormalize(e.target.checked)}
-                className="accent-[#1D4ED8] w-3.5 h-3.5"
-              />
-            </label>
-          </div>
-        </SidebarSection>
-      </aside>
-
-      {/* Main Analytical Workspace */}
-      <div className="flex-1 min-w-0 w-full space-y-4">
-        <KpiStrip items={kpiItems} />
-
-        {!deconv.valid && deconv.error && (
-          <InlineNotice tone="warning" title="Peak Fit Window" message={deconv.error} />
         )}
 
-        <ScientificPlot
-          title="Raman Spectrum"
-          subtitle={`${primarySlot.label} · λ_L = ${activeLaserNm} nm${
-            baselineMode === 'modpoly'
-              ? ` · ModPoly deg ${modPolyDegree}`
-              : baselineMode === 'piecewise-linear'
-              ? ' · Linear Baseline'
-              : ''
-          }`}
-          xLabel="Raman Shift (cm⁻¹)"
-          yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
-          series={plotSeries}
-          height={395}
-          defaultYDomain={primaryYDomain}
-          highlightRange={{ min: winMin, max: winMax, label: 'Fit Window' }}
-          onRangeSelect={(lo, hi) => {
-            setWinMin(Math.round(lo));
-            setWinMax(Math.round(hi));
-          }}
-          rangeSelectLabel="Select Fit Window"
-          guideLines={modeGuideLines}
-          annotations={
-            deconv.valid && deconv.peakCount === 1 && primaryComp
-              ? [
-                  {
-                    x: primaryComp.shift0,
-                    y:
-                      (deconv.compositeCurve.reduce(
-                        (best, pt) =>
-                          Math.abs(pt.x - primaryComp.shift0) <
-                          Math.abs(best.x - primaryComp.shift0)
-                            ? pt
-                            : best,
-                        deconv.compositeCurve[0]
-                      )?.y ?? primaryComp.amplitude),
-                    label: `${primaryComp.shift0.toFixed(1)} cm⁻¹`,
-                    color: '#DC2626',
-                  },
-                ]
-              : []
-          }
-          svgFilename={`phaselab_raman_${primarySlot.label
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')}.svg`}
-          csvExport={csvExport}
-          testId="raman-primary-plot"
-        />
+        {datasets.length > 1 && (
+          <div className="space-y-1.5 pt-1">
+            {datasets.slice(1).map((slot, i) => (
+              <div
+                key={slot.id}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white border border-[#E4E4E0] rounded text-xs"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2.5 h-2.5 rounded-xs shrink-0"
+                    style={{ backgroundColor: SERIES_COLORS[(i + 1) % SERIES_COLORS.length] }}
+                  />
+                  <span className="truncate font-medium text-[#141413]">{slot.label}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDatasets((prev) => prev.filter((d) => d.id !== slot.id))}
+                  aria-label={`Remove ${slot.label}`}
+                  className="text-[#575753] hover:text-[#C81E1E] p-0.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
 
-        {/* Multi-Peak Deconvolution Component Table */}
-        {deconv.valid && deconv.peakCount > 1 && (
-          <section
-            className="bg-white border border-[#E2E4E9] rounded-md overflow-hidden"
-            data-testid="raman-deconv-table"
+        <div className="space-y-2 pt-1">
+          <NumericSlider
+            id="raman-waterfall"
+            label="Vertical Waterfall Offset"
+            value={verticalOffset}
+            min={0}
+            max={120}
+            step={5}
+            unit="%"
+            decimals={0}
+            onChange={setVerticalOffset}
+          />
+          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+            <span>Normalize Intensity (0–1)</span>
+            <input
+              type="checkbox"
+              checked={normalize}
+              onChange={(e) => setNormalize(e.target.checked)}
+              className="w-3.5 h-3.5"
+            />
+          </label>
+        </div>
+      </InspectorAccordion>
+    </>
+  );
+
+  const dockTabs = [
+    {
+      id: 'deconv',
+      label: 'Deconvolution & Ratios',
+      content: (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Deconvolution Component Table */}
+          <div className="xl:col-span-7">
+            {deconv.valid ? (
+              <section
+                className="border border-[#E4E4E0] rounded overflow-hidden"
+                data-testid="raman-deconv-table"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
+                  <div>
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+                      {deconv.peakCount > 1
+                        ? `Multi-Peak Deconvolution (${deconv.peakCount} Components)`
+                        : 'Single-Peak Profile Fit'}
+                    </h3>
+                    <p className="text-[11px] font-mono text-[#575753]">
+                      Pseudo-Voigt fit across [{winMin}, {winMax} cm⁻¹]
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#575753]">
+                    <span>
+                      R² = <strong className="text-[#141413]">{deconv.fitRSquared.toFixed(5)}</strong>
+                    </span>
+                    <span>
+                      RMSE ={' '}
+                      <strong className="text-[#141413]">{deconv.rmseIntensity.toFixed(2)}</strong>
+                    </span>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753] bg-white">
+                        <th className="py-1.5 pl-3 pr-2 font-medium">Component</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Center (cm⁻¹)</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Height</th>
+                        <th className="py-1.5 px-2 font-medium text-right">FWHM</th>
+                        <th className="py-1.5 px-2 font-medium text-right">η</th>
+                        <th className="py-1.5 px-2 font-medium text-right">Area</th>
+                        <th className="py-1.5 pl-2 pr-3 font-medium text-right">% Area</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums text-[#141413]">
+                      {deconv.components.map((c, idx) => (
+                        <tr key={c.index} className="hover:bg-[#FAFAF9]">
+                          <td className="py-1.5 pl-3 pr-2 font-sans font-medium">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-xs shrink-0"
+                                style={{
+                                  backgroundColor:
+                                    deconv.peakCount > 1
+                                      ? DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length]
+                                      : '#C81E1E',
+                                }}
+                              />
+                              Band {c.index}
+                            </span>
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-semibold">
+                            {c.shift0.toFixed(1)}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">{c.amplitude.toFixed(1)}</td>
+                          <td className="py-1.5 px-2 text-right">{c.fwhm.toFixed(1)}</td>
+                          <td className="py-1.5 px-2 text-right text-[#575753]">
+                            {c.eta.toFixed(2)}
+                          </td>
+                          <td className="py-1.5 px-2 text-right">{c.area.toFixed(0)}</td>
+                          <td className="py-1.5 pl-2 pr-3 text-right font-semibold">
+                            {c.areaPct.toFixed(1)}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : (
+              <InlineEmptyBar message="Adjust the fit window to cover a Raman band for Pseudo-Voigt fitting." />
+            )}
+          </div>
+
+          {/* Band Ratio & Carbon La Calculator */}
+          <div
+            className="xl:col-span-5 border border-[#E4E4E0] rounded p-3 space-y-2.5 bg-[#FAFAF9]"
+            data-testid="raman-band-ratio"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#E2E4E9] bg-[#FCFCFB]">
-              <div>
-                <h2 className="text-sm font-semibold text-[#111318]">
-                  Multi-Peak Raman Deconvolution ({deconv.peakCount} Components)
-                </h2>
-                <p className="text-xs text-[#5A6070]">
-                  Levenberg-Marquardt Pseudo-Voigt fit across [{winMin}, {winMax} cm⁻¹]
-                </p>
-              </div>
-              <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
-                <span className="text-[#5A6070]">
-                  R² = <strong className="text-[#111318]">{deconv.fitRSquared.toFixed(5)}</strong>
-                </span>
-                <span className="text-[#5A6070]">
-                  RMSE ={' '}
-                  <strong className="text-[#111318]">{deconv.rmseIntensity.toFixed(2)}</strong>
-                </span>
-              </div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+              Band Ratio &amp; Carbon La (Cançado)
             </div>
-            <div className="overflow-x-auto px-4 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
+                  Band A
+                </span>
+                <select
+                  aria-label="Raman Band A"
+                  value={resolvedRatioIds.idA}
+                  onChange={(e) => setBandAId(e.target.value)}
+                  className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+                >
+                  {detectedPeaks.map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.shiftCm.toFixed(0)} cm⁻¹{pk.modeLabel ? ` (${pk.modeLabel})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
+                  Band B
+                </span>
+                <select
+                  aria-label="Raman Band B"
+                  value={resolvedRatioIds.idB}
+                  onChange={(e) => setBandBId(e.target.value)}
+                  className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+                >
+                  {detectedPeaks.map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.shiftCm.toFixed(0)} cm⁻¹{pk.modeLabel ? ` (${pk.modeLabel})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {bandRatio.valid && (
+              <div className="grid grid-cols-2 gap-2 p-2.5 bg-white border border-[#E4E4E0] rounded font-mono tabular-nums">
+                <div>
+                  <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
+                    Height I_A / I_B
+                  </div>
+                  <div className="text-base font-semibold text-[#141413] mt-0.5">
+                    {formatNum(bandRatio.heightRatio, 3)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
+                    Area A_A / A_B
+                  </div>
+                  <div className="text-base font-semibold text-[#141413] mt-0.5">
+                    {formatNum(bandRatio.areaRatio, 3)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {bandRatio.isCarbonDGRatio && bandRatio.laNm !== null && (
+              <div className="px-2.5 py-2 bg-white border border-[#E4E4E0] rounded space-y-0.5">
+                <div className="flex items-baseline justify-between font-mono text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-sans font-medium text-[#575753]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" aria-hidden="true" />
+                    Cançado La (λ_L = {activeLaserNm} nm)
+                  </span>
+                  <span className="text-sm font-semibold text-[#141413] tabular-nums">
+                    {bandRatio.laNm.toFixed(1)} nm
+                  </span>
+                </div>
+                {bandRatio.laAreaNm !== null && (
+                  <div className="text-[10px] font-mono text-[#8A8A84] tabular-nums">
+                    Using A_D/A_G: {bandRatio.laAreaNm.toFixed(1)} nm
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ),
+    },
+    {
+      id: 'peaks',
+      label: `Detected Peaks (${detectedPeaks.length})`,
+      content:
+        detectedPeaks.length === 0 ? (
+          <InlineEmptyBar
+            message={`No Raman bands exceed ${prominencePct}% prominence. Lower the threshold in the Peak Detection accordion.`}
+          />
+        ) : (
+          <div
+            className="border border-[#E4E4E0] rounded overflow-hidden"
+            data-testid="raman-detected-peaks"
+          >
+            <div className="flex items-center justify-between px-3 py-2 bg-[#FAFAF9] border-b border-[#E4E4E0] text-[11px] text-[#575753]">
+              <span>Click any detected band to snap the fit window</span>
+              <span className="font-mono text-[#8A8A84]">Prominence ≥ {prominencePct}%</span>
+            </div>
+            <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-[#E2E4E9] text-[11px] text-[#5A6070]">
-                    <th className="py-1.5 pr-3 font-medium">Component</th>
-                    <th className="py-1.5 px-2 font-medium text-right">Center (cm⁻¹)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">Height</th>
+                  <tr className="border-b border-[#E4E4E0] bg-white text-[10px] uppercase tracking-wider text-[#8A8A84]">
+                    <th className="py-1.5 pl-3 pr-2 font-medium">Shift (cm⁻¹)</th>
+                    <th className="py-1.5 px-2 font-medium">Mode</th>
+                    <th className="py-1.5 px-2 font-medium text-right">Rel. I</th>
                     <th className="py-1.5 px-2 font-medium text-right">FWHM (cm⁻¹)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">η</th>
-                    <th className="py-1.5 px-2 font-medium text-right">Area</th>
-                    <th className="py-1.5 pl-2 font-medium text-right">% Area</th>
+                    <th className="py-1.5 pl-2 pr-3 font-medium text-right">Window (cm⁻¹)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E2E4E9] font-mono text-xs tabular-nums">
-                  {deconv.components.map((c, idx) => (
-                    <tr key={c.index} className="hover:bg-[#F7F7F5]">
-                      <td className="py-1.5 pr-3 font-sans font-medium text-[#111318]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-xs shrink-0"
-                            style={{
-                              backgroundColor:
-                                DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length],
-                            }}
-                          />
-                          Band {c.index}
-                        </span>
-                      </td>
-                      <td className="py-1.5 px-2 text-right font-semibold">
-                        {c.shift0.toFixed(1)}
-                      </td>
-                      <td className="py-1.5 px-2 text-right">{c.amplitude.toFixed(1)}</td>
-                      <td className="py-1.5 px-2 text-right">{c.fwhm.toFixed(1)}</td>
-                      <td className="py-1.5 px-2 text-right text-[#5A6070]">
-                        {c.eta.toFixed(2)}
-                      </td>
-                      <td className="py-1.5 px-2 text-right">{c.area.toFixed(0)}</td>
-                      <td className="py-1.5 pl-2 text-right font-semibold text-[#1D4ED8]">
-                        {c.areaPct.toFixed(1)}%
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums">
+                  {detectedPeaks.map((pk) => {
+                    const active =
+                      Math.abs(pk.windowMin - winMin) < 10 &&
+                      Math.abs(pk.windowMax - winMax) < 10;
+                    return (
+                      <tr
+                        key={pk.id}
+                        onClick={() => {
+                          setWinMin(pk.windowMin);
+                          setWinMax(pk.windowMax);
+                          setDeconvCount(1);
+                        }}
+                        className={`cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#EFEFEC] text-[#141413] font-semibold'
+                            : 'hover:bg-[#FAFAF9] text-[#141413]'
+                        }`}
+                        title={`Snap fit window to [${pk.windowMin}, ${pk.windowMax}] cm⁻¹`}
+                      >
+                        <td className="py-1.5 pl-3 pr-2">{pk.shiftCm.toFixed(1)}</td>
+                        <td className="py-1.5 px-2 font-sans text-[#575753]">
+                          {pk.modeLabel || '—'}
+                        </td>
+                        <td className="py-1.5 px-2 text-right">{pk.relIntensityPct.toFixed(0)}%</td>
+                        <td className="py-1.5 px-2 text-right">{pk.fwhmCm.toFixed(1)}</td>
+                        <td className="py-1.5 pl-2 pr-3 text-right text-[#8A8A84]">
+                          {pk.windowMin}–{pk.windowMax}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
-          </section>
-        )}
-
+          </div>
+        ),
+    },
+    {
+      id: 'equations',
+      label: 'Equations',
+      content: (
         <EquationsDrawer
+          inline
           moduleTitle="Raman Spectroscopy & Vibrational Analysis"
           equations={[
             {
@@ -1287,7 +1298,95 @@ export const RamanModule: React.FC = () => {
             'ModPoly polynomial degree should match the curvature of the fluorescence background (typically degree 3–4); excessive degree on narrow spectra can overfit broad carbon bands.',
           ]}
         />
+      ),
+    },
+  ];
+
+  return (
+    <ModuleWorkbench
+      datasetHeader={
+        <PinnedDatasetHeader
+          presetAriaLabel="Primary Raman Preset"
+          presetValue={primarySlot.presetId ?? '__custom__'}
+          presetOptions={RAMAN_PRESETS.map((p) => ({ id: p.id, label: p.name }))}
+          customLabel={primarySlot.label}
+          onSelectPreset={handleSelectPrimaryPreset}
+          uploadHint="RRUFF .txt, .csv, .xy"
+          allowRruff
+          activeUpload={primarySlot.uploaded}
+          onDataLoaded={handleUploadPrimary}
+          onClearUpload={() => handleSelectPrimaryPreset(RAMAN_PRESETS[0].id)}
+        />
+      }
+      analyzeTabContent={analyzeInspector}
+      libraryTabContent={libraryInspector}
+      libraryBadgeCount={libraryBadgeCount}
+    >
+      <KpiStrip items={kpiItems} />
+
+      {!deconv.valid && deconv.error && (
+        <div className="px-4 pt-2.5">
+          <InlineNotice tone="warning" title="Peak Fit Window" message={deconv.error} />
+        </div>
+      )}
+
+      <div className="bg-white">
+        <ScientificPlot
+          frameless
+          title="Raman Spectrum"
+          subtitle={`${primarySlot.label} · λ_L = ${activeLaserNm} nm${
+            baselineMode === 'modpoly'
+              ? ` · ModPoly deg ${modPolyDegree}`
+              : baselineMode === 'piecewise-linear'
+              ? ' · Linear Baseline'
+              : ''
+          }`}
+          xLabel="Raman Shift (cm⁻¹)"
+          yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
+          series={plotSeries}
+          height={420}
+          defaultYDomain={primaryYDomain}
+          highlightRange={{ min: winMin, max: winMax, label: 'Fit Window' }}
+          onRangeSelect={(lo, hi) => {
+            setWinMin(Math.round(lo));
+            setWinMax(Math.round(hi));
+          }}
+          rangeSelectLabel="Select Fit Window"
+          guideLines={modeGuideLines}
+          annotations={
+            deconv.valid && deconv.peakCount === 1 && primaryComp
+              ? [
+                  {
+                    x: primaryComp.shift0,
+                    y:
+                      deconv.compositeCurve.reduce(
+                        (best, pt) =>
+                          Math.abs(pt.x - primaryComp.shift0) <
+                          Math.abs(best.x - primaryComp.shift0)
+                            ? pt
+                            : best,
+                        deconv.compositeCurve[0]
+                      )?.y ?? primaryComp.amplitude,
+                    label: `${primaryComp.shift0.toFixed(1)} cm⁻¹`,
+                    color: '#C81E1E',
+                  },
+                ]
+              : []
+          }
+          svgFilename={`phaselab_raman_${primarySlot.label
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_')}.svg`}
+          csvExport={csvExport}
+          testId="raman-primary-plot"
+        />
       </div>
-    </div>
+
+      <AnalysisDock
+        tabs={dockTabs}
+        activeTabId={dockTab}
+        onChangeTab={(id) => setDockTab(id as 'deconv' | 'peaks' | 'equations')}
+        ariaLabel="Raman secondary analysis views"
+      />
+    </ModuleWorkbench>
   );
 };

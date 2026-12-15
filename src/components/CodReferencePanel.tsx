@@ -399,7 +399,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       title="COD Reference Search"
       action={
         <div className="flex items-center gap-1.5">
-          <span className="font-mono text-[11px] text-[#5A6070]">
+          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
             {loadedPhases.length}/3 loaded
           </span>
           <button
@@ -410,8 +410,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
             title="Connection / Proxy Settings"
             className={`p-1 rounded transition-colors ${
               showProxySettings || proxyPrefix.trim()
-                ? 'text-[#1D4ED8] bg-[#1D4ED8]/10'
-                : 'text-[#5A6070] hover:text-[#111318] hover:bg-[#F7F7F5]'
+                ? 'text-white bg-[#18181B]'
+                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
             }`}
           >
             <Settings className="w-3.5 h-3.5" aria-hidden="true" />
@@ -420,9 +420,9 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       }
     >
       {showProxySettings && (
-        <div className="p-2 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-1">
+        <div className="p-2 bg-white border border-[#E4E4E0] rounded space-y-1">
           <label className="block">
-            <span className="block text-[10px] font-medium text-[#5A6070] mb-0.5">
+            <span className="block text-[10px] font-medium text-[#575753] mb-0.5">
               Optional CORS Proxy Override (blank = built-in /api/cod)
             </span>
             <input
@@ -431,7 +431,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
               value={proxyPrefix}
               onChange={(e) => setProxyPrefix(e.target.value)}
               placeholder="https://corsproxy.io/?"
-              className="w-full px-2 py-1 text-[11px] font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-[11px] font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </label>
         </div>
@@ -440,7 +440,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       <form onSubmit={handleSearch} className="space-y-2">
         <div className="space-y-1.5">
           <label className="block">
-            <span className="block text-[11px] text-[#5A6070] mb-0.5">
+            <span className="block text-[11px] text-[#575753] mb-0.5">
               Elements (comma-separated)
             </span>
             <input
@@ -449,7 +449,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
               value={elements}
               onChange={(e) => setElements(e.target.value)}
               placeholder="e.g. Co, O or Li, Co, O"
-              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </label>
 
@@ -465,7 +465,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 type="button"
                 disabled={searching}
                 onClick={() => handleQuickChip(chip)}
-                className="px-1.5 py-0.5 text-[10px] font-mono text-[#111318] bg-[#F7F7F5] hover:bg-[#1D4ED8]/10 hover:text-[#1D4ED8] hover:border-[#1D4ED8]/40 border border-[#E2E4E9] rounded transition-colors whitespace-nowrap truncate"
+                className="h-6 px-1 text-[10px] font-mono text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors whitespace-nowrap truncate"
                 title={`Quick search COD for exact elements: ${chip}`}
               >
                 {chip}
@@ -474,20 +474,20 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
+        <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
           <span>Exact elements only (nel)</span>
           <input
             type="checkbox"
             checked={exactElements}
             onChange={(e) => setExactElements(e.target.checked)}
-            className="accent-[#1D4ED8] w-3.5 h-3.5"
+            className="w-3.5 h-3.5"
           />
         </label>
 
         {/* Chemical Formula & Space Group */}
         <div className="grid grid-cols-12 gap-1.5">
           <label className="col-span-6 block">
-            <span className="block text-[11px] text-[#5A6070] mb-0.5">
+            <span className="block text-[11px] text-[#575753] mb-0.5">
               Chemical Formula
             </span>
             <input
@@ -496,23 +496,23 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
               value={formulaQuery}
               onChange={(e) => setFormulaQuery(e.target.value)}
               placeholder="e.g. LiCoO2"
-              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
             {formattedFormulaPreview && (
-              <span className="block text-[10px] font-mono text-[#0F766E] mt-0.5 truncate">
+              <span className="block text-[10px] font-mono text-[#575753] mt-0.5 truncate">
                 Hill: {formattedFormulaPreview}
               </span>
             )}
           </label>
           <label className="col-span-6 block">
-            <span className="block text-[11px] text-[#5A6070] mb-0.5">Space Group</span>
+            <span className="block text-[11px] text-[#575753] mb-0.5">Space Group</span>
             <input
               type="text"
               aria-label="COD Space Group"
               value={sgQuery}
               onChange={(e) => setSgQuery(e.target.value)}
               placeholder="e.g. R -3 m"
-              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </label>
         </div>
@@ -520,25 +520,25 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         {/* Mineral / Name & COD ID */}
         <div className="grid grid-cols-12 gap-1.5">
           <label className="col-span-7 block">
-            <span className="block text-[11px] text-[#5A6070] mb-0.5">Mineral / Name</span>
+            <span className="block text-[11px] text-[#575753] mb-0.5">Mineral / Name</span>
             <input
               type="text"
               aria-label="COD Mineral or Chemical Name"
               value={mineralText}
               onChange={(e) => setMineralText(e.target.value)}
               placeholder="Optional"
-              className="w-full px-2 py-1 text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </label>
           <label className="col-span-5 block">
-            <span className="block text-[11px] text-[#5A6070] mb-0.5">COD ID</span>
+            <span className="block text-[11px] text-[#575753] mb-0.5">COD ID</span>
             <input
               type="text"
               aria-label="COD ID"
               value={codIdQuery}
               onChange={(e) => setCodIdQuery(e.target.value)}
               placeholder="e.g. 1010093"
-              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </label>
         </div>
@@ -546,7 +546,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         <button
           type="submit"
           disabled={searching}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#94A3B8] rounded transition-colors whitespace-nowrap"
+          className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap"
         >
           {searching ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -571,7 +571,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 href={errorState.directUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline font-medium inline-flex items-center gap-0.5 text-[#1D4ED8]"
+                className="underline font-medium inline-flex items-center gap-0.5 text-[#141413]"
               >
                 <span>
                   {errorState.codId
@@ -590,28 +590,28 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       {rawResults && rawResults.length > 0 && (
         <div className="space-y-1.5" data-testid="cod-results-section">
           <div className="flex items-center justify-between gap-2 pt-0.5">
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#111318] cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#141413] cursor-pointer">
               <input
                 type="checkbox"
                 checked={uniquePolymorphs}
                 onChange={(e) => setUniquePolymorphs(e.target.checked)}
-                className="accent-[#1D4ED8] w-3.5 h-3.5"
+                className="w-3.5 h-3.5"
               />
               <span>Unique Polymorphs Only</span>
             </label>
-            <span className="font-mono text-[10px] text-[#5A6070] tabular-nums">
+            <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
               {displayedResults.length}/{rawResults.length}
             </span>
           </div>
 
           <div className="space-y-1.5">
             <label className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[#5A6070] shrink-0">Sort</span>
+              <span className="text-[11px] text-[#575753] shrink-0">Sort</span>
               <select
                 aria-label="Sort COD results"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as CodSortBy)}
-                className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+                className="flex-1 min-w-0 h-7 px-2 text-[11px] bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
               >
                 <option value="quality">Best Quality (R-factor)</option>
                 <option value="year">Newest Year</option>
@@ -620,7 +620,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
             </label>
             <div className="relative">
               <Filter
-                className="w-3 h-3 text-[#5A6070] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3 h-3 text-[#8A8A84] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -628,19 +628,19 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 aria-label="Filter COD results"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
-                placeholder="Filter results by space group, mineral, or COD ID..."
-                className="w-full pl-6 pr-2 py-1 text-[11px] bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+                placeholder="Filter by space group, mineral, or COD ID..."
+                className="w-full h-7 pl-6 pr-2 text-[11px] bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#18181B]"
               />
             </div>
           </div>
 
           {displayedResults.length === 0 ? (
-            <div className="px-2.5 py-3 text-center text-[11px] text-[#5A6070] border border-[#E2E4E9] rounded bg-[#FCFCFB]">
+            <div className="px-2.5 py-3 text-center text-[11px] text-[#575753] border border-[#E4E4E0] rounded bg-white">
               No results match &ldquo;{filterText}&rdquo;.
             </div>
           ) : (
             <div
-              className="border border-[#E2E4E9] rounded divide-y divide-[#E2E4E9] max-h-64 overflow-y-auto bg-[#FCFCFB]"
+              className="border border-[#E4E4E0] rounded divide-y divide-[#E4E4E0] max-h-60 overflow-y-auto bg-white"
               data-testid="cod-results-list"
             >
               {displayedResults.map((entry) => {
@@ -649,34 +649,33 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 const rVal = getEffectiveRFactor(entry);
                 const readableName = entry.mineral || entry.commonname || entry.chemname;
                 const metaParts = formatCellMetadata(entry);
-
-                const rTone =
+                const rDotColor =
                   rVal !== undefined
                     ? rVal <= 0.05
-                      ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/25'
+                      ? '#0F766E'
                       : rVal <= 0.1
-                      ? 'text-[#B45309] bg-[#B45309]/10 border-[#B45309]/25'
-                      : 'text-[#5A6070] bg-white border-[#E2E4E9]'
+                      ? '#B45309'
+                      : '#8A8A84'
                     : '';
 
                 return (
                   <div
                     key={entry.codId}
-                    className="px-2.5 py-2 space-y-1 text-xs hover:bg-[#F7F7F5]"
+                    className="px-2.5 py-2 space-y-1 text-xs hover:bg-[#FAFAF9]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-mono font-semibold text-[#111318]">
+                          <span className="font-mono font-semibold text-[#141413]">
                             {renderFormulaWithSubscripts(entry.formula)}
                           </span>
-                          <span className="px-1 py-0.2 text-[10px] font-mono text-[#5A6070] bg-white border border-[#E2E4E9] rounded">
+                          <span className="text-[10px] font-mono text-[#575753]">
                             {entry.sg}
                           </span>
                         </div>
                         {readableName && (
                           <p
-                            className="text-[11px] text-[#5A6070] truncate mt-0.5"
+                            className="text-[11px] text-[#575753] truncate mt-0.5"
                             title={readableName}
                           >
                             {readableName}
@@ -693,10 +692,10 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                             ? `COD ${entry.codId} loaded`
                             : `Load sticks for COD ${entry.codId}`
                         }
-                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded shrink-0 whitespace-nowrap border transition-colors ${
+                        className={`inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded shrink-0 whitespace-nowrap border transition-colors ${
                           isLoaded
-                            ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/30 cursor-default'
-                            : 'text-[#111318] bg-white border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-50'
+                            ? 'text-[#575753] bg-[#F7F7F5] border-[#E4E4E0] cursor-default'
+                            : 'text-[#141413] bg-white border-[#D4D4CE] hover:bg-[#18181B] hover:text-white hover:border-[#18181B] disabled:opacity-45'
                         }`}
                       >
                         {isLoading ? (
@@ -706,8 +705,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                           </>
                         ) : isLoaded ? (
                           <>
-                            <span>Loaded</span>
                             <Check className="w-3 h-3" aria-hidden="true" />
+                            <span>Loaded</span>
                           </>
                         ) : (
                           <span>Load Sticks</span>
@@ -715,13 +714,13 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                       </button>
                     </div>
 
-                    <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono text-[10px] text-[#5A6070] tabular-nums">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono text-[10px] text-[#8A8A84] tabular-nums">
                       <div className="flex items-center gap-1 flex-wrap min-w-0">
                         <a
                           href={buildCodEntryUrl(entry.codId)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-0.5 text-[#1D4ED8] hover:underline shrink-0"
+                          className="inline-flex items-center gap-0.5 text-[#575753] hover:text-[#141413] underline decoration-[#D4D4CE] shrink-0"
                         >
                           <span>COD {entry.codId}</span>
                           <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
@@ -740,9 +739,14 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                               ? `Observed R-factor (Robs = ${entry.rObs})`
                               : `All-reflection R-factor (Rall = ${entry.rAll})`
                           }
-                          className={`px-1 py-0.2 text-[10px] font-mono font-medium border rounded shrink-0 ${rTone}`}
+                          className="inline-flex items-center gap-1 text-[10px] font-mono text-[#575753] shrink-0"
                         >
-                          R={rVal.toFixed(3)}
+                          <span
+                            className="w-1.5 h-1.5 rounded-full"
+                            style={{ backgroundColor: rDotColor }}
+                            aria-hidden="true"
+                          />
+                          <span>R={rVal.toFixed(3)}</span>
                         </span>
                       )}
                     </div>
@@ -767,10 +771,10 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           const file = e.dataTransfer.files?.[0];
           if (file) processLocalCif(file);
         }}
-        className={`border border-dashed rounded-md px-2.5 py-2 transition-colors ${
+        className={`border rounded px-2.5 py-2 transition-colors ${
           isDraggingCif
-            ? 'border-[#1D4ED8] bg-[#1D4ED8]/5'
-            : 'border-[#C7CBD4] bg-[#F7F7F5]/70 hover:border-[#94A3B8]'
+            ? 'border-[#18181B] bg-[#EFEFEC]'
+            : 'border-[#D4D4CE] bg-white hover:border-[#8A8A84]'
         }`}
       >
         <input
@@ -787,16 +791,16 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         />
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-[#111318]">Load Local .cif</p>
-            <p className="text-[11px] text-[#5A6070]">Drop CIF 1.1 or browse</p>
+            <p className="text-xs font-medium text-[#141413]">Load Local .cif</p>
+            <p className="text-[10px] font-mono text-[#8A8A84]">Drop CIF 1.1 or browse</p>
           </div>
           <button
             type="button"
             disabled={atLimit}
             onClick={() => cifInputRef.current?.click()}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#111318] bg-white border border-[#E2E4E9] rounded hover:bg-[#F7F7F5] hover:border-[#94A3B8] disabled:opacity-50 shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] rounded hover:bg-[#EFEFEC] disabled:opacity-45 shrink-0 whitespace-nowrap"
           >
-            <Upload className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+            <Upload className="w-3 h-3 text-[#575753]" aria-hidden="true" />
             <span>Load .cif</span>
           </button>
         </div>
@@ -805,26 +809,26 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       {/* Loaded COD / CIF Reference Overlays */}
       {loadedPhases.length > 0 && (
         <div className="space-y-2 pt-1" data-testid="loaded-cif-phases">
-          <div className="text-[11px] font-semibold text-[#5A6070]">
-            Active Reference Stick Overlays ({loadedPhases.length}/3)
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
+            Active Stick Overlays ({loadedPhases.length}/3)
           </div>
           {loadedPhases.map((phase) => {
             const match = phaseMatchScores[phase.id];
-            const scoreTone =
+            const matchDotColor =
               match && match.total > 0
                 ? match.scorePct >= 70
-                  ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/30'
+                  ? '#0F766E'
                   : match.scorePct >= 40
-                  ? 'text-[#B45309] bg-[#B45309]/10 border-[#B45309]/30'
-                  : 'text-[#5A6070] bg-white border-[#E2E4E9]'
-                : 'text-[#5A6070] bg-white border-[#E2E4E9]';
+                  ? '#B45309'
+                  : '#8A8A84'
+                : '#8A8A84';
 
             const feedbackMsg = indexedFeedback[phase.id];
 
             return (
               <div
                 key={phase.id}
-                className="p-2.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-2"
+                className="p-2.5 bg-white border border-[#E4E4E0] rounded space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
@@ -834,23 +838,28 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-mono text-xs font-semibold text-[#111318]">
+                        <span className="font-mono text-xs font-semibold text-[#141413]">
                           {renderFormulaWithSubscripts(phase.formula)}
                         </span>
                         {match && match.total > 0 && (
                           <span
                             data-testid={`phase-match-score-${phase.id}`}
                             title={`${match.matched}/${match.total} top reference sticks (I ≥ 10%) within ±0.25° of detected experimental peaks`}
-                            className={`px-1.5 py-0.2 text-[10px] font-mono font-semibold tabular-nums border rounded ${scoreTone}`}
+                            className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-[#141413] tabular-nums"
                           >
-                            {match.scorePct}% match
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: matchDotColor }}
+                              aria-hidden="true"
+                            />
+                            <span>{match.scorePct}%</span>
                           </span>
                         )}
-                        <span className="font-mono text-[10px] text-[#5A6070]">
+                        <span className="font-mono text-[10px] text-[#8A8A84]">
                           {phase.spaceGroup}
                         </span>
                       </div>
-                      <div className="text-[10px] font-mono text-[#5A6070] flex items-center gap-1.5 flex-wrap">
+                      <div className="text-[10px] font-mono text-[#8A8A84] flex items-center gap-1.5 flex-wrap">
                         <span>{phase.peaks.length} sticks</span>
                         <span>·</span>
                         {phase.codId ? (
@@ -858,7 +867,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                             href={buildCodEntryUrl(phase.codId)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-[#1D4ED8] hover:underline inline-flex items-center gap-0.5"
+                            className="text-[#575753] hover:text-[#141413] underline decoration-[#D4D4CE] inline-flex items-center gap-0.5"
                           >
                             <span>COD {phase.codId}</span>
                             <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
@@ -878,12 +887,12 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                       onClick={() => onTogglePhaseVisible(phase.id)}
                       aria-label={`${phase.visible ? 'Hide' : 'Show'} ${phase.formula} reference sticks`}
                       title={phase.visible ? 'Hide sticks' : 'Show sticks'}
-                      className="p-1 text-[#5A6070] hover:text-[#111318] rounded"
+                      className="p-1 text-[#575753] hover:text-[#141413] rounded"
                     >
                       {phase.visible ? (
                         <Eye className="w-3.5 h-3.5" />
                       ) : (
-                        <EyeOff className="w-3.5 h-3.5" />
+                        <EyeOff className="w-3.5 h-3.5 text-[#8A8A84]" />
                       )}
                     </button>
                     <button
@@ -891,7 +900,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                       onClick={() => onRemovePhase(phase.id)}
                       aria-label={`Remove ${phase.formula} reference phase`}
                       title="Remove phase"
-                      className="p-1 text-[#5A6070] hover:text-[#DC2626] rounded"
+                      className="p-1 text-[#575753] hover:text-[#C81E1E] rounded"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -899,7 +908,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <label className="text-[10px] text-[#5A6070] shrink-0">Scale</label>
+                  <label className="text-[10px] text-[#575753] shrink-0">Scale</label>
                   <input
                     type="range"
                     aria-label={`${phase.formula} stick scale height`}
@@ -910,7 +919,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     onChange={(e) => onUpdatePhaseScale(phase.id, Number(e.target.value))}
                     className="flex-1"
                   />
-                  <span className="font-mono text-[10px] text-[#5A6070] w-8 text-right tabular-nums">
+                  <span className="font-mono text-[10px] text-[#575753] w-8 text-right tabular-nums">
                     {Math.round(phase.scale * 100)}%
                   </span>
                 </div>
@@ -920,7 +929,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     type="button"
                     onClick={() => handleIndexWhClick(phase.id)}
                     title="Re-index Williamson-Hall & Lattice Refinement (hkl) values using this phase's reflections within ±0.30°"
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#1D4ED8] bg-white border border-[#1D4ED8]/35 hover:bg-[#1D4ED8]/8 rounded transition-colors whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1 h-6 px-2 text-[11px] font-medium text-[#141413] bg-[#F7F7F5] border border-[#D4D4CE] hover:bg-[#18181B] hover:text-white hover:border-[#18181B] rounded transition-colors whitespace-nowrap"
                   >
                     <ListChecks className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span className="truncate">{feedbackMsg || 'Index W-H'}</span>
@@ -929,7 +938,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     type="button"
                     onClick={() => downloadStickCsv(phase, activeLambda, activeRadLabel)}
                     title="Export simulated stick list as CSV"
-                    className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded transition-colors whitespace-nowrap"
+                    className="inline-flex items-center justify-center gap-1 h-6 px-2 text-[11px] font-medium text-[#141413] bg-white border border-[#D4D4CE] hover:bg-[#EFEFEC] rounded transition-colors whitespace-nowrap"
                   >
                     <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>CSV</span>

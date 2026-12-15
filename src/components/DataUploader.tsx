@@ -162,11 +162,11 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`border border-dashed rounded-md transition-colors ${
+        className={`border rounded transition-colors ${
           isDragging
-            ? 'border-[#1D4ED8] bg-[#1D4ED8]/5'
-            : 'border-[#C7CBD4] bg-[#F7F7F5]/70 hover:border-[#94A3B8]'
-        } ${compact ? 'px-2.5 py-2' : 'px-3 py-2.5'}`}
+            ? 'border-[#18181B] bg-[#EFEFEC]'
+            : 'border-[#D4D4CE] bg-white hover:border-[#8A8A84]'
+        } ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'}`}
       >
         <input
           ref={inputRef}
@@ -179,15 +179,15 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
         />
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-[#111318] truncate">{label}</p>
-            <p className="text-[11px] text-[#5A6070] truncate">{hint}</p>
+            <p className="text-xs font-medium text-[#141413] truncate">{label}</p>
+            <p className="text-[10px] font-mono text-[#8A8A84] truncate">{hint}</p>
           </div>
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#111318] bg-white border border-[#E2E4E9] rounded hover:bg-[#F7F7F5] hover:border-[#94A3B8] transition-colors shrink-0 whitespace-nowrap"
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#141413] bg-[#F7F7F5] border border-[#D4D4CE] rounded hover:bg-[#EFEFEC] transition-colors shrink-0 whitespace-nowrap"
           >
-            <Upload className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
+            <Upload className="w-3 h-3 text-[#575753]" aria-hidden="true" />
             <span>Browse</span>
           </button>
         </div>
@@ -196,7 +196,7 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
       {error && (
         <div
           role="alert"
-          className="px-2.5 py-2 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded"
+          className="px-2.5 py-1.5 text-xs text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded"
         >
           <span className="font-semibold">Parse Error: </span>
           {error}
@@ -204,11 +204,11 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
       )}
 
       {activeDataset && (
-        <div className="p-2.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-2">
+        <div className="p-2 bg-white border border-[#E4E4E0] rounded space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
-              <FileText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" aria-hidden="true" />
-              <span className="text-xs font-medium text-[#111318] truncate">
+              <FileText className="w-3.5 h-3.5 text-[#575753] shrink-0" aria-hidden="true" />
+              <span className="text-xs font-medium text-[#141413] truncate">
                 {activeDataset.fileName}
               </span>
             </div>
@@ -217,25 +217,25 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
                 type="button"
                 onClick={onClear}
                 aria-label={`Remove uploaded file ${activeDataset.fileName}`}
-                className="p-0.5 text-[#5A6070] hover:text-[#111318] rounded"
+                className="p-0.5 text-[#8A8A84] hover:text-[#141413] rounded"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-          <p className="text-[11px] font-mono text-[#5A6070]">
+          <p className="text-[10px] font-mono text-[#8A8A84]">
             {activeDataset.table.rows.length} pts · {activeDataset.table.columnCount} cols ·{' '}
             {activeDataset.table.delimiterLabel}
           </p>
 
           {activeDataset.table.columnCount > 2 && (
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#E2E4E9]">
+            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E4E4E0]">
               <label className="block">
-                <span className="block text-[11px] text-[#5A6070] mb-0.5">X Column</span>
+                <span className="block text-[10px] text-[#575753] mb-0.5">X Column</span>
                 <select
                   value={activeDataset.xCol}
                   onChange={(e) => handleColSwitch(Number(e.target.value), activeDataset.yCol)}
-                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318]"
+                  className="w-full h-7 px-1.5 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 >
                   {activeDataset.table.headers.map((h, idx) => (
                     <option key={`x-${idx}`} value={idx}>
@@ -245,11 +245,11 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
                 </select>
               </label>
               <label className="block">
-                <span className="block text-[11px] text-[#5A6070] mb-0.5">Y Column</span>
+                <span className="block text-[10px] text-[#575753] mb-0.5">Y Column</span>
                 <select
                   value={activeDataset.yCol}
                   onChange={(e) => handleColSwitch(activeDataset.xCol, Number(e.target.value))}
-                  className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318]"
+                  className="w-full h-7 px-1.5 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 >
                   {activeDataset.table.headers.map((h, idx) => (
                     <option key={`y-${idx}`} value={idx}>

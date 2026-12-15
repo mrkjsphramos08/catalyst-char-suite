@@ -2,15 +2,25 @@
 
 @layer base {
   :root {
-    --font-sans: "IBM Plex Sans", "Public Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --font-sans: "IBM Plex Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --surface-canvas: #FFFFFF;
+    --surface-inspector: #F7F7F5;
+    --surface-hover: #EFEFEC;
+    --border-hairline: #E4E4E0;
+    --border-control: #D4D4CE;
+    --ink-primary: #141413;
+    --ink-secondary: #575753;
+    --ink-muted: #8A8A84;
+    --accent-obsidian: #18181B;
+    --accent-obsidian-hover: #27272A;
   }
 
   html,
   body {
     font-family: var(--font-sans);
-    background-color: #F7F7F5;
-    color: #111318;
+    background-color: #FFFFFF;
+    color: #141413;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -23,36 +33,48 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Precision range slider styling */
+  table,
+  td,
+  th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: #18181B;
+  }
+
+  /* Precision obsidian range slider styling */
   input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
     background: transparent;
     cursor: pointer;
-    height: 18px;
+    height: 16px;
   }
 
   input[type="range"]::-webkit-slider-runnable-track {
-    height: 3px;
-    background: #D5D8E0;
-    border-radius: 2px;
+    height: 2px;
+    background: #D4D4CE;
+    border-radius: 1px;
   }
 
   input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    width: 13px;
-    height: 13px;
+    width: 11px;
+    height: 11px;
     border-radius: 2px;
-    background: #1D4ED8;
+    background: #18181B;
     border: 1.5px solid #FFFFFF;
-    box-shadow: 0 0 0 1px #1D4ED8;
-    margin-top: -5px;
+    box-shadow: 0 0 0 1px #18181B;
+    margin-top: -4.5px;
     transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   input[type="range"]:hover::-webkit-slider-thumb {
-    transform: scale(1.1);
+    transform: scale(1.12);
+    background: #27272A;
   }
 
   input[type="range"]:focus-visible {
@@ -60,25 +82,80 @@
   }
 
   input[type="range"]:focus-visible::-webkit-slider-thumb {
-    box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #1D4ED8;
+    box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 3.5px #18181B;
   }
 
   input[type="range"]::-moz-range-track {
-    height: 3px;
-    background: #D5D8E0;
-    border-radius: 2px;
+    height: 2px;
+    background: #D4D4CE;
+    border-radius: 1px;
   }
 
   input[type="range"]::-moz-range-thumb {
-    width: 13px;
-    height: 13px;
+    width: 11px;
+    height: 11px;
     border-radius: 2px;
-    background: #1D4ED8;
+    background: #18181B;
     border: 1.5px solid #FFFFFF;
-    box-shadow: 0 0 0 1px #1D4ED8;
+    box-shadow: 0 0 0 1px #18181B;
+  }
+
+  /* Thin, unobtrusive archival scrollbars */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #D4D4CE transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: #D4D4CE;
+    border-radius: 3px;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: #8A8A84;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 14mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #FFFFFF !important;
+    color: #141413 !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-dossier-sheet {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
 }

@@ -113,14 +113,10 @@ function renderFormulaWithSubscripts(formula: string): React.ReactNode {
   return parts.length > 0 ? parts : formula;
 }
 
-function matchBadgeClass(scorePct: number): string {
-  if (scorePct >= 70) {
-    return 'text-[#065F46] bg-[#ECFDF5] border-[#A7F3D0]';
-  }
-  if (scorePct >= 40) {
-    return 'text-[#1D4ED8] bg-[#EFF6FF] border-[#BFDBFE]';
-  }
-  return 'text-[#5A6070] bg-[#F7F7F5] border-[#E2E4E9]';
+function matchDotColor(scorePct: number): string {
+  if (scorePct >= 70) return '#0F766E';
+  if (scorePct >= 40) return '#B45309';
+  return '#8A8A84';
 }
 
 export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
@@ -312,7 +308,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
     <SidebarSection
       title="RRUFF Reference Library"
       action={
-        <span className="font-mono text-[11px] text-[#5A6070]">
+        <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
           {loadedRefs.length}/3 active
         </span>
       }
@@ -322,7 +318,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
         <div className="space-y-1.5">
           <div className="relative">
             <Search
-              className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-3.5 h-3.5 text-[#8A8A84] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
             <input
@@ -331,14 +327,14 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Name, formula, SG, or shift (e.g. 691)"
-              className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8]"
+              className="w-full h-7 pl-7 pr-7 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#18181B]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear RRUFF search"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#111318]"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8A8A84] hover:text-[#141413]"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -347,7 +343,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
 
           {/* 4 Quick-Search Chips */}
           <div
-            className="flex flex-wrap gap-1"
+            className="grid grid-cols-4 gap-1"
             role="group"
             aria-label="Quick RRUFF phase searches"
           >
@@ -359,14 +355,14 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                   setCategoryFilter('All');
                   setSearchQuery(chip);
                 }}
-                className="px-2 py-0.5 text-[10px] font-medium bg-[#F7F7F5] hover:bg-[#EEF2FF] text-[#334155] hover:text-[#1D4ED8] border border-[#E2E4E9] hover:border-[#1D4ED8]/40 rounded transition-colors"
+                className="h-6 px-1 text-[10px] font-mono bg-white hover:bg-[#EFEFEC] text-[#141413] border border-[#D4D4CE] rounded transition-colors truncate"
               >
                 {chip}
               </button>
             ))}
           </div>
 
-          {/* Category Filter Pills */}
+          {/* Category Filters */}
           <div
             className="flex flex-wrap gap-1 pt-0.5"
             role="group"
@@ -386,8 +382,8 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                   onClick={() => setCategoryFilter(cat.id)}
                   className={`px-1.5 py-0.5 text-[10px] font-medium rounded border transition-colors ${
                     active
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : 'bg-white text-[#5A6070] border-[#E2E4E9] hover:text-[#111318] hover:bg-[#F7F7F5]'
+                      ? 'bg-[#18181B] text-white border-[#18181B]'
+                      : 'bg-white text-[#575753] border-[#D4D4CE] hover:text-[#141413] hover:bg-[#EFEFEC]'
                   }`}
                 >
                   {cat.label}
@@ -399,35 +395,35 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
         </div>
 
         {/* Rank by Match % Toggle */}
-        <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
+        <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
           <span>Rank by Match %</span>
           <input
             type="checkbox"
             checked={rankByMatch}
             disabled={detectedPeakShifts.length === 0}
             onChange={(e) => setRankByMatch(e.target.checked)}
-            className="accent-[#1D4ED8] w-3.5 h-3.5"
+            className="w-3.5 h-3.5"
           />
         </label>
 
         {/* Scrollable Phase Library List */}
         <div
-          className="border border-[#E2E4E9] rounded bg-[#FCFCFB] overflow-hidden"
+          className="border border-[#E4E4E0] rounded bg-white overflow-hidden"
           data-testid="rruff-library-list"
         >
-          <div className="flex items-center justify-between px-2.5 py-1 bg-[#F7F7F5] border-b border-[#E2E4E9] text-[10px] text-[#5A6070]">
+          <div className="flex items-center justify-between px-2.5 py-1 bg-[#FAFAF9] border-b border-[#E4E4E0] text-[10px] text-[#575753]">
             <span>
               {filteredPhases.length} of {allPhases.length} phases
             </span>
-            <span className="font-mono">±15 cm⁻¹ tol.</span>
+            <span className="font-mono text-[#8A8A84]">±15 cm⁻¹ tol.</span>
           </div>
 
           {filteredPhases.length === 0 ? (
-            <div className="px-2.5 py-3 text-[11px] text-[#5A6070]">
+            <div className="px-2.5 py-3 text-[11px] text-[#575753]">
               No library phases match “{searchQuery || categoryFilter}”.
             </div>
           ) : (
-            <div className="max-h-52 overflow-y-auto divide-y divide-[#E2E4E9]">
+            <div className="max-h-52 overflow-y-auto divide-y divide-[#E4E4E0]">
               {filteredPhases.map((phase) => {
                 const match = matchScores.get(phase.id);
                 const isLoaded = loadedPhaseIds.has(phase.id);
@@ -440,26 +436,29 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                 return (
                   <div
                     key={phase.id}
-                    className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#F7F7F5] transition-colors"
+                    className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-[#FAFAF9] transition-colors"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[11px] font-medium text-[#111318] truncate">
+                        <span className="text-[11px] font-medium text-[#141413] truncate">
                           {phase.name}
                         </span>
                         {match && detectedPeakShifts.length > 0 && (
                           <span
-                            className={`px-1 py-0.25 font-mono text-[9.5px] font-medium rounded border shrink-0 tabular-nums ${matchBadgeClass(
-                              match.scorePct
-                            )}`}
+                            className="inline-flex items-center gap-1 font-mono text-[10px] text-[#141413] shrink-0 tabular-nums"
                             title={`${match.matchedCount}/${match.totalSignificant} significant peaks matched within ±15 cm⁻¹`}
                           >
-                            {match.scorePct}% match
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{ backgroundColor: matchDotColor(match.scorePct) }}
+                              aria-hidden="true"
+                            />
+                            <span>{match.scorePct}%</span>
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#5A6070] mt-0.5">
-                        <span className="font-medium text-[#334155]">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#8A8A84] mt-0.5">
+                        <span className="font-mono font-medium text-[#575753]">
                           {renderFormulaWithSubscripts(phase.formula)}
                         </span>
                         <span>·</span>
@@ -467,10 +466,10 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                         {phase.rruffId && (
                           <>
                             <span>·</span>
-                            <span className="font-mono text-[#1D4ED8]">{phase.rruffId}</span>
+                            <span className="font-mono text-[#575753]">{phase.rruffId}</span>
                           </>
                         )}
-                        <span className="font-mono text-[9.5px] text-[#64748B] truncate">
+                        <span className="font-mono text-[9.5px] text-[#8A8A84] truncate">
                           [{topShifts} cm⁻¹]
                         </span>
                       </div>
@@ -483,7 +482,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           onClick={() => onDeleteCustomPhase(phase.id)}
                           aria-label={`Delete custom phase ${phase.name}`}
                           title="Remove from Custom Library"
-                          className="p-1 text-[#94A3B8] hover:text-[#DC2626] rounded"
+                          className="p-1 text-[#8A8A84] hover:text-[#C81E1E] rounded"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -493,10 +492,10 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                         disabled={isLoaded || atLimit}
                         onClick={() => handleLoadPhase(phase)}
                         aria-label={`Overlay ${phase.name}`}
-                        className={`inline-flex items-center gap-0.5 px-2 py-1 text-[10.5px] font-medium rounded border transition-colors ${
+                        className={`inline-flex items-center gap-0.5 h-6 px-2 text-[10.5px] font-medium rounded border transition-colors ${
                           isLoaded
-                            ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
-                            : 'bg-white text-[#1D4ED8] border-[#BFDBFE] hover:bg-[#EFF6FF] disabled:opacity-45'
+                            ? 'bg-[#F7F7F5] text-[#575753] border-[#E4E4E0]'
+                            : 'bg-white text-[#141413] border-[#D4D4CE] hover:bg-[#18181B] hover:text-white hover:border-[#18181B] disabled:opacity-45'
                         }`}
                       >
                         {isLoaded ? (
@@ -523,7 +522,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
         {loadedRefs.length > 0 && (
           <div className="space-y-2 pt-1" data-testid="rruff-active-overlays">
             <div>
-              <span className="block text-[11px] text-[#5A6070] mb-1">
+              <span className="block text-[11px] text-[#575753] mb-1">
                 Reference Overlay Mode
               </span>
               <SegmentedControl
@@ -543,7 +542,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                 return (
                   <div
                     key={ref.id}
-                    className="px-2.5 py-2 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-1.5"
+                    className="px-2.5 py-2 bg-white border border-[#E4E4E0] rounded space-y-1.5"
                   >
                     <div className="flex items-start justify-between gap-1.5">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -552,18 +551,21 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           style={{ backgroundColor: ref.color }}
                         />
                         <div className="min-w-0">
-                          <div className="text-[11px] font-semibold text-[#111318] truncate">
+                          <div className="text-[11px] font-semibold text-[#141413] truncate">
                             {ref.name}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[10px] text-[#5A6070]">
-                            <span>{renderFormulaWithSubscripts(ref.formula)}</span>
+                          <div className="flex items-center gap-1.5 text-[10px] text-[#575753]">
+                            <span className="font-mono">
+                              {renderFormulaWithSubscripts(ref.formula)}
+                            </span>
                             {detectedPeakShifts.length > 0 && (
-                              <span
-                                className={`px-1 font-mono text-[9.5px] rounded border ${matchBadgeClass(
-                                  match.scorePct
-                                )}`}
-                              >
-                                {match.scorePct}% match
+                              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-[#141413] tabular-nums">
+                                <span
+                                  className="w-1.5 h-1.5 rounded-full"
+                                  style={{ backgroundColor: matchDotColor(match.scorePct) }}
+                                  aria-hidden="true"
+                                />
+                                <span>{match.scorePct}% match</span>
                               </span>
                             )}
                           </div>
@@ -574,26 +576,26 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           type="button"
                           onClick={() => onToggleRefVisible(ref.id)}
                           aria-label={ref.visible ? `Hide ${ref.name}` : `Show ${ref.name}`}
-                          className="p-1 text-[#5A6070] hover:text-[#111318] rounded"
+                          className="p-1 text-[#575753] hover:text-[#141413] rounded"
                         >
                           {ref.visible ? (
                             <Eye className="w-3.5 h-3.5" />
                           ) : (
-                            <EyeOff className="w-3.5 h-3.5 text-[#94A3B8]" />
+                            <EyeOff className="w-3.5 h-3.5 text-[#8A8A84]" />
                           )}
                         </button>
                         <button
                           type="button"
                           onClick={() => onRemoveRef(ref.id)}
                           aria-label={`Remove ${ref.name}`}
-                          className="p-1 text-[#5A6070] hover:text-[#DC2626] rounded"
+                          className="p-1 text-[#575753] hover:text-[#C81E1E] rounded"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
 
-                    <label className="flex items-center gap-2 text-[10px] text-[#5A6070]">
+                    <label className="flex items-center gap-2 text-[10px] text-[#575753]">
                       <span className="shrink-0">Height</span>
                       <input
                         type="range"
@@ -603,7 +605,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                         step={0.05}
                         value={ref.scale}
                         onChange={(e) => onUpdateRefScale(ref.id, Number(e.target.value))}
-                        className="flex-1 accent-[#1D4ED8] h-1.5 cursor-pointer"
+                        className="flex-1"
                       />
                       <span className="font-mono tabular-nums w-8 text-right">
                         {Math.round(ref.scale * 100)}%
@@ -629,10 +631,10 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
             const file = e.dataTransfer.files?.[0];
             if (file) handleImportRruffFile(file);
           }}
-          className={`border border-dashed rounded-md px-2.5 py-2 transition-colors ${
+          className={`border rounded px-2.5 py-2 transition-colors ${
             isDraggingRruff
-              ? 'border-[#1D4ED8] bg-[#1D4ED8]/5'
-              : 'border-[#C7CBD4] bg-[#F7F7F5]/70 hover:border-[#94A3B8]'
+              ? 'border-[#18181B] bg-[#EFEFEC]'
+              : 'border-[#D4D4CE] bg-white hover:border-[#8A8A84]'
           }`}
         >
           <input
@@ -650,17 +652,17 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
           />
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-[#111318] truncate">Import RRUFF .txt</p>
-              <p className="text-[10.5px] text-[#5A6070] truncate">
+              <p className="text-xs font-medium text-[#141413] truncate">Import RRUFF .txt</p>
+              <p className="text-[10px] font-mono text-[#8A8A84] truncate">
                 Drop official ASCII &amp; save peaks
               </p>
             </div>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#111318] bg-white border border-[#E2E4E9] rounded hover:bg-[#F7F7F5] shrink-0"
+              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#141413] bg-white border border-[#D4D4CE] rounded hover:bg-[#EFEFEC] shrink-0"
             >
-              <Upload className="w-3 h-3 text-[#1D4ED8]" aria-hidden="true" />
+              <Upload className="w-3 h-3 text-[#575753]" aria-hidden="true" />
               <span>Import</span>
             </button>
           </div>
@@ -678,16 +680,16 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
         {/* Imported RRUFF Summary + One-Click "Save to My Library" */}
         {pendingImport && (
           <div
-            className="px-2.5 py-2 bg-[#EFF6FF] border border-[#BFDBFE] rounded space-y-1.5"
+            className="px-2.5 py-2 bg-white border border-[#D4D4CE] rounded space-y-1.5"
             data-testid="rruff-pending-import"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#111318] truncate">
+                <div className="text-xs font-semibold text-[#141413] truncate">
                   {pendingImport.parsed.name}
                   {pendingImport.parsed.rruffId ? ` (${pendingImport.parsed.rruffId})` : ''}
                 </div>
-                <div className="text-[10px] font-mono text-[#475569]">
+                <div className="text-[10px] font-mono text-[#575753]">
                   {pendingImport.extractedPeaks.length} peaks extracted
                   {pendingImport.parsed.laserNm ? ` · ${pendingImport.parsed.laserNm} nm` : ''}
                   {pendingImport.parsed.formula ? ` · ${pendingImport.parsed.formula}` : ''}
@@ -697,7 +699,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                 type="button"
                 aria-label="Dismiss imported RRUFF banner"
                 onClick={() => setPendingImport(null)}
-                className="text-[#5A6070] hover:text-[#111318]"
+                className="text-[#575753] hover:text-[#141413]"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -707,10 +709,10 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
               type="button"
               disabled={pendingImport.saved}
               onClick={handleSavePendingToLibrary}
-              className={`w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded border transition-colors ${
+              className={`w-full h-7 inline-flex items-center justify-center gap-1.5 px-2.5 text-[11px] font-medium rounded border transition-colors ${
                 pendingImport.saved
-                  ? 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
-                  : 'bg-[#1D4ED8] text-white border-[#1D4ED8] hover:bg-[#1E40AF]'
+                  ? 'bg-[#F7F7F5] text-[#575753] border-[#E4E4E0]'
+                  : 'bg-[#18181B] text-white border-[#18181B] hover:bg-[#27272A]'
               }`}
             >
               {pendingImport.saved ? (
@@ -734,7 +736,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
             href="https://www.rruff.net/"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[11px] text-[#1D4ED8] hover:underline"
+            className="inline-flex items-center gap-1 text-[11px] text-[#575753] hover:text-[#141413] underline decoration-[#D4D4CE]"
           >
             <span>Download official spectra at rruff.net</span>
             <ExternalLink className="w-3 h-3" aria-hidden="true" />

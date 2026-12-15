@@ -5,6 +5,7 @@ import {
   type WhPeakEntry,
 } from '../math/xrd';
 import { formatNum } from '../math/regression';
+import { InlineEmptyBar } from './WorkbenchLayout';
 
 const CRYSTAL_SYSTEM_OPTIONS: { value: CrystalSystem; label: string }[] = [
   { value: 'cubic', label: 'Cubic' },
@@ -46,16 +47,14 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
   hasDetectedPeaks,
 }) => {
   return (
-    <section
-      className="bg-white border border-[#E2E4E9] rounded-md overflow-hidden"
-      data-testid="xrd-lattice-section"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#E2E4E9] bg-[#FCFCFB]">
+    <div className="space-y-4" data-testid="xrd-lattice-section">
+      {/* Header Row with Crystal System Segmented Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[#111318]">
-            Lattice Parameter Refinement
-          </h2>
-          <p className="text-xs text-[#5A6070] font-mono">
+          <h3 className="text-xs font-semibold text-[#141413]">
+            Unit-Cell Lattice Parameter Refinement
+          </h3>
+          <p className="text-[11px] text-[#575753] font-mono mt-0.5">
             {CRYSTAL_SYSTEM_FORMULAS[crystalSystem]}
           </p>
         </div>
@@ -63,7 +62,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
         <div
           role="radiogroup"
           aria-label="Crystal system for lattice refinement"
-          className="inline-flex flex-wrap items-center bg-[#F7F7F5] border border-[#E2E4E9] rounded p-0.5 gap-0.5"
+          className="inline-flex flex-wrap items-center bg-[#EFEFEC] border border-[#D4D4CE] rounded p-0.5 gap-0.5"
         >
           {CRYSTAL_SYSTEM_OPTIONS.map((opt) => {
             const active = crystalSystem === opt.value;
@@ -74,10 +73,10 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                 role="radio"
                 aria-checked={active}
                 onClick={() => onChangeCrystalSystem(opt.value)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-sm whitespace-nowrap transition-colors ${
+                className={`px-2.5 h-6 text-[11px] font-medium rounded-xs whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-white text-[#111318] border border-[#E2E4E9]'
-                    : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                    ? 'bg-[#18181B] text-white'
+                    : 'text-[#575753] hover:text-[#141413]'
                 }`}
               >
                 {opt.label}
@@ -87,130 +86,133 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
         </div>
       </div>
 
-      <div className="p-4 space-y-4">
-        {!refinement.valid ? (
-          <div className="py-5 px-4 text-center border border-dashed border-[#E2E4E9] rounded bg-[#F7F7F5]/60 space-y-2">
-            <p className="text-xs font-medium text-[#111318]">
-              {refinement.error || 'Add indexed (hkl) peaks to refine unit-cell parameters.'}
-            </p>
-            <p className="text-xs text-[#5A6070]">
-              Edit integer <span className="font-mono">(h, k, l)</span> values in the Fitted Peaks / Williamson-Hall table above
-              {whPeaks.length === 0 && hasDetectedPeaks
-                ? ', or populate peaks automatically in one click.'
-                : '.'}
-            </p>
-            {whPeaks.length === 0 && hasDetectedPeaks && (
-              <button
-                type="button"
-                onClick={onSendAllDetected}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded transition-colors"
-              >
-                Populate from Detected Peaks
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            {/* Refined Cell Parameter Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 bg-[#F7F7F5] border border-[#E2E4E9] rounded p-3">
-              <div>
-                <div className="text-[11px] text-[#5A6070]">a (Å)</div>
-                <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#1D4ED8] mt-0.5">
+      {!refinement.valid ? (
+        <InlineEmptyBar
+          message={
+            refinement.error ||
+            'No indexed (h k l) reflections available. Populate detected peaks or enter integer (h, k, l) indices in the Williamson-Hall tab.'
+          }
+          actionLabel={
+            whPeaks.length === 0 && hasDetectedPeaks
+              ? 'Send All Detected Peaks →'
+              : undefined
+          }
+          onAction={
+            whPeaks.length === 0 && hasDetectedPeaks ? onSendAllDetected : undefined
+          }
+        />
+      ) : (
+        <>
+          {/* Monochrome Refined Cell Parameter Strip */}
+          <div className="border border-[#E4E4E0] rounded bg-[#FAFAF9] overflow-hidden">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E4E4E0]">
+              <div className="px-3.5 py-2.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                  a (Å)
+                </div>
+                <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                   {formatParamWithError(refinement.a, refinement.sigmaA)}
                 </div>
               </div>
 
               {crystalSystem === 'orthorhombic' && (
-                <div>
-                  <div className="text-[11px] text-[#5A6070]">b (Å)</div>
-                  <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#1D4ED8] mt-0.5">
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                    b (Å)
+                  </div>
+                  <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                     {formatParamWithError(refinement.b, refinement.sigmaB)}
                   </div>
                 </div>
               )}
 
               {crystalSystem !== 'cubic' && (
-                <div>
-                  <div className="text-[11px] text-[#5A6070]">c (Å)</div>
-                  <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#1D4ED8] mt-0.5">
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                    c (Å)
+                  </div>
+                  <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                     {formatParamWithError(refinement.c, refinement.sigmaC)}
                   </div>
                 </div>
               )}
 
-              <div>
-                <div className="text-[11px] text-[#5A6070]">Cell Volume V (Å³)</div>
-                <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#111318] mt-0.5">
+              <div className="px-3.5 py-2.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                  Volume V (Å³)
+                </div>
+                <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                   {formatNum(refinement.volume, 2)}
                 </div>
               </div>
 
               {(crystalSystem === 'hexagonal' || crystalSystem === 'tetragonal') && (
-                <div>
-                  <div className="text-[11px] text-[#5A6070]">c / a Ratio</div>
-                  <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#0F766E] mt-0.5">
+                <div className="px-3.5 py-2.5">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                    c / a Ratio
+                  </div>
+                  <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                     {formatNum(refinement.cOverA, 4)}
                   </div>
                 </div>
               )}
 
-              <div>
-                <div className="text-[11px] text-[#5A6070]">Overall RMSE</div>
-                <div className="font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#111318] mt-0.5">
+              <div className="px-3.5 py-2.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-[#575753]">
+                  Overall RMSE
+                </div>
+                <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                   {formatNum(refinement.rmseDeg, 4)}°
                 </div>
-                <div className="font-mono text-[10px] text-[#5A6070]">
+                <div className="font-mono text-[10px] text-[#8A8A84]">
                   n = {refinement.usedPeakCount} indexed
                 </div>
               </div>
             </div>
+          </div>
 
-            {/* Per-Peak Residual Table */}
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[#E2E4E9] text-[11px] text-[#5A6070]">
-                    <th className="py-1.5 pr-3 font-medium">(h k l)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">2θ_obs (°)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">2θ_calc (°)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">Δ2θ (°)</th>
-                    <th className="py-1.5 px-2 font-medium text-right">d_obs (Å)</th>
-                    <th className="py-1.5 pl-2 font-medium text-right">d_calc (Å)</th>
+          {/* Per-Peak Residual Table */}
+          <div className="overflow-x-auto border border-[#E4E4E0] rounded">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E4E4E0] bg-[#FAFAF9] text-[10px] uppercase tracking-wider text-[#575753]">
+                  <th className="py-2 pl-3 pr-2 font-medium">(h k l)</th>
+                  <th className="py-2 px-2 font-medium text-right">2θ_obs (°)</th>
+                  <th className="py-2 px-2 font-medium text-right">2θ_calc (°)</th>
+                  <th className="py-2 px-2 font-medium text-right">Δ2θ (°)</th>
+                  <th className="py-2 px-2 font-medium text-right">d_obs (Å)</th>
+                  <th className="py-2 pl-2 pr-3 font-medium text-right">d_calc (Å)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums">
+                {refinement.residuals.map((r) => (
+                  <tr key={r.id} className="hover:bg-[#FAFAF9]">
+                    <td className="py-1.5 pl-3 pr-2 font-semibold text-[#141413]">
+                      ({r.h} {r.k} {r.l})
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-[#141413]">
+                      {r.twoThetaObs.toFixed(3)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-[#141413]">
+                      {r.twoThetaCalc.toFixed(3)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right font-medium text-[#141413]">
+                      {r.deltaTwoTheta >= 0 ? '+' : ''}
+                      {r.deltaTwoTheta.toFixed(4)}
+                    </td>
+                    <td className="py-1.5 px-2 text-right text-[#575753]">
+                      {r.dObs.toFixed(4)}
+                    </td>
+                    <td className="py-1.5 pl-2 pr-3 text-right text-[#575753]">
+                      {r.dCalc.toFixed(4)}
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E2E4E9] font-mono text-xs tabular-nums">
-                  {refinement.residuals.map((r) => {
-                    const highErr = Math.abs(r.deltaTwoTheta) > 0.15;
-                    return (
-                      <tr key={r.id} className="hover:bg-[#F7F7F5]">
-                        <td className="py-1.5 pr-3 font-semibold text-[#111318]">
-                          ({r.h} {r.k} {r.l})
-                        </td>
-                        <td className="py-1.5 px-2 text-right">{r.twoThetaObs.toFixed(3)}</td>
-                        <td className="py-1.5 px-2 text-right">{r.twoThetaCalc.toFixed(3)}</td>
-                        <td
-                          className={`py-1.5 px-2 text-right font-medium ${
-                            highErr ? 'text-[#B45309]' : 'text-[#0F766E]'
-                          }`}
-                        >
-                          {r.deltaTwoTheta >= 0 ? '+' : ''}
-                          {r.deltaTwoTheta.toFixed(4)}
-                        </td>
-                        <td className="py-1.5 px-2 text-right text-[#5A6070]">
-                          {r.dObs.toFixed(4)}
-                        </td>
-                        <td className="py-1.5 pl-2 text-right text-[#5A6070]">
-                          {r.dCalc.toFixed(4)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </div>
-    </section>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
   );
 };

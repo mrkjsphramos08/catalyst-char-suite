@@ -11,70 +11,78 @@ interface EquationsDrawerProps {
   moduleTitle: string;
   equations: EquationItem[];
   assumptions: string[];
+  inline?: boolean;
 }
 
 export const EquationsDrawer: React.FC<EquationsDrawerProps> = ({
   moduleTitle,
   equations,
   assumptions,
+  inline = false,
 }) => {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(inline);
+
+  const body = (
+    <div className={inline ? 'space-y-4' : 'px-4 pb-4 pt-3 border-t border-[#E4E4E0] space-y-4'}>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {equations.map((eq, idx) => (
+          <div
+            key={idx}
+            className="p-3 bg-[#FAFAF9] border border-[#E4E4E0] rounded space-y-1.5"
+          >
+            <div className="text-xs font-semibold text-[#141413]">{eq.name}</div>
+            <div className="font-mono text-xs text-[#141413] bg-white px-2.5 py-1.5 border border-[#E4E4E0] rounded overflow-x-auto">
+              {eq.formula}
+            </div>
+            <p className="text-[11px] text-[#575753] leading-relaxed">{eq.notes}</p>
+          </div>
+        ))}
+      </div>
+
+      {assumptions.length > 0 && (
+        <div className="pt-3 border-t border-[#E4E4E0]">
+          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#575753] mb-1.5">
+            Methodological Assumptions · {moduleTitle}
+          </h3>
+          <ul className="space-y-1 text-xs text-[#575753] list-disc pl-4">
+            {assumptions.map((item, i) => (
+              <li key={i}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+
+  if (inline) {
+    return <div data-testid="equations-inline">{body}</div>;
+  }
 
   return (
-    <section className="bg-white border border-[#E2E4E9] rounded-md overflow-hidden">
+    <section className="bg-white border border-[#E4E4E0] rounded overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-[#F7F7F5]/70 transition-colors"
+        className="w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-[#F7F7F5] transition-colors"
       >
         <div className="flex items-center gap-2">
           {open ? (
-            <ChevronDown className="w-4 h-4 text-[#5A6070]" aria-hidden="true" />
+            <ChevronDown className="w-3.5 h-3.5 text-[#575753]" aria-hidden="true" />
           ) : (
-            <ChevronRight className="w-4 h-4 text-[#5A6070]" aria-hidden="true" />
+            <ChevronRight className="w-3.5 h-3.5 text-[#575753]" aria-hidden="true" />
           )}
-          <span className="text-xs font-semibold text-[#111318]">
+          <span className="text-xs font-semibold text-[#141413]">
             Equations &amp; Assumptions
           </span>
-          <span className="text-xs text-[#5A6070]">· {moduleTitle}</span>
+          <span className="text-xs text-[#575753]">· {moduleTitle}</span>
         </div>
-        <span className="text-[11px] font-mono text-[#5A6070]">
+        <span className="text-[11px] font-mono text-[#8A8A84]">
           {open ? 'Hide' : `${equations.length} formulas`}
         </span>
       </button>
 
-      {open && (
-        <div className="px-4 pb-4 pt-2 border-t border-[#E2E4E9] space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {equations.map((eq, idx) => (
-              <div
-                key={idx}
-                className="p-3 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-1"
-              >
-                <div className="text-xs font-semibold text-[#111318]">{eq.name}</div>
-                <div className="font-mono text-xs text-[#1D4ED8] bg-white px-2.5 py-1.5 border border-[#E2E4E9] rounded overflow-x-auto">
-                  {eq.formula}
-                </div>
-                <p className="text-[11px] text-[#5A6070] leading-relaxed">{eq.notes}</p>
-              </div>
-            ))}
-          </div>
-
-          {assumptions.length > 0 && (
-            <div className="pt-2 border-t border-[#E2E4E9]">
-              <h3 className="text-[11px] font-semibold text-[#5A6070] mb-1.5">
-                Methodological Assumptions
-              </h3>
-              <ul className="space-y-1 text-xs text-[#5A6070] list-disc pl-4">
-                {assumptions.map((item, i) => (
-                  <li key={i}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      )}
+      {open && body}
     </section>
   );
 };

@@ -73,10 +73,13 @@ export interface ScientificPlotProps {
   series: PlotSeries[];
   height?: number;
   reverseX?: boolean;
+  xScale?: 'linear' | 'log';
+  visibleSpectrumBar?: boolean;
   highlightRange?: {
     min: number;
     max: number;
     label?: string;
+    color?: string;
   };
   shadedBands?: PlotShadedBand[];
   annotations?: PlotAnnotation[];
@@ -90,6 +93,8 @@ export interface ScientificPlotProps {
   headerRight?: React.ReactNode;
   onRangeSelect?: (min: number, max: number) => void;
   rangeSelectLabel?: string;
+  rangeSelectDecimals?: number;
+  frameless?: boolean;
   testId?: string;
 }
 
@@ -117,6 +122,25 @@ function generateTicks(min: number, max: number, targetTicks = 6): number[] {
     if (ticks.length > 20) break;
   }
   return ticks;
+}
+
+function generateLogTicks(min: number, max: number): number[] {
+  const safeMin = Math.max(1e-6, min);
+  const safeMax = Math.max(safeMin * 1.1, max);
+  const minExp = Math.floor(Math.log10(safeMin));
+  const maxExp = Math.ceil(Math.log10(safeMax));
+  const multipliers = [1, 2, 3, 5];
+  const ticks: number[] = [];
+  for (let exp = minExp; exp <= maxExp; exp++) {
+    const base = Math.pow(10, exp);
+    for (const m of multipliers) {
+      const val = Number((m * base).toPrecision(6));
+      if (val >= safeMin * 0.999 && val <= safeMax * 1.001) {
+        ticks.push(val);
+      }
+    }
+  }
+  return ticks.length >= 2 ? ticks : [safeMin, safeMax];
 }
 
 function formatTickValue(val: number, forcedDecimals?: number): string {
@@ -153,6 +177,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   series,
   height = 360,
   reverseX = false,
+  xScale = 'linear',
+  visibleSpectrumBar = false,
   highlightRange,
   shadedBands = [],
   annotations = [],
@@ -165,7 +191,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   csvExport,
   headerRight,
   onRangeSelect,
-  rangeSelectLabel = 'Select Fit Window',
+  rangeSelectLabel = 'Select Window',
+  rangeSelectDecimals = 2,
+  frameless = false,
   testId,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -256,17 +284,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const spanX = maxX - minX || 1;
     const spanY = maxY - minY || 1;
 
-    const xDom: [number, number] = defaultXDomain ?? [
-      minX - spanX * 0.02,
-      maxX + spanX * 0.02,
-    ];
+    const xDom: [number, number] = defaultXDomain ?? (
+      xScale === 'log'
+        ? [Math.max(0.5, minX * 0.92), Math.max(minX * 1.2, maxX * 1.08)]
+        : [minX - spanX * 0.02, maxX + spanX * 0.02]
+    );
     const yDom: [number, number] = defaultYDomain ?? [
       minY >= 0 && minY < spanY * 0.12 ? 0 : minY - spanY * 0.06,
       maxY + spanY * 0.15,
     ];
 
     return { xDom, yDom };
-  }, [series, defaultXDomain, defaultYDomain]);
+  }, [series, defaultXDomain, defaultYDomain, xScale]);
 
   const xDomain = customX ?? autoBounds.xDom;
   const yDomain = customY ?? autoBounds.yDom;
@@ -279,7 +308,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const hasStickSubBand = stickSeriesList.length > 0;
   const stickBandH = hasStickSubBand ? 78 : 0;
 
-  const margin = { top: 20, right: 24, bottom: 52, left: 68 };
+  const spectrumBarH = visibleSpectrumBar ? 8 : 0;
+  const margin = { top: 20, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(140, height - margin.top - margin.bottom);
   const plotH = Math.max(110, totalPlotH - stickBandH);
@@ -288,13 +318,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const mapX = useCallback(
     (x: number) => {
+      if (xScale === 'log') {
+        const logMin = Math.log10(Math.max(1e-6, xDomain[0]));
+        const logMax = Math.log10(Math.max(1e-5, xDomain[1]));
+        const span = logMax - logMin || 1;
+        const frac = (Math.log10(Math.max(1e-6, x)) - logMin) / span;
+        return reverseX
+          ? margin.left + (1 - frac) * plotW
+          : margin.left + frac * plotW;
+      }
       const span = xDomain[1] - xDomain[0] || 1;
       const frac = (x - xDomain[0]) / span;
       return reverseX
         ? margin.left + (1 - frac) * plotW
         : margin.left + frac * plotW;
     },
-    [xDomain, plotW, margin.left, reverseX]
+    [xDomain, plotW, margin.left, reverseX, xScale]
   );
 
   const mapY = useCallback(
@@ -307,13 +346,20 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const unmapX = useCallback(
     (px: number) => {
-      const span = xDomain[1] - xDomain[0] || 1;
       const frac = (px - margin.left) / plotW;
+      if (xScale === 'log') {
+        const logMin = Math.log10(Math.max(1e-6, xDomain[0]));
+        const logMax = Math.log10(Math.max(1e-5, xDomain[1]));
+        const span = logMax - logMin || 1;
+        const logVal = reverseX ? logMax - frac * span : logMin + frac * span;
+        return Math.pow(10, logVal);
+      }
+      const span = xDomain[1] - xDomain[0] || 1;
       return reverseX
         ? xDomain[1] - frac * span
         : xDomain[0] + frac * span;
     },
-    [xDomain, plotW, margin.left, reverseX]
+    [xDomain, plotW, margin.left, reverseX, xScale]
   );
 
   const unmapY = useCallback(
@@ -325,8 +371,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   );
 
   const xTicks = useMemo(
-    () => generateTicks(xDomain[0], xDomain[1], Math.max(4, Math.floor(plotW / 105))),
-    [xDomain, plotW]
+    () =>
+      xScale === 'log'
+        ? generateLogTicks(xDomain[0], xDomain[1])
+        : generateTicks(xDomain[0], xDomain[1], Math.max(4, Math.floor(plotW / 105))),
+    [xDomain, plotW, xScale]
   );
   const yTicks = useMemo(
     () => generateTicks(yDomain[0], yDomain[1], Math.max(4, Math.floor(plotH / 56))),
@@ -353,8 +402,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       const lo = Math.min(rangeDragRef.current.startXData, currX);
       const hi = Math.max(rangeDragRef.current.startXData, currX);
       setDragSelection([lo, hi]);
-      if (hi - lo >= 0.15) {
-        onRangeSelect(Number(lo.toFixed(2)), Number(hi.toFixed(2)));
+      const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.015);
+      if (hi - lo >= minSpan) {
+        onRangeSelect(
+          Number(lo.toFixed(rangeSelectDecimals)),
+          Number(hi.toFixed(rangeSelectDecimals))
+        );
       }
       return;
     }
@@ -362,14 +415,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     if (dragRef.current) {
       const dxPx = e.clientX - dragRef.current.startClientX;
       const dyPx = e.clientY - dragRef.current.startClientY;
-      const xSpan = dragRef.current.startXDom[1] - dragRef.current.startXDom[0];
       const ySpan = dragRef.current.startYDom[1] - dragRef.current.startYDom[0];
-      const shiftX = (reverseX ? 1 : -1) * (dxPx / plotW) * xSpan;
       const shiftY = (dyPx / plotH) * ySpan;
-      setCustomX([
-        dragRef.current.startXDom[0] + shiftX,
-        dragRef.current.startXDom[1] + shiftX,
-      ]);
+      if (xScale === 'log') {
+        const log0 = Math.log10(Math.max(1e-6, dragRef.current.startXDom[0]));
+        const log1 = Math.log10(Math.max(1e-5, dragRef.current.startXDom[1]));
+        const logSpan = log1 - log0;
+        const shiftLog = (reverseX ? 1 : -1) * (dxPx / plotW) * logSpan;
+        setCustomX([Math.pow(10, log0 + shiftLog), Math.pow(10, log1 + shiftLog)]);
+      } else {
+        const xSpan = dragRef.current.startXDom[1] - dragRef.current.startXDom[0];
+        const shiftX = (reverseX ? 1 : -1) * (dxPx / plotW) * xSpan;
+        setCustomX([
+          dragRef.current.startXDom[0] + shiftX,
+          dragRef.current.startXDom[1] + shiftX,
+        ]);
+      }
       setCustomY([
         dragRef.current.startYDom[0] + shiftY,
         dragRef.current.startYDom[1] + shiftY,
@@ -500,8 +561,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     if (rangeDragRef.current && onRangeSelect) {
       const lo = Math.min(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
       const hi = Math.max(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
-      if (hi - lo >= 0.15) {
-        onRangeSelect(Number(lo.toFixed(2)), Number(hi.toFixed(2)));
+      const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.015);
+      if (hi - lo >= minSpan) {
+        onRangeSelect(
+          Number(lo.toFixed(rangeSelectDecimals)),
+          Number(hi.toFixed(rangeSelectDecimals))
+        );
       }
       rangeDragRef.current = null;
       setDragSelection(null);
@@ -528,10 +593,20 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const factor = e.deltaY > 0 ? 1.12 : 0.89;
     const cursorX = unmapX(px);
     const cursorY = unmapY(py);
-    setCustomX([
-      cursorX - (cursorX - xDomain[0]) * factor,
-      cursorX + (xDomain[1] - cursorX) * factor,
-    ]);
+    if (xScale === 'log') {
+      const logC = Math.log10(Math.max(1e-6, cursorX));
+      const log0 = Math.log10(Math.max(1e-6, xDomain[0]));
+      const log1 = Math.log10(Math.max(1e-5, xDomain[1]));
+      setCustomX([
+        Math.pow(10, logC - (logC - log0) * factor),
+        Math.pow(10, logC + (log1 - logC) * factor),
+      ]);
+    } else {
+      setCustomX([
+        cursorX - (cursorX - xDomain[0]) * factor,
+        cursorX + (xDomain[1] - cursorX) * factor,
+      ]);
+    }
     setCustomY([
       cursorY - (cursorY - yDomain[0]) * factor,
       cursorY + (yDomain[1] - cursorY) * factor,
@@ -551,10 +626,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
     const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
     styleEl.textContent = `
-      text { font-family: "IBM Plex Sans", "Inter", system-ui, sans-serif; }
-      .tick-label { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 11px; fill: #3E4452; }
-      .axis-title { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 12px; font-weight: 600; fill: #111318; }
-      .legend-text { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11px; fill: #111318; }
+      text { font-family: "IBM Plex Sans", system-ui, sans-serif; }
+      .tick-label { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; fill: #575753; }
+      .axis-title { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11.5px; font-weight: 600; fill: #141413; }
+      .legend-text { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11px; fill: #141413; }
     `;
     clone.insertBefore(styleEl, clone.firstChild);
 
@@ -632,38 +707,36 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   return (
     <section
-      className="bg-white border border-[#E2E4E9] rounded-md overflow-hidden"
+      className={
+        frameless
+          ? 'bg-white overflow-hidden shrink-0'
+          : 'bg-white border border-[#E4E4E0] rounded overflow-hidden shrink-0'
+      }
       data-testid={testId}
     >
-      {/* Plot Header & Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#E2E4E9] bg-[#FCFCFB]">
-        <div className="min-w-0">
-          <div className="flex items-baseline gap-2.5 flex-wrap">
-            <h2 className="text-sm font-semibold text-[#111318] tracking-tight">
-              {title}
-            </h2>
-            {subtitle && (
-              <span className="text-xs text-[#5A6070] truncate">{subtitle}</span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-          {headerRight}
+      {/* Slim Borderless Plot Toolbar */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 px-4 ${
+          frameless
+            ? 'pt-3 pb-1.5 bg-white'
+            : 'py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0 flex-wrap">
           {onRangeSelect && (
             <div
               role="group"
               aria-label="Plot drag mode"
-              className="inline-flex items-center bg-[#F7F7F5] border border-[#E2E4E9] rounded p-0.5"
+              className="inline-flex items-center bg-[#EFEFEC] border border-[#D4D4CE] rounded p-0.5 shrink-0"
             >
               <button
                 type="button"
                 aria-pressed={interactionMode === 'pan'}
                 onClick={() => setInteractionMode('pan')}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-xs transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap ${
                   interactionMode === 'pan'
-                    ? 'bg-white text-[#111318] border border-[#E2E4E9]'
-                    : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                    ? 'bg-[#18181B] text-white'
+                    : 'text-[#575753] hover:text-[#141413]'
                 }`}
               >
                 <Move className="w-3 h-3" aria-hidden="true" />
@@ -673,10 +746,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 type="button"
                 aria-pressed={interactionMode === 'select'}
                 onClick={() => setInteractionMode('select')}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-xs transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap ${
                   interactionMode === 'select'
-                    ? 'bg-[#1D4ED8] text-white border border-[#1D4ED8]'
-                    : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                    ? 'bg-[#18181B] text-white'
+                    : 'text-[#575753] hover:text-[#141413]'
                 }`}
               >
                 <MoveHorizontal className="w-3 h-3" aria-hidden="true" />
@@ -684,14 +757,28 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               </button>
             </div>
           )}
+
+          <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
+            <h2 className="text-xs font-semibold text-[#141413] tracking-tight whitespace-nowrap">
+              {title}
+            </h2>
+            {subtitle && (
+              <span className="text-[11px] font-mono text-[#8A8A84] truncate">{subtitle}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0 flex-wrap">
+          {headerRight}
+
           <button
             type="button"
             onClick={() => setShowRangeControls((v) => !v)}
             aria-expanded={showRangeControls}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               showRangeControls
-                ? 'bg-[#1D4ED8]/10 text-[#1D4ED8] border-[#1D4ED8]/30'
-                : 'bg-white text-[#5A6070] border-[#E2E4E9] hover:text-[#111318] hover:border-[#C7CBD4]'
+                ? 'bg-[#18181B] text-white'
+                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
@@ -705,30 +792,32 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 setCustomX(null);
                 setCustomY(null);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-[#E2E4E9] bg-white text-[#5A6070] hover:text-[#111318] hover:border-[#C7CBD4] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
-              <span>Reset View</span>
+              <span>Reset</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={handleExportSvg}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-[#E2E4E9] bg-white text-[#111318] hover:bg-[#F7F7F5] hover:border-[#C7CBD4] transition-colors whitespace-nowrap"
+            title="Export publication SVG"
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5 text-[#1D4ED8]" aria-hidden="true" />
-            <span>Export SVG</span>
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>SVG</span>
           </button>
 
           {csvExport && (
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-[#E2E4E9] bg-white text-[#111318] hover:bg-[#F7F7F5] hover:border-[#C7CBD4] transition-colors whitespace-nowrap"
+              title="Export processed CSV"
+              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
-              <span>Export CSV</span>
+              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>CSV</span>
             </button>
           )}
         </div>
@@ -736,45 +825,45 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
       {/* Optional Axis Range Controls */}
       {showRangeControls && (
-        <div className="px-4 py-2 bg-[#F7F7F5] border-b border-[#E2E4E9] flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
+        <div className="mx-4 mb-1 px-3 py-1.5 bg-[#F7F7F5] border border-[#E4E4E0] rounded flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
           <div className="flex items-center gap-1.5">
-            <label className="text-[#5A6070] font-medium">X min</label>
+            <label className="text-[#575753] text-[11px] font-medium">X min</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} X min`}
               value={Number(xDomain[0].toFixed(4))}
               onChange={(e) => updateManualBound('x', 0, e.target.value)}
-              className="w-20 px-2 py-0.5 font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
+              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
-            <label className="text-[#5A6070] font-medium ml-1">X max</label>
+            <label className="text-[#575753] text-[11px] font-medium ml-1">X max</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} X max`}
               value={Number(xDomain[1].toFixed(4))}
               onChange={(e) => updateManualBound('x', 1, e.target.value)}
-              className="w-20 px-2 py-0.5 font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
+              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <label className="text-[#5A6070] font-medium">Y min</label>
+            <label className="text-[#575753] text-[11px] font-medium">Y min</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} Y min`}
               value={Number(yDomain[0].toFixed(4))}
               onChange={(e) => updateManualBound('y', 0, e.target.value)}
-              className="w-20 px-2 py-0.5 font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
+              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
-            <label className="text-[#5A6070] font-medium ml-1">Y max</label>
+            <label className="text-[#575753] text-[11px] font-medium ml-1">Y max</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} Y max`}
               value={Number(yDomain[1].toFixed(4))}
               onChange={(e) => updateManualBound('y', 1, e.target.value)}
-              className="w-20 px-2 py-0.5 font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
+              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             />
           </div>
           <button
@@ -783,34 +872,53 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               setCustomX(null);
               setCustomY(null);
             }}
-            className="text-[#1D4ED8] hover:underline font-medium ml-auto"
+            className="text-[#141413] hover:underline text-[11px] font-medium ml-auto"
           >
             Auto-fit axes
           </button>
         </div>
       )}
 
-      {/* Legend Strip (compact, single-line wrap) */}
+      {/* Minimal Inline Legend */}
       {legendItems.length > 0 && (
-        <div className="px-4 pt-2.5 pb-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#5A6070]">
+        <div className="px-4 pt-1 pb-0.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#575753]">
           {legendItems.map((item) => (
             <div key={item.id} className="inline-flex items-center gap-1.5">
               {item.type === 'scatter' ? (
                 <span
-                  className="inline-block w-2.5 h-2.5 rounded-full"
+                  className="inline-block w-2 h-2 rounded-full"
                   style={{
                     backgroundColor: item.hollowMarkers ? '#FFFFFF' : item.color,
                     border: `1.5px solid ${item.color}`,
                   }}
                 />
+              ) : item.type === 'line-scatter' ? (
+                <span className="relative inline-flex items-center justify-center w-4 h-3">
+                  <span
+                    className="block w-full h-0"
+                    style={{
+                      borderTop: `${item.strokeWidth ?? 1.65}px ${
+                        item.dashed ? 'dashed' : 'solid'
+                      } ${item.color}`,
+                      opacity: item.opacity ?? 1,
+                    }}
+                  />
+                  <span
+                    className="absolute w-1.5 h-1.5 rounded-full"
+                    style={{
+                      backgroundColor: item.hollowMarkers ? '#FFFFFF' : item.color,
+                      border: `1.5px solid ${item.color}`,
+                    }}
+                  />
+                </span>
               ) : item.type === 'sticks' ? (
                 <span
-                  className="inline-block w-2.5 h-3 border-l-2"
+                  className="inline-block w-2 h-2.5 border-l-2"
                   style={{ borderColor: item.color }}
                 />
               ) : (
                 <span
-                  className="inline-block w-4 h-0"
+                  className="inline-block w-3.5 h-0"
                   style={{
                     borderTop: `${item.strokeWidth ?? 1.75}px ${
                       item.dashed ? 'dashed' : 'solid'
@@ -819,21 +927,21 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   }}
                 />
               )}
-              <span className="text-[#111318] font-medium">{item.label}</span>
+              <span className="text-[#141413] font-medium">{item.label}</span>
             </div>
           ))}
-          <span className="ml-auto text-[11px] text-[#5A6070] hidden sm:inline">
+          <span className="ml-auto text-[10px] font-mono text-[#8A8A84] hidden md:inline">
             {onRangeSelect
               ? interactionMode === 'select'
-                ? 'Drag horizontally across a peak to set fit window'
-                : 'Scroll to zoom · Drag to pan · Shift+Drag for fit window'
-              : 'Scroll to zoom · Drag to pan'}
+                ? 'Drag horizontally to set window'
+                : 'Scroll zoom · Drag pan · Shift+Drag window'
+              : 'Scroll zoom · Drag pan'}
           </span>
         </div>
       )}
 
       {/* Main Responsive SVG Canvas */}
-      <div ref={containerRef} className="relative w-full select-none px-1 pb-1">
+      <div ref={containerRef} className="relative w-full select-none px-2 pb-2">
         <svg
           ref={svgRef}
           width={svgWidth}
@@ -864,6 +972,23 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             <clipPath id={`${clipId}-sticks`}>
               <rect x={margin.left} y={stickTop} width={plotW} height={stickBandH} />
             </clipPath>
+            {visibleSpectrumBar && (
+              <>
+                <clipPath id={`${clipId}-visbar`}>
+                  <rect x={margin.left} y={stickBottom + 2} width={plotW} height={spectrumBarH} />
+                </clipPath>
+                <linearGradient id={`${clipId}-visgrad`} x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stopColor="#6D28D9" />
+                  <stop offset="16%" stopColor="#2563EB" />
+                  <stop offset="30%" stopColor="#06B6D4" />
+                  <stop offset="44%" stopColor="#16A34A" />
+                  <stop offset="56%" stopColor="#EAB308" />
+                  <stop offset="68%" stopColor="#F97316" />
+                  <stop offset="82%" stopColor="#DC2626" />
+                  <stop offset="100%" stopColor="#7F1D1D" />
+                </linearGradient>
+              </>
+            )}
           </defs>
 
           {/* Plot interior background */}
@@ -886,8 +1011,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             />
           )}
 
-          {/* Subtle dashed gridlines */}
-          <g stroke="#E2E4E9" strokeWidth="1" strokeDasharray="3 3">
+          {/* Ultra-faint archival gridlines */}
+          <g stroke="#EFEFEC" strokeWidth="1">
             {xTicks.map((t) => {
               const px = mapX(t);
               if (px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
@@ -978,6 +1103,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               const xB = mapX(highlightRange.max);
               const rectX = Math.min(xA, xB);
               const rectW = Math.max(0, Math.abs(xB - xA));
+              const hlColor = highlightRange.color ?? '#1E3A5F';
               return (
                 <g>
                   <rect
@@ -985,16 +1111,16 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     y={margin.top}
                     width={rectW}
                     height={plotH}
-                    fill="#1D4ED8"
-                    fillOpacity={0.075}
+                    fill={hlColor}
+                    fillOpacity={0.08}
                   />
                   <line
                     x1={rectX}
                     y1={margin.top}
                     x2={rectX}
                     y2={margin.top + plotH}
-                    stroke="#1D4ED8"
-                    strokeOpacity={0.45}
+                    stroke={hlColor}
+                    strokeOpacity={0.5}
                     strokeWidth={1}
                     strokeDasharray="4 3"
                   />
@@ -1003,8 +1129,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     y1={margin.top}
                     x2={rectX + rectW}
                     y2={margin.top + plotH}
-                    stroke="#1D4ED8"
-                    strokeOpacity={0.45}
+                    stroke={hlColor}
+                    strokeOpacity={0.5}
                     strokeWidth={1}
                     strokeDasharray="4 3"
                   />
@@ -1015,7 +1141,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                       textAnchor="middle"
                       fontSize={10}
                       fontWeight={600}
-                      fill="#1D4ED8"
+                      fill={hlColor}
                       stroke="#FFFFFF"
                       strokeWidth={3}
                       style={{ paintOrder: 'stroke' }}
@@ -1040,24 +1166,24 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     y={margin.top}
                     width={rectW}
                     height={plotH}
-                    fill="#1D4ED8"
-                    fillOpacity={0.14}
+                    fill="#18181B"
+                    fillOpacity={0.09}
                   />
                   <line
                     x1={rectX}
                     y1={margin.top}
                     x2={rectX}
                     y2={margin.top + plotH}
-                    stroke="#1D4ED8"
-                    strokeWidth={1.5}
+                    stroke="#18181B"
+                    strokeWidth={1.25}
                   />
                   <line
                     x1={rectX + rectW}
                     y1={margin.top}
                     x2={rectX + rectW}
                     y2={margin.top + plotH}
-                    stroke="#1D4ED8"
-                    strokeWidth={1.5}
+                    stroke="#18181B"
+                    strokeWidth={1.25}
                   />
                 </g>
               );
@@ -1219,9 +1345,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     x={anchorRight ? ax - 9 : ax + 9}
                     y={labelY}
                     textAnchor={anchorRight ? 'end' : 'start'}
-                    fontSize={11}
+                    fontSize={10.5}
                     fontWeight={600}
-                    fontFamily="JetBrains Mono, ui-monospace, monospace"
+                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
                     fill={color}
                     stroke="#FFFFFF"
                     strokeWidth={3.5}
@@ -1243,7 +1369,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 y1={stickTop}
                 x2={margin.left + plotW}
                 y2={stickTop}
-                stroke="#111318"
+                stroke="#141413"
                 strokeWidth={1}
               />
               <text
@@ -1252,7 +1378,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 textAnchor="end"
                 fontSize={10}
                 fontWeight={600}
-                fill="#5A6070"
+                fill="#575753"
               >
                 Ref.
               </text>
@@ -1350,7 +1476,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                                   y={Math.max(stickTop + 10, topY - 4)}
                                   textAnchor="middle"
                                   fontSize={8.5}
-                                  fontFamily="JetBrains Mono, ui-monospace, monospace"
+                                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
                                   fill={s.color}
                                   stroke="#FAFAF8"
                                   strokeWidth={2.5}
@@ -1377,12 +1503,50 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             width={plotW}
             height={totalPlotH}
             fill="none"
-            stroke="#111318"
-            strokeWidth={1.2}
+            stroke="#141413"
+            strokeWidth={1.15}
           />
 
-          {/* Inward & Outward Ticks + Monospace Tick Labels */}
-          <g stroke="#111318" strokeWidth={1}>
+          {/* Optional Visible Light Spectrum Strip (380-750 nm) beneath X-axis */}
+          {visibleSpectrumBar && (() => {
+            const visX1 = mapX(380);
+            const visX2 = mapX(750);
+            const barX = Math.min(visX1, visX2);
+            const barW = Math.max(0, Math.abs(visX2 - visX1));
+            return (
+              <g data-testid="visible-spectrum-bar" clipPath={`url(#${clipId}-visbar)`}>
+                <rect
+                  x={margin.left}
+                  y={stickBottom + 2}
+                  width={plotW}
+                  height={spectrumBarH}
+                  fill="#F3F4F6"
+                />
+                {barW > 1 && (
+                  <rect
+                    x={barX}
+                    y={stickBottom + 2}
+                    width={barW}
+                    height={spectrumBarH}
+                    fill={`url(#${clipId}-visgrad)`}
+                    opacity={0.72}
+                  />
+                )}
+                <rect
+                  x={margin.left}
+                  y={stickBottom + 2}
+                  width={plotW}
+                  height={spectrumBarH}
+                  fill="none"
+                  stroke="#E2E4E9"
+                  strokeWidth={0.8}
+                />
+              </g>
+            );
+          })()}
+
+          {/* Inward & Outward Ticks + IBM Plex Mono Tick Labels */}
+          <g stroke="#141413" strokeWidth={1}>
             {xTicks.map((t) => {
               const px = mapX(t);
               if (px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
@@ -1399,13 +1563,13 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   <line x1={px} y1={margin.top} x2={px} y2={margin.top + 4} />
                   <text
                     x={px}
-                    y={stickBottom + 17}
+                    y={stickBottom + (visibleSpectrumBar ? 24 : 17)}
                     textAnchor="middle"
                     stroke="none"
                     className="tick-label"
-                    fontSize={11}
-                    fontFamily="JetBrains Mono, ui-monospace, monospace"
-                    fill="#3E4452"
+                    fontSize={10.5}
+                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                    fill="#575753"
                   >
                     {formatTickValue(t, xTickDecimals)}
                   </text>
@@ -1433,9 +1597,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     textAnchor="end"
                     stroke="none"
                     className="tick-label"
-                    fontSize={11}
-                    fontFamily="JetBrains Mono, ui-monospace, monospace"
-                    fill="#3E4452"
+                    fontSize={10.5}
+                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                    fill="#575753"
                   >
                     {formatTickValue(t, yTickDecimals)}
                   </text>
@@ -1444,15 +1608,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             })}
           </g>
 
-          {/* Bold Axis Titles */}
+          {/* Crisp Axis Titles */}
           <text
             x={margin.left + plotW / 2}
             y={height - 10}
             textAnchor="middle"
             className="axis-title"
-            fontSize={12}
+            fontSize={11.5}
             fontWeight={600}
-            fill="#111318"
+            fill="#141413"
           >
             {xLabel}
           </text>
@@ -1463,9 +1627,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             textAnchor="middle"
             transform={`rotate(-90 16 ${margin.top + plotH / 2})`}
             className="axis-title"
-            fontSize={12}
+            fontSize={11.5}
             fontWeight={600}
-            fill="#111318"
+            fill="#141413"
           >
             {yLabel}
           </text>
@@ -1510,8 +1674,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         width={boxW}
                         height={boxH}
                         rx={3}
-                        fill="#111318"
-                        fillOpacity={0.94}
+                        fill="#18181B"
+                        fillOpacity={0.95}
                       />
                       <text
                         x={bx + 8}
@@ -1527,8 +1691,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         x={bx + 8}
                         y={by + 33}
                         fontSize={10}
-                        fontFamily="JetBrains Mono, ui-monospace, monospace"
-                        fill="#93C5FD"
+                        fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                        fill="#E4E4E0"
                       >
                         {!Number.isFinite(st.d) && /raman|cm⁻¹|cm-1/i.test(xLabel)
                           ? `Shift: ${st.twoTheta.toFixed(1)} cm⁻¹`
@@ -1540,8 +1704,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         x={bx + 8}
                         y={by + 50}
                         fontSize={10}
-                        fontFamily="JetBrains Mono, ui-monospace, monospace"
-                        fill="#E2E4E9"
+                        fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                        fill="#A1A1AA"
                       >
                         Rel. Intensity: {st.relIntensityPct.toFixed(1)}%
                       </text>
@@ -1566,15 +1730,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         width={boxW}
                         height={boxH}
                         rx={3}
-                        fill="#111318"
-                        fillOpacity={0.92}
+                        fill="#18181B"
+                        fillOpacity={0.94}
                       />
                       <text
                         x={bx + 8}
                         y={by + 14}
-                        fontSize={10.5}
-                        fontFamily="JetBrains Mono, ui-monospace, monospace"
-                        fill="#F7F7F5"
+                        fontSize={10}
+                        fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                        fill="#FFFFFF"
                       >
                         x: {formatTickValue(hoverInfo.dataX)} · y: {formatTickValue(hoverInfo.dataY)}
                       </text>
@@ -1583,8 +1747,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                           x={bx + 8}
                           y={by + 32}
                           fontSize={10}
-                          fontFamily="JetBrains Mono, ui-monospace, monospace"
-                          fill="#93C5FD"
+                          fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                          fill="#D4D4CE"
                         >
                           curve y: {formatTickValue(hoverInfo.snappedY)}
                         </text>

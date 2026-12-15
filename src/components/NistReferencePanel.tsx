@@ -126,7 +126,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
     <SidebarSection
       title="NIST WebBook IR Search"
       action={
-        <span className="font-mono text-[11px] text-[#5A6070]">
+        <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
           {datasetCount}/{maxDatasets} active
         </span>
       }
@@ -135,7 +135,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
         <form onSubmit={handleSubmit} className="space-y-2">
           <div>
             <label className="block">
-              <span className="block text-[11px] text-[#5A6070] mb-1">
+              <span className="block text-[11px] text-[#575753] mb-1">
                 Chemical Name or CAS #
               </span>
               <input
@@ -144,7 +144,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="e.g. acetone, ethanol, 67-64-1"
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E2E4E9] rounded text-[#111318] placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8]"
+                className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#18181B]"
               />
             </label>
 
@@ -163,7 +163,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                     setQuery(chip);
                     void runSearch(chip);
                   }}
-                  className="px-2 py-0.5 text-[10px] font-medium bg-[#F7F7F5] hover:bg-[#EEF2FF] text-[#334155] hover:text-[#1D4ED8] border border-[#E2E4E9] hover:border-[#1D4ED8]/40 rounded transition-colors disabled:opacity-50"
+                  className="h-6 px-2 text-[10px] font-medium bg-white hover:bg-[#EFEFEC] text-[#141413] border border-[#D4D4CE] rounded transition-colors disabled:opacity-45"
                 >
                   {chip}
                 </button>
@@ -174,7 +174,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
           <button
             type="submit"
             disabled={searching || !query.trim()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded transition-colors disabled:opacity-50"
+            className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] rounded transition-colors disabled:opacity-45"
           >
             {searching ? (
               <>
@@ -200,22 +200,23 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
         )}
 
         {statusMsg && !errorMsg && (
-          <div className="px-2.5 py-1.5 text-[11px] text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] rounded">
-            {statusMsg}
+          <div className="px-2.5 py-1.5 text-[11px] text-[#141413] bg-white border border-[#E4E4E0] rounded flex items-center gap-1.5">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E] shrink-0" aria-hidden="true" />
+            <span>{statusMsg}</span>
           </div>
         )}
 
         {/* Compact Scrollable Results List */}
         {results && results.length > 0 && (
           <div
-            className="border border-[#E2E4E9] rounded bg-[#FCFCFB] overflow-hidden"
+            className="border border-[#E4E4E0] rounded bg-white overflow-hidden"
             data-testid="nist-search-results"
           >
-            <div className="flex items-center justify-between px-2.5 py-1 bg-[#F7F7F5] border-b border-[#E2E4E9] text-[10px] text-[#5A6070]">
+            <div className="flex items-center justify-between px-2.5 py-1 bg-[#FAFAF9] border-b border-[#E4E4E0] text-[10px] text-[#575753]">
               <span>NIST IR Matches</span>
-              <span className="font-mono">{results.length} found</span>
+              <span className="font-mono text-[#8A8A84]">{results.length} found</span>
             </div>
-            <div className="max-h-52 overflow-y-auto divide-y divide-[#E2E4E9]">
+            <div className="max-h-52 overflow-y-auto divide-y divide-[#E4E4E0]">
               {results.map((entry) => {
                 const isLoadingLoad =
                   loadingAction?.nistId === entry.nistId && loadingAction.mode === 'load';
@@ -226,20 +227,20 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                 return (
                   <div
                     key={entry.nistId}
-                    className="px-2.5 py-2 space-y-1.5 hover:bg-[#F7F7F5] transition-colors"
+                    className="px-2.5 py-2 space-y-1.5 hover:bg-[#FAFAF9] transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-[#111318] leading-tight truncate">
+                      <div className="text-xs font-medium text-[#141413] leading-tight truncate">
                         {entry.name}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-[#5A6070]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-[#8A8A84]">
                         {entry.formula && (
-                          <span className="font-medium text-[#334155]">
+                          <span className="font-mono font-medium text-[#575753]">
                             {renderFormulaWithSubscripts(entry.formula)}
                           </span>
                         )}
                         {entry.cas && <span className="font-mono">CAS {entry.cas}</span>}
-                        <span className="px-1.5 py-0.25 font-mono text-[10px] bg-white border border-[#E2E4E9] rounded text-[#475569]">
+                        <span className="font-mono text-[10px] text-[#575753]">
                           NIST {entry.nistId}
                         </span>
                       </div>
@@ -255,12 +256,12 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                             ? 'Maximum of 3 spectra active. Remove a comparison spectrum first.'
                             : `Add ${entry.name} to FTIR comparison overlay`
                         }
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white hover:bg-[#F1F5F9] border border-[#E2E4E9] rounded transition-colors disabled:opacity-45"
+                        className="flex-1 h-6 inline-flex items-center justify-center gap-1 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors disabled:opacity-45"
                       >
                         {isLoadingOverlay ? (
                           <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
                         ) : (
-                          <Layers className="w-3 h-3 text-[#0F766E]" aria-hidden="true" />
+                          <Layers className="w-3 h-3 text-[#575753]" aria-hidden="true" />
                         )}
                         <span>Overlay</span>
                       </button>
@@ -270,7 +271,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                         disabled={anyLoading}
                         onClick={() => void handleFetchAction(entry, 'load')}
                         title={`Load ${entry.name} as the primary active FTIR spectrum`}
-                        className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded transition-colors disabled:opacity-45"
+                        className="flex-1 h-6 inline-flex items-center justify-center gap-1 px-2 text-[11px] font-medium text-white bg-[#18181B] hover:bg-[#27272A] border border-[#18181B] rounded transition-colors disabled:opacity-45"
                       >
                         {isLoadingLoad ? (
                           <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -293,14 +294,14 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
             href={buildNistWebBookSearchUrl(query)}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 text-[11px] text-[#1D4ED8] hover:underline"
+            className="inline-flex items-center gap-1 text-[11px] text-[#575753] hover:text-[#141413] underline decoration-[#D4D4CE]"
           >
             <span>Open NIST WebBook in new tab</span>
             <ExternalLink className="w-3 h-3" aria-hidden="true" />
           </a>
-          <p className="text-[10px] leading-snug text-[#5A6070]">
+          <p className="text-[10px] leading-snug text-[#8A8A84]">
             Local JCAMP-DX (<code className="font-mono">.jdx</code> /{' '}
-            <code className="font-mono">.dx</code>) files can be dropped into either uploader above.
+            <code className="font-mono">.dx</code>) files can be dropped directly into the dataset header.
           </p>
         </div>
       </div>
