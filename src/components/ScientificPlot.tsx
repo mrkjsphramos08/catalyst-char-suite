@@ -50,6 +50,14 @@ export interface PlotGuideLine {
   dashed?: boolean;
 }
 
+export interface PlotShadedBand {
+  id: string;
+  min: number;
+  max: number;
+  label: string;
+  color?: string;
+}
+
 export interface PlotExportCsvConfig {
   filename: string;
   metadata: Array<[string, string]>;
@@ -64,11 +72,13 @@ export interface ScientificPlotProps {
   yLabel: string;
   series: PlotSeries[];
   height?: number;
+  reverseX?: boolean;
   highlightRange?: {
     min: number;
     max: number;
     label?: string;
   };
+  shadedBands?: PlotShadedBand[];
   annotations?: PlotAnnotation[];
   guideLines?: PlotGuideLine[];
   defaultXDomain?: [number, number];
@@ -142,7 +152,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   yLabel,
   series,
   height = 360,
+  reverseX = false,
   highlightRange,
+  shadedBands = [],
   annotations = [],
   guideLines = [],
   defaultXDomain,
@@ -277,9 +289,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const mapX = useCallback(
     (x: number) => {
       const span = xDomain[1] - xDomain[0] || 1;
-      return margin.left + ((x - xDomain[0]) / span) * plotW;
+      const frac = (x - xDomain[0]) / span;
+      return reverseX
+        ? margin.left + (1 - frac) * plotW
+        : margin.left + frac * plotW;
     },
-    [xDomain, plotW, margin.left]
+    [xDomain, plotW, margin.left, reverseX]
   );
 
   const mapY = useCallback(
@@ -293,9 +308,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const unmapX = useCallback(
     (px: number) => {
       const span = xDomain[1] - xDomain[0] || 1;
-      return xDomain[0] + ((px - margin.left) / plotW) * span;
+      const frac = (px - margin.left) / plotW;
+      return reverseX
+        ? xDomain[1] - frac * span
+        : xDomain[0] + frac * span;
     },
-    [xDomain, plotW, margin.left]
+    [xDomain, plotW, margin.left, reverseX]
   );
 
   const unmapY = useCallback(
@@ -346,7 +364,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       const dyPx = e.clientY - dragRef.current.startClientY;
       const xSpan = dragRef.current.startXDom[1] - dragRef.current.startXDom[0];
       const ySpan = dragRef.current.startYDom[1] - dragRef.current.startYDom[0];
-      const shiftX = -(dxPx / plotW) * xSpan;
+      const shiftX = (reverseX ? 1 : -1) * (dxPx / plotW) * xSpan;
       const shiftY = (dyPx / plotH) * ySpan;
       setCustomX([
         dragRef.current.startXDom[0] + shiftX,
@@ -900,143 +918,234 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
           {/* Clipped Data Area */}
           <g clipPath={`url(#${clipId})`}>
-            {/* Shaded fit/analysis window */}
-            {highlightRange && highlightRange.max > highlightRange.min && (
-              <g>
-                <rect
-                  x={mapX(highlightRange.min)}
-                  y={margin.top}
-                  width={Math.max(
-                    0,
-                    mapX(highlightRange.max) - mapX(highlightRange.min)
-                  )}
-                  height={plotH}
-                  fill="#1D4ED8"
-                  fillOpacity={0.075}
-                />
-                <line
-                  x1={mapX(highlightRange.min)}
-                  y1={margin.top}
-                  x2={mapX(highlightRange.min)}
-                  y2={margin.top + plotH}
-                  stroke="#1D4ED8"
-                  strokeOpacity={0.45}
-                  strokeWidth={1}
-                  strokeDasharray="4 3"
-                />
-                <line
-                  x1={mapX(highlightRange.max)}
-                  y1={margin.top}
-                  x2={mapX(highlightRange.max)}
-                  y2={margin.top + plotH}
-                  stroke="#1D4ED8"
-                  strokeOpacity={0.45}
-                  strokeWidth={1}
-                  strokeDasharray="4 3"
-                />
-                {highlightRange.label && (
+            {/* Functional-group / reference shaded vertical bands */}
+            {shadedBands.map((band, bandIdx) => {
+              if (band.max <= band.min) return null;
+              const xA = mapX(band.min);
+              const xB = mapX(band.max);
+              const rectX = Math.min(xA, xB);
+              const rectW = Math.max(0, Math.abs(xB - xA));
+              const fill = band.color ?? '#0F766E';
+              const labelY = margin.top + 14 + (bandIdx % 2) * 13;
+              return (
+                <g key={`band-${band.id}`}>
+                  <rect
+                    x={rectX}
+                    y={margin.top}
+                    width={rectW}
+                    height={plotH}
+                    fill={fill}
+                    fillOpacity={0.09}
+                  />
+                  <line
+                    x1={rectX}
+                    y1={margin.top}
+                    x2={rectX}
+                    y2={margin.top + plotH}
+                    stroke={fill}
+                    strokeOpacity={0.35}
+                    strokeWidth={0.9}
+                  />
+                  <line
+                    x1={rectX + rectW}
+                    y1={margin.top}
+                    x2={rectX + rectW}
+                    y2={margin.top + plotH}
+                    stroke={fill}
+                    strokeOpacity={0.35}
+                    strokeWidth={0.9}
+                  />
                   <text
-                    x={(mapX(highlightRange.min) + mapX(highlightRange.max)) / 2}
-                    y={margin.top + 14}
+                    x={rectX + rectW / 2}
+                    y={labelY}
                     textAnchor="middle"
-                    fontSize={10}
+                    fontSize={9.5}
                     fontWeight={600}
-                    fill="#1D4ED8"
+                    fill={fill}
+                    stroke="#FFFFFF"
+                    strokeWidth={2.5}
+                    style={{ paintOrder: 'stroke' }}
                   >
-                    {highlightRange.label}
+                    {band.label}
                   </text>
-                )}
-              </g>
-            )}
+                </g>
+              );
+            })}
 
-            {/* Live range-drag preview overlay */}
-            {dragSelection && dragSelection[1] > dragSelection[0] && (
-              <g data-export-ignore="true">
-                <rect
-                  x={mapX(dragSelection[0])}
-                  y={margin.top}
-                  width={Math.max(1, mapX(dragSelection[1]) - mapX(dragSelection[0]))}
-                  height={plotH}
-                  fill="#1D4ED8"
-                  fillOpacity={0.14}
-                />
-                <line
-                  x1={mapX(dragSelection[0])}
-                  y1={margin.top}
-                  x2={mapX(dragSelection[0])}
-                  y2={margin.top + plotH}
-                  stroke="#1D4ED8"
-                  strokeWidth={1.5}
-                />
-                <line
-                  x1={mapX(dragSelection[1])}
-                  y1={margin.top}
-                  x2={mapX(dragSelection[1])}
-                  y2={margin.top + plotH}
-                  stroke="#1D4ED8"
-                  strokeWidth={1.5}
-                />
-              </g>
-            )}
+            {/* Shaded fit/analysis window (safe for normal & reversed X axes) */}
+            {highlightRange && highlightRange.max > highlightRange.min && (() => {
+              const xA = mapX(highlightRange.min);
+              const xB = mapX(highlightRange.max);
+              const rectX = Math.min(xA, xB);
+              const rectW = Math.max(0, Math.abs(xB - xA));
+              return (
+                <g>
+                  <rect
+                    x={rectX}
+                    y={margin.top}
+                    width={rectW}
+                    height={plotH}
+                    fill="#1D4ED8"
+                    fillOpacity={0.075}
+                  />
+                  <line
+                    x1={rectX}
+                    y1={margin.top}
+                    x2={rectX}
+                    y2={margin.top + plotH}
+                    stroke="#1D4ED8"
+                    strokeOpacity={0.45}
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                  <line
+                    x1={rectX + rectW}
+                    y1={margin.top}
+                    x2={rectX + rectW}
+                    y2={margin.top + plotH}
+                    stroke="#1D4ED8"
+                    strokeOpacity={0.45}
+                    strokeWidth={1}
+                    strokeDasharray="4 3"
+                  />
+                  {highlightRange.label && (
+                    <text
+                      x={rectX + rectW / 2}
+                      y={shadedBands.length > 0 ? margin.top + plotH - 8 : margin.top + 14}
+                      textAnchor="middle"
+                      fontSize={10}
+                      fontWeight={600}
+                      fill="#1D4ED8"
+                      stroke="#FFFFFF"
+                      strokeWidth={3}
+                      style={{ paintOrder: 'stroke' }}
+                    >
+                      {highlightRange.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })()}
 
-            {/* Reference guide lines */}
-            {guideLines.map((gl, idx) => {
-              const stroke = gl.color ?? '#94A3B8';
-              if (gl.axis === 'y') {
-                const py = mapY(gl.value);
+            {/* Live range-drag preview overlay (safe for normal & reversed X axes) */}
+            {dragSelection && dragSelection[1] > dragSelection[0] && (() => {
+              const xA = mapX(dragSelection[0]);
+              const xB = mapX(dragSelection[1]);
+              const rectX = Math.min(xA, xB);
+              const rectW = Math.max(1, Math.abs(xB - xA));
+              return (
+                <g data-export-ignore="true">
+                  <rect
+                    x={rectX}
+                    y={margin.top}
+                    width={rectW}
+                    height={plotH}
+                    fill="#1D4ED8"
+                    fillOpacity={0.14}
+                  />
+                  <line
+                    x1={rectX}
+                    y1={margin.top}
+                    x2={rectX}
+                    y2={margin.top + plotH}
+                    stroke="#1D4ED8"
+                    strokeWidth={1.5}
+                  />
+                  <line
+                    x1={rectX + rectW}
+                    y1={margin.top}
+                    x2={rectX + rectW}
+                    y2={margin.top + plotH}
+                    stroke="#1D4ED8"
+                    strokeWidth={1.5}
+                  />
+                </g>
+              );
+            })()}
+
+            {/* Reference guide lines (with vertical label staggering for dense x-markers) */}
+            {(() => {
+              const placedXLabels: Array<{ x: number; y: number; padX: number }> = [];
+              if (highlightRange && highlightRange.max > highlightRange.min && highlightRange.label && shadedBands.length === 0) {
+                const hlMidX = (mapX(highlightRange.min) + mapX(highlightRange.max)) / 2;
+                placedXLabels.push({ x: hlMidX, y: margin.top + 14, padX: 78 });
+              }
+              return guideLines.map((gl, idx) => {
+                const stroke = gl.color ?? '#94A3B8';
+                if (gl.axis === 'y') {
+                  const py = mapY(gl.value);
+                  return (
+                    <g key={`guide-y-${idx}`}>
+                      <line
+                        x1={margin.left}
+                        y1={py}
+                        x2={margin.left + plotW}
+                        y2={py}
+                        stroke={stroke}
+                        strokeWidth={1}
+                        strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                      />
+                      {gl.label && (
+                        <text
+                          x={margin.left + plotW - 6}
+                          y={py - 4}
+                          textAnchor="end"
+                          fontSize={10}
+                          className="tick-label"
+                          fill={stroke}
+                        >
+                          {gl.label}
+                        </text>
+                      )}
+                    </g>
+                  );
+                }
+                const px = mapX(gl.value);
+                let labelY = margin.top + 14;
+                if (gl.label) {
+                  for (let row = 0; row < 4; row++) {
+                    const candY = margin.top + 14 + row * 14;
+                    const hits = placedXLabels.some(
+                      (p) => Math.abs(p.x - px) < p.padX && Math.abs(p.y - candY) < 12
+                    );
+                    if (!hits) {
+                      labelY = candY;
+                      break;
+                    }
+                  }
+                  placedXLabels.push({ x: px, y: labelY, padX: 52 });
+                }
+                const flipAnchor = px > margin.left + plotW - 44;
                 return (
-                  <g key={`guide-y-${idx}`}>
+                  <g key={`guide-x-${idx}`}>
                     <line
-                      x1={margin.left}
-                      y1={py}
-                      x2={margin.left + plotW}
-                      y2={py}
+                      x1={px}
+                      y1={margin.top}
+                      x2={px}
+                      y2={margin.top + plotH}
                       stroke={stroke}
                       strokeWidth={1}
                       strokeDasharray={gl.dashed === false ? undefined : '4 3'}
                     />
                     {gl.label && (
                       <text
-                        x={margin.left + plotW - 6}
-                        y={py - 4}
-                        textAnchor="end"
+                        x={flipAnchor ? px - 4 : px + 4}
+                        y={labelY}
+                        textAnchor={flipAnchor ? 'end' : 'start'}
                         fontSize={10}
                         className="tick-label"
                         fill={stroke}
+                        stroke="#FFFFFF"
+                        strokeWidth={2.5}
+                        style={{ paintOrder: 'stroke' }}
                       >
                         {gl.label}
                       </text>
                     )}
                   </g>
                 );
-              }
-              const px = mapX(gl.value);
-              return (
-                <g key={`guide-x-${idx}`}>
-                  <line
-                    x1={px}
-                    y1={margin.top}
-                    x2={px}
-                    y2={margin.top + plotH}
-                    stroke={stroke}
-                    strokeWidth={1}
-                    strokeDasharray={gl.dashed === false ? undefined : '4 3'}
-                  />
-                  {gl.label && (
-                    <text
-                      x={px + 4}
-                      y={margin.top + 14}
-                      textAnchor="start"
-                      fontSize={10}
-                      className="tick-label"
-                      fill={stroke}
-                    >
-                      {gl.label}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
+              });
+            })()}
 
             {/* Data Series (curves & scatter in main panel; sticks rendered in dedicated sub-band below) */}
             {series.map((s) => {

@@ -15,8 +15,7 @@ import {
 } from './xrd';
 import { analyzeTaucPlot, kubelkaMunk, wavelengthToEv } from './tauc';
 import { analyzeBetIsotherm } from './bet';
-import { analyzeLsvData } from './lsv';
-import { XRD_PRESETS, TAUC_PRESETS, BET_PRESETS, LSV_PRESETS } from '../data/presets';
+import { XRD_PRESETS, TAUC_PRESETS, BET_PRESETS } from '../data/presets';
 
 test('regression OLS handles exact line and guards invalid inputs', () => {
   const res = ordinaryLeastSquares([
@@ -241,53 +240,4 @@ test('BET physisorption presets yield expected surface areas and pass Rouquerol 
     `Oxide S_BET=${resOxide.surfaceAreaM2g}`
   );
   assert.equal(resOxide.rouquerol.status, 'pass');
-});
-
-test('LSV & Tafel presets yield target overpotentials and Tafel slopes with iR compensation', () => {
-  const pristine = LSV_PRESETS[0];
-  const resPristine = analyzeLsvData(pristine.points, {
-    scaleMode: 'rhe',
-    eRefV: pristine.eRefV,
-    pH: pristine.pH,
-    ruOhm: pristine.ruOhm,
-    areaCm2: pristine.areaCm2,
-    irCompPct: 100,
-    eEqV: pristine.eEqV,
-    tafelLogJMin: pristine.defaultTafelWindow[0],
-    tafelLogJMax: pristine.defaultTafelWindow[1],
-  });
-  assert.equal(resPristine.valid, true);
-  assert.ok(resPristine.eta10Mv !== null && Math.abs(resPristine.eta10Mv - 390) < 6, `Pristine eta10=${resPristine.eta10Mv}`);
-  assert.ok(resPristine.tafelSlopeMvDec !== null && Math.abs(resPristine.tafelSlopeMvDec - 78) < 5, `Pristine Tafel=${resPristine.tafelSlopeMvDec}`);
-  assert.ok(resPristine.tafelRSquared !== null && resPristine.tafelRSquared > 0.99);
-
-  // At 0% iR compensation, overpotential should be higher due to ohmic drop
-  const resUncomp = analyzeLsvData(pristine.points, {
-    scaleMode: 'rhe',
-    eRefV: pristine.eRefV,
-    pH: pristine.pH,
-    ruOhm: pristine.ruOhm,
-    areaCm2: pristine.areaCm2,
-    irCompPct: 0,
-    eEqV: pristine.eEqV,
-    tafelLogJMin: pristine.defaultTafelWindow[0],
-    tafelLogJMax: pristine.defaultTafelWindow[1],
-  });
-  assert.ok(resUncomp.eta50Mv! > resPristine.eta50Mv! + 40);
-
-  const modified = LSV_PRESETS[1];
-  const resModified = analyzeLsvData(modified.points, {
-    scaleMode: 'rhe',
-    eRefV: modified.eRefV,
-    pH: modified.pH,
-    ruOhm: modified.ruOhm,
-    areaCm2: modified.areaCm2,
-    irCompPct: 100,
-    eEqV: modified.eEqV,
-    tafelLogJMin: modified.defaultTafelWindow[0],
-    tafelLogJMax: modified.defaultTafelWindow[1],
-  });
-  assert.equal(resModified.valid, true);
-  assert.ok(resModified.eta10Mv !== null && Math.abs(resModified.eta10Mv - 295) < 6, `Modified eta10=${resModified.eta10Mv}`);
-  assert.ok(resModified.tafelSlopeMvDec !== null && Math.abs(resModified.tafelSlopeMvDec - 54) < 5, `Modified Tafel=${resModified.tafelSlopeMvDec}`);
 });

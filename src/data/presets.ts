@@ -1,7 +1,6 @@
 import type { Point2D } from '../math/regression';
 import type { XrdReferenceStick } from '../math/xrd';
 import type { OpticalInputMode, TaucTransitionType } from '../math/tauc';
-import type { ReferenceElectrodeKey } from '../math/lsv';
 
 /**
  * Deterministic PRNG (Mulberry32) so all synthetic datasets are 100% reproducible.
@@ -413,95 +412,5 @@ export const BET_PRESETS: BetPreset[] = [
     defaultRange: [0.05, 0.30],
     adsorption: oxideBet.adsorption,
     desorption: oxideBet.desorption,
-  },
-];
-
-// ============================================================================
-// MODULE 4: LSV & TAFEL PRESETS (OER in 1.0 M KOH)
-// ============================================================================
-
-export interface LsvPreset {
-  id: string;
-  name: string;
-  electrolyte: string;
-  referenceElectrode: ReferenceElectrodeKey;
-  eRefV: number;
-  pH: number;
-  ruOhm: number;
-  areaCm2: number;
-  eEqV: number;
-  defaultTafelWindow: [number, number];
-  points: Point2D[]; // x = E_meas (V vs Reference), y = j (mA/cm^2)
-}
-
-function synthesizeOerLsv(
-  seed: number,
-  eta10Mv: number,
-  tafelSlopeMvDec: number,
-  ruOhm: number,
-  areaCm2: number,
-  eRefV: number,
-  pH: number,
-  eEqV = 1.229
-): Point2D[] {
-  const rng = createRng(seed);
-  const pts: Point2D[] = [];
-  const rheOffset = eRefV + 0.0591 * pH;
-
-  // Sweep true kinetic overpotential from 80 mV up to enough to reach ~110 mA/cm^2
-  const maxEtaMv = eta10Mv + tafelSlopeMvDec * 1.15;
-  const steps = 160;
-
-  for (let i = 0; i <= steps; i++) {
-    const etaMv = 60 + (i / steps) * (maxEtaMv - 60);
-    // Butler-Volmer anodic branch + slight high-current mass-transport roll-off above 80 mA/cm^2
-    const jKin = 10 * Math.pow(10, (etaMv - eta10Mv) / tafelSlopeMvDec);
-    const jLim = 380;
-    const jNet = (jKin * jLim) / (jKin + jLim);
-    const jNoisy = Math.max(
-      0.02,
-      jNet + 0.02 + gaussianNoise(rng) * Math.min(0.16, 0.002 + jNet * 0.003)
-    );
-
-    const eCorrRhe = eEqV + etaMv / 1000;
-    const currentAmps = (jNoisy * areaCm2) / 1000;
-    const eUncompRhe = eCorrRhe + currentAmps * ruOhm;
-    const eMeasRaw = eUncompRhe - rheOffset;
-
-    pts.push({
-      x: Number(eMeasRaw.toFixed(5)),
-      y: Number(jNoisy.toFixed(4)),
-    });
-  }
-
-  return pts;
-}
-
-export const LSV_PRESETS: LsvPreset[] = [
-  {
-    id: 'pristine-oxide',
-    name: 'Pristine Oxide (η₁₀ ~ 390 mV, Tafel ~ 78 mV/dec)',
-    electrolyte: '1.0 M KOH (pH 14.0) · OER',
-    referenceElectrode: 'HgHgO',
-    eRefV: 0.098,
-    pH: 14.0,
-    ruOhm: 6.5,
-    areaCm2: 0.1963,
-    eEqV: 1.229,
-    defaultTafelWindow: [0.25, 1.25],
-    points: synthesizeOerLsv(701, 390, 78, 6.5, 0.1963, 0.098, 14.0, 1.229),
-  },
-  {
-    id: 'modified-catalyst',
-    name: 'Modified Catalyst (η₁₀ ~ 295 mV, Tafel ~ 54 mV/dec)',
-    electrolyte: '1.0 M KOH (pH 14.0) · OER',
-    referenceElectrode: 'HgHgO',
-    eRefV: 0.098,
-    pH: 14.0,
-    ruOhm: 6.5,
-    areaCm2: 0.1963,
-    eEqV: 1.229,
-    defaultTafelWindow: [0.25, 1.25],
-    points: synthesizeOerLsv(702, 295, 54, 6.5, 0.1963, 0.098, 14.0, 1.229),
   },
 ];

@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
 import { XrdModule } from './modules/XrdModule';
+import { RamanModule } from './modules/RamanModule';
+import { FtirModule } from './modules/FtirModule';
 import { TaucModule } from './modules/TaucModule';
 import { BetModule } from './modules/BetModule';
-import { LsvModule } from './modules/LsvModule';
 
-type ModuleId = 'xrd' | 'tauc' | 'bet' | 'lsv';
+type ModuleId = 'xrd' | 'raman' | 'ftir' | 'tauc' | 'bet';
 
 const MODULES: Array<{ id: ModuleId; label: string; shortLabel: string }> = [
   { id: 'xrd', label: 'XRD', shortLabel: 'XRD' },
+  { id: 'raman', label: 'Raman', shortLabel: 'Raman' },
+  { id: 'ftir', label: 'FTIR', shortLabel: 'FTIR' },
   { id: 'tauc', label: 'UV-Vis / Tauc', shortLabel: 'UV-Vis' },
   { id: 'bet', label: 'BET Physisorption', shortLabel: 'BET' },
-  { id: 'lsv', label: 'LSV & Tafel', shortLabel: 'LSV' },
 ];
 
 export default function App() {
@@ -73,9 +75,10 @@ export default function App() {
       {/* Main Workbench Canvas */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-4">
         {activeModule === 'xrd' && <XrdModule />}
+        {activeModule === 'raman' && <RamanModule />}
+        {activeModule === 'ftir' && <FtirModule />}
         {activeModule === 'tauc' && <TaucModule />}
         {activeModule === 'bet' && <BetModule />}
-        {activeModule === 'lsv' && <LsvModule />}
       </main>
     </div>
   );
