@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Upload, X, FileText } from 'lucide-react';
 import { parseTabularData, extractXYColumns, type ParsedTable } from '../math/parser';
 import { isJcampText, parseJcampDx, type JcampSpectrum } from '../math/jcamp';
+import { isRruffText, parseRruffTxt, type RruffParsedSpectrum } from '../math/rruff';
 import type { Point2D } from '../math/regression';
 
 export interface UploadedDataset {
@@ -11,6 +12,7 @@ export interface UploadedDataset {
   yCol: number;
   points: Point2D[];
   jcamp?: JcampSpectrum;
+  rruff?: RruffParsedSpectrum;
 }
 
 interface DataUploaderProps {
@@ -18,6 +20,7 @@ interface DataUploaderProps {
   hint?: string;
   accept?: string;
   allowJcamp?: boolean;
+  allowRruff?: boolean;
   onDataLoaded: (dataset: UploadedDataset) => void;
   onClear?: () => void;
   activeDataset?: UploadedDataset | null;
@@ -29,6 +32,7 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
   hint = '.csv, .tsv, .xy, .txt (headers auto-skipped)',
   accept = '.csv,.tsv,.xy,.txt,text/plain,text/csv',
   allowJcamp = false,
+  allowRruff = false,
   onDataLoaded,
   onClear,
   activeDataset,
@@ -66,6 +70,34 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
           setError(
             `${file.name}: ${
               err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.'
+            }`
+          );
+        }
+        return;
+      }
+
+      if (allowRruff && isRruffText(text, file.name)) {
+        try {
+          const rruff = parseRruffTxt(text, file.name);
+          setError(null);
+          onDataLoaded({
+            fileName: file.name,
+            table: {
+              headers: ['Raman Shift (cm⁻¹)', 'Intensity'],
+              rows: rruff.points.map((p) => [p.x, p.y]),
+              columnCount: 2,
+              delimiterLabel: rruff.rruffId ? `RRUFF (${rruff.rruffId})` : 'RRUFF ASCII',
+              skippedHeaderLines: 0,
+            },
+            xCol: 0,
+            yCol: 1,
+            points: rruff.points,
+            rruff,
+          });
+        } catch (err) {
+          setError(
+            `${file.name}: ${
+              err instanceof Error ? err.message : 'Failed to parse RRUFF .txt file.'
             }`
           );
         }

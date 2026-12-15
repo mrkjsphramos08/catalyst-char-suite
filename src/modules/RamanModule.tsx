@@ -19,6 +19,18 @@ import {
   type PlotSeries,
 } from '../components/ScientificPlot';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
+import {
+  RAMAN_REF_COLORS,
+  RruffReferencePanel,
+  type LoadedRamanReference,
+  type RamanRefDisplayStyle,
+} from '../components/RruffReferencePanel';
+import {
+  loadCustomRruffLibrary,
+  saveCustomRruffLibrary,
+  type RruffReferencePhase,
+} from '../data/rruffLibrary';
+import { simulateRamanReferenceCurve } from '../math/rruff';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
 import {
@@ -80,6 +92,13 @@ export const RamanModule: React.FC = () => {
   const [bandAId, setBandAId] = useState<string | null>(null);
   const [bandBId, setBandBId] = useState<string | null>(null);
 
+  // RRUFF Reference Library & persistent custom phases
+  const [customLibrary, setCustomLibrary] = useState<RruffReferencePhase[]>(() =>
+    loadCustomRruffLibrary()
+  );
+  const [loadedRefs, setLoadedRefs] = useState<LoadedRamanReference[]>([]);
+  const [refDisplayStyle, setRefDisplayStyle] = useState<RamanRefDisplayStyle>('sticks');
+
   const primarySlot = datasets[0];
   const primaryPreset = RAMAN_PRESETS.find((p) => p.id === primarySlot.presetId) ?? null;
 
@@ -132,6 +151,11 @@ export const RamanModule: React.FC = () => {
         referenceModes: primaryPreset?.referenceModes ?? [],
       }),
     [primaryPts, prominencePct, primaryPreset]
+  );
+
+  const detectedPeakShifts = useMemo(
+    () => detectedPeaks.map((p) => p.shiftCm),
+    [detectedPeaks]
   );
 
   // Run 1 / 2 / 3-peak Pseudo-Voigt deconvolution in active fit window
@@ -282,6 +306,65 @@ export const RamanModule: React.FC = () => {
       }
     }
 
+    // RRUFF Reference Overlays (Reference Sticks or Simulated Lorentzian Curve)
+    const primaryMaxY = primaryPts.reduce((mx, p) => (p.y > mx ? p.y : mx), 0) || 1;
+    loadedRefs.forEach((ref) => {
+      if (!ref.visible || ref.peaks.length === 0) return;
+
+      if (refDisplayStyle === 'sticks') {
+        list.push({
+          id: ref.id,
+          label: `${ref.name} Ref.`,
+          points: ref.peaks.map((pk) => ({
+            x: pk.shift,
+            y: Math.max(0.05, Math.min(1, pk.relIntensity / 100)),
+          })),
+          color: ref.color,
+          type: 'sticks',
+          stickScale: ref.scale,
+          stickLabels: ref.peaks.map((pk) => pk.mode || `${Math.round(pk.shift)}`),
+          stickMeta: ref.peaks.map((pk) => ({
+            formula: ref.name,
+            hkl: pk.mode || `${pk.shift.toFixed(0)} cm⁻¹`,
+            d: NaN,
+            relIntensityPct: pk.relIntensity,
+          })),
+          includeInAutoScale: false,
+        });
+      } else {
+        let curvePts: Point2D[];
+        if (ref.rawPoints && ref.rawPoints.length >= 2) {
+          const rawMin = ref.rawPoints.reduce((mn, p) => (p.y < mn ? p.y : mn), Infinity);
+          const rawMax = ref.rawPoints.reduce((mx, p) => (p.y > mx ? p.y : mx), -Infinity);
+          const span = Math.max(1e-9, rawMax - rawMin);
+          curvePts = ref.rawPoints.map((p) => ({
+            x: p.x,
+            y: ((p.y - rawMin) / span) * primaryMaxY * ref.scale,
+          }));
+        } else {
+          curvePts = simulateRamanReferenceCurve(ref.peaks, {
+            minX: dataBounds.minX,
+            maxX: dataBounds.maxX,
+            targetMaxY: primaryMaxY,
+            scale: ref.scale,
+            fwhmCm: 18,
+          });
+        }
+        if (curvePts.length >= 2) {
+          list.push({
+            id: ref.id,
+            label: `${ref.name} (Sim.)`,
+            points: curvePts,
+            color: ref.color,
+            type: 'line',
+            strokeWidth: 1.4,
+            opacity: 0.85,
+            includeInAutoScale: false,
+          });
+        }
+      }
+    });
+
     return list;
   }, [
     showFittedBaseline,
@@ -293,6 +376,11 @@ export const RamanModule: React.FC = () => {
     verticalOffset,
     deconv,
     profileModel,
+    primaryPts,
+    loadedRefs,
+    refDisplayStyle,
+    dataBounds.minX,
+    dataBounds.maxX,
   ]);
 
   // Reference vibrational mode markers
@@ -348,10 +436,26 @@ export const RamanModule: React.FC = () => {
   };
 
   const handleUploadPrimary = (uploaded: UploadedDataset) => {
+    const label = uploaded.rruff
+      ? uploaded.rruff.rruffId
+        ? `${uploaded.rruff.name} (${uploaded.rruff.rruffId})`
+        : uploaded.rruff.name
+      : uploaded.fileName.replace(/\.[^.]+$/, '');
+
+    if (uploaded.rruff?.laserNm) {
+      const nm = uploaded.rruff.laserNm;
+      if (nm === 532 || nm === 633 || nm === 785) {
+        setLaserMode(String(nm) as '532' | '633' | '785');
+      } else {
+        setLaserMode('custom');
+        setCustomLaserNm(nm);
+      }
+    }
+
     setDatasets((prev) => [
       {
         id: 'raman-slot-1',
-        label: uploaded.fileName.replace(/\.[^.]+$/, ''),
+        label,
         presetId: null,
         uploaded,
         points: uploaded.points,
@@ -392,17 +496,64 @@ export const RamanModule: React.FC = () => {
 
   const handleUploadComparison = (uploaded: UploadedDataset) => {
     if (datasets.length >= 3) return;
+    const label = uploaded.rruff
+      ? uploaded.rruff.rruffId
+        ? `${uploaded.rruff.name} (${uploaded.rruff.rruffId})`
+        : uploaded.rruff.name
+      : uploaded.fileName.replace(/\.[^.]+$/, '');
     setDatasets((prev) => [
       ...prev,
       {
         id: `raman-slot-${Date.now()}`,
-        label: uploaded.fileName.replace(/\.[^.]+$/, ''),
+        label,
         presetId: null,
         uploaded,
         points: uploaded.points,
       },
     ]);
     if (verticalOffset === 0) setVerticalOffset(35);
+  };
+
+  const handleAddReference = (ref: Omit<LoadedRamanReference, 'color'>) => {
+    setLoadedRefs((prev) => {
+      if (prev.length >= 3) return prev;
+      const usedColors = new Set(prev.map((r) => r.color));
+      const color =
+        RAMAN_REF_COLORS.find((c) => !usedColors.has(c)) ??
+        RAMAN_REF_COLORS[prev.length % RAMAN_REF_COLORS.length];
+      return [...prev, { ...ref, color }];
+    });
+  };
+
+  const handleToggleRefVisible = (id: string) => {
+    setLoadedRefs((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, visible: !r.visible } : r))
+    );
+  };
+
+  const handleUpdateRefScale = (id: string, scale: number) => {
+    setLoadedRefs((prev) => prev.map((r) => (r.id === id ? { ...r, scale } : r)));
+  };
+
+  const handleRemoveRef = (id: string) => {
+    setLoadedRefs((prev) => prev.filter((r) => r.id !== id));
+  };
+
+  const handleSaveCustomPhase = (phase: RruffReferencePhase) => {
+    setCustomLibrary((prev) => {
+      const next = [phase, ...prev];
+      saveCustomRruffLibrary(next);
+      return next;
+    });
+  };
+
+  const handleDeleteCustomPhase = (phaseId: string) => {
+    setCustomLibrary((prev) => {
+      const next = prev.filter((p) => p.id !== phaseId);
+      saveCustomRruffLibrary(next);
+      return next;
+    });
+    setLoadedRefs((prev) => prev.filter((r) => r.phaseId !== phaseId));
   };
 
   const kpiItems: KpiItem[] = [
@@ -534,13 +685,28 @@ export const RamanModule: React.FC = () => {
 
           <DataUploader
             label="Upload Raman Spectrum"
-            hint=".csv, .tsv, .xy, .txt (Shift cm⁻¹, Intensity)"
+            hint="RRUFF .txt, .csv, .tsv, .xy (Shift cm⁻¹, Intensity)"
+            allowRruff
             onDataLoaded={handleUploadPrimary}
             activeDataset={primarySlot.uploaded}
             onClear={() => handleSelectPrimaryPreset(RAMAN_PRESETS[0].id)}
             compact
           />
         </SidebarSection>
+
+        <RruffReferencePanel
+          detectedPeakShifts={detectedPeakShifts}
+          customLibrary={customLibrary}
+          loadedRefs={loadedRefs}
+          refDisplayStyle={refDisplayStyle}
+          onChangeRefDisplayStyle={setRefDisplayStyle}
+          onAddReference={handleAddReference}
+          onToggleRefVisible={handleToggleRefVisible}
+          onUpdateRefScale={handleUpdateRefScale}
+          onRemoveRef={handleRemoveRef}
+          onSaveCustomPhase={handleSaveCustomPhase}
+          onDeleteCustomPhase={handleDeleteCustomPhase}
+        />
 
         <SidebarSection title="Preprocessing & Fluorescence">
           <div className="space-y-2.5">
@@ -899,7 +1065,8 @@ export const RamanModule: React.FC = () => {
 
               <DataUploader
                 label="Upload Comparison Spectrum"
-                hint="Overlay up to 3 Raman spectra"
+                hint="RRUFF .txt, .csv, .xy (up to 3 spectra)"
+                allowRruff
                 onDataLoaded={handleUploadComparison}
                 compact
               />

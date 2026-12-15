@@ -1530,7 +1530,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         fontFamily="JetBrains Mono, ui-monospace, monospace"
                         fill="#93C5FD"
                       >
-                        2θ: {st.twoTheta.toFixed(2)}° · d: {Number.isFinite(st.d) ? `${st.d.toFixed(4)} Å` : '—'}
+                        {!Number.isFinite(st.d) && /raman|cm⁻¹|cm-1/i.test(xLabel)
+                          ? `Shift: ${st.twoTheta.toFixed(1)} cm⁻¹`
+                          : `2θ: ${st.twoTheta.toFixed(2)}° · d: ${
+                              Number.isFinite(st.d) ? `${st.d.toFixed(4)} Å` : '—'
+                            }`}
                       </text>
                       <text
                         x={bx + 8}
