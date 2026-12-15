@@ -360,7 +360,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           <div className="mt-1.5 space-y-1">
             <label className="block">
               <span className="block text-[10px] text-[#5A6070] mb-0.5">
-                Optional CORS Proxy Prefix (blank = direct fetch)
+                Optional CORS Proxy Override (blank = built-in /api/cod)
               </span>
               <input
                 type="url"

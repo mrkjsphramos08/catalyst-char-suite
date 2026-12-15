@@ -13,7 +13,9 @@ import {
 } from './cifXrd';
 import {
   buildCodSearchUrl,
+  buildCodSearchRequestUrl,
   buildCodCifUrl,
+  buildCodCifRequestUrl,
   applyProxyPrefix,
   parseElementList,
 } from '../services/cod';
@@ -185,6 +187,41 @@ test('COD search URL builder and proxy prefix helpers format queries cleanly', (
   assert.ok(url.includes('text=spinel'));
 
   assert.equal(buildCodCifUrl('1010093'), 'https://www.crystallography.net/cod/1010093.cif');
+
+  // Default (blank proxyPrefix) routes through Vercel serverless /api/cod without /result
+  const defaultSearchReq = buildCodSearchRequestUrl({
+    elements: 'Co, O',
+    exactElements: true,
+    text: 'spinel',
+    codId: '1010093',
+  });
+  assert.ok(defaultSearchReq.startsWith('/api/cod?'));
+  assert.ok(!defaultSearchReq.includes('/result'));
+  assert.ok(defaultSearchReq.includes('format=json'));
+  assert.ok(defaultSearchReq.includes('id=1010093'));
+  assert.ok(defaultSearchReq.includes('el1=Co'));
+  assert.ok(defaultSearchReq.includes('el2=O'));
+  assert.ok(defaultSearchReq.includes('nel=2'));
+  assert.ok(defaultSearchReq.includes('text=spinel'));
+
+  assert.equal(buildCodCifRequestUrl('1010093'), '/api/cod?cif=1010093');
+  assert.equal(buildCodCifRequestUrl('1010093', '   '), '/api/cod?cif=1010093');
+
+  // Custom proxyPrefix override targets upstream crystallography.net through the proxy
+  const customSearchReq = buildCodSearchRequestUrl({
+    elements: 'Ni, O',
+    exactElements: true,
+    proxyPrefix: 'https://corsproxy.io/?',
+  });
+  assert.ok(
+    customSearchReq.startsWith(
+      'https://corsproxy.io/?https%3A%2F%2Fwww.crystallography.net%2Fcod%2Fresult%3F'
+    )
+  );
+  assert.equal(
+    buildCodCifRequestUrl('1010093', 'https://corsproxy.io/?'),
+    'https://corsproxy.io/?https%3A%2F%2Fwww.crystallography.net%2Fcod%2F1010093.cif'
+  );
 
   assert.equal(
     applyProxyPrefix('https://www.crystallography.net/cod/1010093.cif', 'https://corsproxy.io/?'),

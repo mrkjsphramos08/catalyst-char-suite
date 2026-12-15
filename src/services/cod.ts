@@ -63,7 +63,7 @@ export function applyProxyPrefix(targetUrl: string, proxyPrefix?: string): strin
   return `${trimmed}/${targetUrl}`;
 }
 
-export function buildCodSearchUrl(params: CodSearchParams): string {
+function buildCodSearchQuery(params: CodSearchParams): URLSearchParams {
   const qs = new URLSearchParams();
   qs.set('format', 'json');
 
@@ -86,12 +86,33 @@ export function buildCodSearchUrl(params: CodSearchParams): string {
     qs.set('text', text);
   }
 
+  return qs;
+}
+
+export function buildCodSearchUrl(params: CodSearchParams): string {
+  const qs = buildCodSearchQuery(params);
   return `${COD_BASE}/result?${qs.toString()}`;
+}
+
+export function buildCodSearchRequestUrl(params: CodSearchParams): string {
+  if (params.proxyPrefix?.trim()) {
+    return applyProxyPrefix(buildCodSearchUrl(params), params.proxyPrefix);
+  }
+  const qs = buildCodSearchQuery(params);
+  return `/api/cod?${qs.toString()}`;
 }
 
 export function buildCodCifUrl(codId: string): string {
   const cleanId = codId.trim().replace(/[^0-9]/g, '');
   return `${COD_BASE}/${encodeURIComponent(cleanId)}.cif`;
+}
+
+export function buildCodCifRequestUrl(codId: string, proxyPrefix?: string): string {
+  const cleanId = codId.trim().replace(/[^0-9]/g, '');
+  if (proxyPrefix?.trim()) {
+    return applyProxyPrefix(buildCodCifUrl(cleanId), proxyPrefix);
+  }
+  return `/api/cod?cif=${encodeURIComponent(cleanId)}`;
 }
 
 export function buildCodEntryUrl(codId: string): string {
@@ -100,11 +121,10 @@ export function buildCodEntryUrl(codId: string): string {
 }
 
 async function fetchWithTimeout(
-  targetUrl: string,
-  proxyPrefix?: string,
+  requestUrl: string,
+  directUrl: string,
   timeoutMs = 12000
 ): Promise<Response> {
-  const requestUrl = applyProxyPrefix(targetUrl, proxyPrefix);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -120,7 +140,7 @@ async function fetchWithTimeout(
       const err: CodFetchError = new Error(
         `COD returned HTTP ${response.status} (${response.statusText || 'Request failed'}).`
       );
-      err.directUrl = targetUrl;
+      err.directUrl = directUrl;
       throw err;
     }
     return response;
@@ -132,16 +152,16 @@ async function fetchWithTimeout(
       );
       timeoutErr.isTimeout = true;
       timeoutErr.isCorsOrNetwork = true;
-      timeoutErr.directUrl = targetUrl;
+      timeoutErr.directUrl = directUrl;
       throw timeoutErr;
     }
     // TypeError from fetch in browsers typically indicates CORS or blocked network access
     if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(err?.message ?? '')) {
       const corsErr: CodFetchError = new Error(
-        'Direct browser access to crystallography.net was blocked (CORS or network restriction).'
+        'Access to Crystallography Open Database was blocked (CORS or network restriction).'
       );
       corsErr.isCorsOrNetwork = true;
-      corsErr.directUrl = targetUrl;
+      corsErr.directUrl = directUrl;
       throw corsErr;
     }
     throw rawErr;
@@ -166,7 +186,8 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
   }
 
   const directUrl = buildCodSearchUrl(params);
-  const res = await fetchWithTimeout(directUrl, params.proxyPrefix, 12000);
+  const requestUrl = buildCodSearchRequestUrl(params);
+  const res = await fetchWithTimeout(requestUrl, directUrl, 12000);
   const text = await res.text();
 
   if (!text.trim()) return [];
@@ -212,7 +233,8 @@ export async function fetchCodCif(codId: string, proxyPrefix?: string): Promise<
     throw new Error('Invalid COD ID.');
   }
   const directUrl = buildCodCifUrl(cleanId);
-  const res = await fetchWithTimeout(directUrl, proxyPrefix, 12000);
+  const requestUrl = buildCodCifRequestUrl(cleanId, proxyPrefix);
+  const res = await fetchWithTimeout(requestUrl, directUrl, 12000);
   const cifText = await res.text();
   if (!cifText.trim() || !/_cell_length_a/i.test(cifText)) {
     throw new Error(`Downloaded data for COD ${cleanId} does not appear to be a valid CIF file.`);
