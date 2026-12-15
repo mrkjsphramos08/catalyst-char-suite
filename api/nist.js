@@ -43,37 +43,60 @@ function stripTags(str) {
   return str.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function isValidJcamp(body) {
+  return (
+    body.includes('##XYDATA') ||
+    body.includes('##XYPOINTS') ||
+    body.includes('##PEAK TABLE')
+  );
+}
+
 export default async function handler(req, res) {
   const { q, jcamp, index = '0' } = req.query;
 
   try {
     // 1. Download a JCAMP-DX (.jdx) IR spectrum by NIST ID (e.g., C67641)
     if (jcamp) {
-      const cleanId = String(jcamp).replace(/[^A-Za-z0-9]/g, '');
-      const idx = String(index).replace(/[^0-9]/g, '') || '0';
-      const url = `https://webbook.nist.gov/cgi/cbook.cgi?JCAMP=${cleanId}&Index=${idx}&Type=IR`;
+      const cleanId = String(jcamp).replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+      const requestedIdx = Number(String(index).replace(/[^0-9]/g, '') || '0');
+      const indicesToTry = [...new Set([requestedIdx, 0, 1, 2, 3])];
 
-      let { status, body } = await fetchText(url);
+      let matchedBody = null;
 
-      // Some NIST entries start at Index=1 instead of Index=0
-      if ((!body.includes('##XYDATA') && !body.includes('##PEAK TABLE')) && idx === '0') {
-        const retry = await fetchText(
-          `https://webbook.nist.gov/cgi/cbook.cgi?JCAMP=${cleanId}&Index=1&Type=IR`
-        );
-        if (retry.body.includes('##XYDATA') || retry.body.includes('##PEAK TABLE')) {
-          status = retry.status;
-          body = retry.body;
+      for (const idx of indicesToTry) {
+        const url = `https://webbook.nist.gov/cgi/cbook.cgi?JCAMP=${cleanId}&Index=${idx}&Type=IR`;
+        const { body } = await fetchText(url);
+        if (isValidJcamp(body)) {
+          matchedBody = body;
+          break;
         }
       }
 
-      if (!body.includes('##XYDATA') && !body.includes('##PEAK TABLE')) {
-        return res.status(404).json({ error: 'No downloadable IR JCAMP-DX spectrum found for this entry.' });
+      // Fallback: inspect the compound's IR page to find its exact JCAMP link
+      if (!matchedBody) {
+        const irPage = await fetchText(
+          `https://webbook.nist.gov/cgi/cbook.cgi?ID=${cleanId}&Mask=80`
+        );
+        const jcampLink = irPage.body.match(/JCAMP=(C\d+)&amp;Index=(\d+)&amp;Type=IR/i);
+        if (jcampLink) {
+          const exactUrl = `https://webbook.nist.gov/cgi/cbook.cgi?JCAMP=${jcampLink[1]}&Index=${jcampLink[2]}&Type=IR`;
+          const { body } = await fetchText(exactUrl);
+          if (isValidJcamp(body)) {
+            matchedBody = body;
+          }
+        }
       }
 
-      res.status(status);
+      if (!matchedBody) {
+        return res
+          .status(404)
+          .json({ error: 'No downloadable IR JCAMP-DX spectrum found for this entry.' });
+      }
+
+      res.status(200);
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Cache-Control', 's-maxage=86400, stale-while-revalidate');
-      return res.send(body);
+      return res.send(matchedBody);
     }
 
     // 2. Search NIST Chemistry WebBook by Chemical Name or CAS number
@@ -91,33 +114,52 @@ export default async function handler(req, res) {
     const results = [];
     const seen = new Set();
 
-    // Case A: Landed directly on a single compound page
-    const idMatch = html.match(/ID=(C\d+)/i) || html.match(/JCAMP=(C\d+)/i);
-    const h1Match = html.match(/<h1[^>]*id="Top"[^>]*>([\s\S]*?)<\/h1>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    const h1Match =
+      html.match(/<h1[^>]*id="Top"[^>]*>([\s\S]*?)<\/h1>/i) ||
+      html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
     const isListPage = /Search Results/i.test(h1Match?.[1] || '');
 
-    if (idMatch && h1Match && !isListPage) {
-      const nistId = idMatch[1].toUpperCase();
-      const name = stripTags(h1Match[1]);
-      const formulaMatch = html.match(/Formula<\/strong>:\s*([^<\n]+)/i);
+    if (h1Match && !isListPage) {
+      // Case A: Landed directly on a single compound page
       const casMatch = html.match(/CAS Registry Number:<\/strong>\s*([\d-]+)/i);
+      const jcampIdMatch = html.match(/JCAMP=(C\d+)/i);
+      const irSpecIdMatch = html.match(/ID=(C\d+)&amp;Type=IR-SPEC/i);
+      const permalinkMatch = html.match(/Permanent link[\s\S]{0,200}?ID=(C\d+)/i);
 
-      // Detect available IR spectrum indices on the page
-      const indexMatches = [...html.matchAll(/Type=IR-SPEC&amp;Index=(\d+)/gi)].map((m) => Number(m[1]));
-      const indices = indexMatches.length > 0 ? [...new Set(indexMatches)].sort((a, b) => a - b) : [0];
+      const nistId = (
+        jcampIdMatch?.[1] ||
+        irSpecIdMatch?.[1] ||
+        (casMatch ? `C${casMatch[1].replace(/-/g, '')}` : null) ||
+        permalinkMatch?.[1] ||
+        ''
+      ).toUpperCase();
 
-      results.push({
-        nistId,
-        name,
-        formula: formulaMatch ? stripTags(formulaMatch[1]) : '',
-        cas: casMatch ? casMatch[1] : '',
-        indices,
-      });
+      if (nistId) {
+        const name = stripTags(h1Match[1]);
+        const formulaMatch = html.match(/Formula<\/strong>:\s*([^<\n]+)/i);
+        const indexMatches = [...html.matchAll(/Type=IR-SPEC&amp;Index=(\d+)/gi)].map((m) =>
+          Number(m[1])
+        );
+        const indices =
+          indexMatches.length > 0 ? [...new Set(indexMatches)].sort((a, b) => a - b) : [0];
+
+        results.push({
+          nistId,
+          name,
+          formula: formulaMatch ? stripTags(formulaMatch[1]) : '',
+          cas: casMatch ? casMatch[1] : '',
+          indices,
+        });
+      }
     } else {
-      // Case B: Search results list page — extract matching compounds
-      const liRegex = /<li[^>]*>\s*<a[^>]*href="[^"]*ID=(C\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)<\/li>/gi;
+      // Case B: Search results list page — restrict extraction to the ordered results list
+      const olMatch = html.match(/<ol[^>]*>([\s\S]*?)<\/ol>/i);
+      const listHtml = olMatch ? olMatch[1] : html;
+      const liRegex =
+        /<li[^>]*>\s*<a[^>]*href="[^"]*ID=(C\d+)[^"]*"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)<\/li>/gi;
+
       let m;
-      while ((m = liRegex.exec(html)) !== null && results.length < 15) {
+      while ((m = liRegex.exec(listHtml)) !== null && results.length < 15) {
         const nistId = m[1].toUpperCase();
         if (seen.has(nistId)) continue;
         seen.add(nistId);
