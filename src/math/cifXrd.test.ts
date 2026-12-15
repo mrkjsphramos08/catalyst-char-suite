@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  parseCif,
+  parseCifNumber,
+  parseSymopAxis,
+  extractElementSymbol,
+  computeReciprocalMetric,
+  computeTriclinicDSpacing,
+  simulatePowderXrdFromCif,
+  projectSticksToWavelength,
+} from './cifXrd';
+import {
+  buildCodSearchUrl,
+  buildCodCifUrl,
+  applyProxyPrefix,
+  parseElementList,
+} from '../services/cod';
+
+// Standard Rock-Salt NiO (Fm-3m, a = 4.177(1) A) with FCC centering + generators
+const NIO_CIF = `
+# Rock Salt NiO synthetic test CIF
+data_1010093
+_database_code_COD 1010093
+_chemical_formula_sum 'Ni O'
+_chemical_name_mineral 'Bunsenite'
+_space_group_name_H-M_alt 'F m -3 m'
+_cell_length_a 4.177(1)
+_cell_length_b 4.177(1)
+_cell_length_c 4.177(1)
+_cell_angle_alpha 90.00(0)
+_cell_angle_beta 90.00
+_cell_angle_gamma 90.00
+loop_
+_space_group_symop_operation_xyz
+'x, y, z'
+'x+1/2, y+1/2, z'
+'x+1/2, y, z+1/2'
+'x, y+1/2, z+1/2'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+Ni1 Ni2+ 0.0000(0) 0.0 0.0 1.0
+O1 O2- 0.5 0.5 0.5 1.00(0)
+`;
+
+// Layered LiCoO2 (R-3m hexagonal setting, a = 2.816 A, c = 14.054 A, gamma = 120 deg)
+const LICOO2_CIF = `
+# Layered LiCoO2 test CIF (R-3m)
+data_1541170
+_chemical_formula_sum 'Li Co O2'
+_space_group_name_H-M_alt 'R -3 m :H'
+_cell_length_a 2.816(2)
+_cell_length_b 2.816(2)
+_cell_length_c 14.054(5)
+_cell_angle_alpha 90
+_cell_angle_beta 90
+_cell_angle_gamma 120
+loop_
+_symmetry_equiv_pos_as_xyz
+'x, y, z'
+'-x, -y, -z'
+'x+2/3, y+1/3, z+1/3'
+'-x+2/3, -y+1/3, -z+1/3'
+'x+1/3, y+2/3, z+2/3'
+'-x+1/3, -y+2/3, -z+2/3'
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+Li1 0 0 0.5
+Co1 0 0 0
+O1 0 0 0.260(1)
+`;
+
+test('CIF number and element parsers handle uncertainties, fractions, and oxidation labels', () => {
+  assert.equal(parseCifNumber('3.812(4)'), 3.812);
+  assert.equal(parseCifNumber('0.2500(12)'), 0.25);
+  assert.ok(Math.abs(parseCifNumber('1/3')! - 1 / 3) < 1e-12);
+  assert.equal(parseCifNumber('?'), null);
+
+  assert.equal(extractElementSymbol('Ni2+'), 'Ni');
+  assert.equal(extractElementSymbol('O2-'), 'O');
+  assert.equal(extractElementSymbol('Co1'), 'Co');
+  assert.equal(extractElementSymbol('Li+'), 'Li');
+
+  const ax = parseSymopAxis('-x+y+1/2');
+  assert.equal(ax.cx, -1);
+  assert.equal(ax.cy, 1);
+  assert.equal(ax.cz, 0);
+  assert.equal(ax.trans, 0.5);
+});
+
+test('NiO CIF expands to 8 FCC atoms and simulates exact Bragg peaks with FCC systematic absences', () => {
+  const sim = simulatePowderXrdFromCif(NIO_CIF, {
+    lambdaAngstrom: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 80,
+  });
+
+  assert.equal(sim.parsed.formula, 'Ni O');
+  assert.equal(sim.parsed.codId, '1010093');
+  assert.equal(sim.parsed.expandedSites.length, 8); // 4 Ni + 4 O in FCC cell
+
+  const cuPeaks = projectSticksToWavelength(sim.peaks, 1.5406, 10, 80);
+  assert.ok(cuPeaks.length >= 4, `Expected >=4 NiO peaks, got ${cuPeaks.length}`);
+
+  // Verify FCC forbidden (100) at ~21.25 deg and (110) at ~30.2 deg are absent
+  const forbidden = cuPeaks.filter((p) => p.twoTheta < 34);
+  assert.equal(forbidden.length, 0, 'FCC forbidden reflections should be extinct');
+
+  // Verify (111) ~ 37.25 deg, (200) ~ 43.28 deg, (220) ~ 62.88 deg
+  const p111 = cuPeaks.find((p) => Math.abs(p.twoTheta - 37.25) < 0.25);
+  const p200 = cuPeaks.find((p) => Math.abs(p.twoTheta - 43.28) < 0.25);
+  const p220 = cuPeaks.find((p) => Math.abs(p.twoTheta - 62.88) < 0.25);
+  assert.ok(p111, 'Missing NiO (111) peak near 37.25 deg');
+  assert.ok(p200, 'Missing NiO (200) peak near 43.28 deg');
+  assert.ok(p220, 'Missing NiO (220) peak near 62.88 deg');
+  assert.equal(p200!.intensity, 100, '(200) should be strongest peak for rock-salt NiO');
+
+  // Verify wavelength projection to Co K-alpha (1.78897 A) shifts (200) to ~50.6 deg
+  const coPeaks = projectSticksToWavelength(sim.peaks, 1.78897, 10, 80);
+  const p200Co = coPeaks.find((p) => Math.abs(p.d - p200!.d) < 1e-4);
+  assert.ok(p200Co && Math.abs(p200Co.twoTheta - 50.6) < 0.4);
+});
+
+test('LiCoO2 hexagonal R-3m CIF simulates strong (003) at ~18.9 deg and suppresses (001)/(002)', () => {
+  const sim = simulatePowderXrdFromCif(LICOO2_CIF, {
+    lambdaAngstrom: 1.5406,
+    twoThetaMin: 10,
+    twoThetaMax: 75,
+  });
+
+  // 3 Li + 3 Co + 6 O = 12 atoms in hexagonal unit cell
+  assert.equal(sim.parsed.expandedSites.length, 12);
+
+  const cuPeaks = projectSticksToWavelength(sim.peaks, 1.5406, 10, 75);
+  // (001) at ~6.3 and (002) at ~12.6 should be systematically extinct in R-3m
+  const extinct002 = cuPeaks.find((p) => Math.abs(p.twoTheta - 12.6) < 0.8);
+  assert.equal(extinct002, undefined, '(002) should be extinct in R-3m');
+
+  const p003 = cuPeaks.find((p) => Math.abs(p.twoTheta - 18.93) < 0.25);
+  const p104 = cuPeaks.find((p) => Math.abs(p.twoTheta - 45.22) < 0.35);
+  assert.ok(p003, 'Missing LiCoO2 (003) near 18.93 deg');
+  assert.ok(p104, 'Missing LiCoO2 (104) near 45.22 deg');
+});
+
+test('General triclinic metric tensor computes exact d-spacing for non-orthogonal cells', () => {
+  const triclinic = computeReciprocalMetric({
+    a: 5.0,
+    b: 6.0,
+    c: 7.0,
+    alpha: 80,
+    beta: 85,
+    gamma: 75,
+  });
+  assert.ok(triclinic.volume > 190 && triclinic.volume < 210);
+  const d100 = computeTriclinicDSpacing(1, 0, 0, triclinic)!;
+  const d010 = computeTriclinicDSpacing(0, 1, 0, triclinic)!;
+  const d111 = computeTriclinicDSpacing(1, 1, 1, triclinic)!;
+  assert.ok(d100 > 4.5 && d100 < 5.0);
+  assert.ok(d010 > 5.5 && d010 < 6.0);
+  assert.ok(d111 > 2.5 && d111 < 4.5);
+});
+
+test('COD search URL builder and proxy prefix helpers format queries cleanly', () => {
+  assert.deepEqual(parseElementList('li, co, O, co'), ['Li', 'Co', 'O']);
+
+  const url = buildCodSearchUrl({
+    elements: 'Co, O',
+    exactElements: true,
+    text: 'spinel',
+  });
+  assert.ok(url.startsWith('https://www.crystallography.net/cod/result?'));
+  assert.ok(url.includes('format=json'));
+  assert.ok(url.includes('el1=Co'));
+  assert.ok(url.includes('el2=O'));
+  assert.ok(url.includes('nel=2'));
+  assert.ok(url.includes('text=spinel'));
+
+  assert.equal(buildCodCifUrl('1010093'), 'https://www.crystallography.net/cod/1010093.cif');
+
+  assert.equal(
+    applyProxyPrefix('https://www.crystallography.net/cod/1010093.cif', 'https://corsproxy.io/?'),
+    'https://corsproxy.io/?https%3A%2F%2Fwww.crystallography.net%2Fcod%2F1010093.cif'
+  );
+  assert.throws(() =>
+    applyProxyPrefix('https://www.crystallography.net/cod/1010093.cif', 'javascript:alert(1)')
+  );
+});

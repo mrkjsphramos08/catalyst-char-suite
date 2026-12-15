@@ -1,0 +1,6 @@
+{
+  "name": "PhaseLab",
+  "description": "Offline-first materials and electrocatalyst characterization workbench for XRD, UV-Vis/Tauc, BET physisorption, and LSV/Tafel analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
