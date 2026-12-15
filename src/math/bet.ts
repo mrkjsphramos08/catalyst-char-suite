@@ -784,21 +784,22 @@ export function computeBjhDistribution(
     const dMean = 2 * rpMean;
     const deltaT = Math.max(0, tHigh - tLow);
 
-    const deltaVLiq = Math.max(0, (vHigh - vLow) * 0.001547);
+    // Step liquid volume change (cm^3/g) from STP volume difference
+    const deltaVLiq = (vHigh - vLow) * 0.001547;
 
-    // Thinning volume from all previously emptied wider pores (1 nm * 1 m^2/g = 0.001 cm^3/g)
+    // Film-thinning volume from previously emptied pores: dV_film (cm^3/g) = 0.001 * dt (nm) * sum(c_j * S_j (m^2/g))
     let effWallAreaM2g = 0;
     for (let j = 0; j < emptiedPores.length; j++) {
       const ep = emptiedPores[j];
-      const cFactor = Math.max(0.15, (ep.rpNm - tMean) / ep.rpNm);
+      const cFactor = Math.max(0, (ep.rpNm - tMean) / ep.rpNm);
       effWallAreaM2g += ep.areaM2g * cFactor;
     }
     const vThin = 0.001 * deltaT * effWallAreaM2g;
-    const deltaVCore = Math.max(0, deltaVLiq - vThin);
 
+    // Cylindrical core multiplier R_i = (r_p_avg / (r_k_avg + dt / 2))^2
     const denomR = Math.max(0.1, rKMean + 0.5 * deltaT);
     const qFactor = Math.pow(rpMean / denomR, 2);
-    const deltaVp = qFactor * deltaVCore;
+    const deltaVp = Math.max(0, qFactor * (deltaVLiq - vThin));
 
     if (deltaVp > 0) {
       const deltaApM2g = (2000 * deltaVp) / rpMean;

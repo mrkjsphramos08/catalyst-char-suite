@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, Target, Trash2 } from 'lucide-react';
 import { BET_PRESETS } from '../data/presets';
 import {
   analyzeBetIsotherm,
@@ -547,7 +547,7 @@ export const BetModule: React.FC = () => {
           onClick={handleAutoFindRouquerol}
           className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] rounded transition-colors"
         >
-          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+          <Target className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Auto-Find Rouquerol Window</span>
         </button>
 

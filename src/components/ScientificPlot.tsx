@@ -39,7 +39,7 @@ export interface PlotAnnotation {
   y: number;
   label: string;
   color?: string;
-  placement?: 'auto' | 'below-right' | 'above-right';
+  placement?: 'auto' | 'below-right' | 'above-right' | 'below' | 'above';
 }
 
 export interface PlotGuideLine {
@@ -1043,234 +1043,289 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
           {/* Clipped Data Area */}
           <g clipPath={`url(#${clipId})`}>
-            {/* Functional-group / reference shaded vertical bands */}
-            {shadedBands.map((band, bandIdx) => {
-              if (band.max <= band.min) return null;
-              const xA = mapX(band.min);
-              const xB = mapX(band.max);
-              const rectX = Math.min(xA, xB);
-              const rectW = Math.max(0, Math.abs(xB - xA));
-              const fill = band.color ?? '#0F766E';
-              const labelY = margin.top + 14 + (bandIdx % 2) * 13;
-              return (
-                <g key={`band-${band.id}`}>
-                  <rect
-                    x={rectX}
-                    y={margin.top}
-                    width={rectW}
-                    height={plotH}
-                    fill={fill}
-                    fillOpacity={0.09}
-                  />
-                  <line
-                    x1={rectX}
-                    y1={margin.top}
-                    x2={rectX}
-                    y2={margin.top + plotH}
-                    stroke={fill}
-                    strokeOpacity={0.35}
-                    strokeWidth={0.9}
-                  />
-                  <line
-                    x1={rectX + rectW}
-                    y1={margin.top}
-                    x2={rectX + rectW}
-                    y2={margin.top + plotH}
-                    stroke={fill}
-                    strokeOpacity={0.35}
-                    strokeWidth={0.9}
-                  />
-                  <text
-                    x={rectX + rectW / 2}
-                    y={labelY}
-                    textAnchor="middle"
-                    fontSize={9.5}
-                    fontWeight={600}
-                    fill={fill}
-                    stroke="#FFFFFF"
-                    strokeWidth={2.5}
-                    style={{ paintOrder: 'stroke' }}
-                  >
-                    {band.label}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Shaded fit/analysis window (safe for normal & reversed X axes) */}
-            {highlightRange && highlightRange.max > highlightRange.min && (() => {
-              const xA = mapX(highlightRange.min);
-              const xB = mapX(highlightRange.max);
-              const rectX = Math.min(xA, xB);
-              const rectW = Math.max(0, Math.abs(xB - xA));
-              const hlColor = highlightRange.color ?? '#1E3A5F';
-              return (
-                <g>
-                  <rect
-                    x={rectX}
-                    y={margin.top}
-                    width={rectW}
-                    height={plotH}
-                    fill={hlColor}
-                    fillOpacity={0.08}
-                  />
-                  <line
-                    x1={rectX}
-                    y1={margin.top}
-                    x2={rectX}
-                    y2={margin.top + plotH}
-                    stroke={hlColor}
-                    strokeOpacity={0.5}
-                    strokeWidth={1}
-                    strokeDasharray="4 3"
-                  />
-                  <line
-                    x1={rectX + rectW}
-                    y1={margin.top}
-                    x2={rectX + rectW}
-                    y2={margin.top + plotH}
-                    stroke={hlColor}
-                    strokeOpacity={0.5}
-                    strokeWidth={1}
-                    strokeDasharray="4 3"
-                  />
-                  {highlightRange.label && (
-                    <text
-                      x={rectX + rectW / 2}
-                      y={shadedBands.length > 0 ? margin.top + plotH - 8 : margin.top + 14}
-                      textAnchor="middle"
-                      fontSize={10}
-                      fontWeight={600}
-                      fill={hlColor}
-                      stroke="#FFFFFF"
-                      strokeWidth={3}
-                      style={{ paintOrder: 'stroke' }}
-                    >
-                      {highlightRange.label}
-                    </text>
-                  )}
-                </g>
-              );
-            })()}
-
-            {/* Live range-drag preview overlay (safe for normal & reversed X axes) */}
-            {dragSelection && dragSelection[1] > dragSelection[0] && (() => {
-              const xA = mapX(dragSelection[0]);
-              const xB = mapX(dragSelection[1]);
-              const rectX = Math.min(xA, xB);
-              const rectW = Math.max(1, Math.abs(xB - xA));
-              return (
-                <g data-export-ignore="true">
-                  <rect
-                    x={rectX}
-                    y={margin.top}
-                    width={rectW}
-                    height={plotH}
-                    fill="#18181B"
-                    fillOpacity={0.09}
-                  />
-                  <line
-                    x1={rectX}
-                    y1={margin.top}
-                    x2={rectX}
-                    y2={margin.top + plotH}
-                    stroke="#18181B"
-                    strokeWidth={1.25}
-                  />
-                  <line
-                    x1={rectX + rectW}
-                    y1={margin.top}
-                    x2={rectX + rectW}
-                    y2={margin.top + plotH}
-                    stroke="#18181B"
-                    strokeWidth={1.25}
-                  />
-                </g>
-              );
-            })()}
-
-            {/* Reference guide lines (with vertical label staggering for dense x-markers) */}
+            {/* Precompute highlightRange badge geometry for collision avoidance */}
             {(() => {
-              const placedXLabels: Array<{ x: number; y: number; padX: number }> = [];
-              if (highlightRange && highlightRange.max > highlightRange.min && highlightRange.label && shadedBands.length === 0) {
-                const hlMidX = (mapX(highlightRange.min) + mapX(highlightRange.max)) / 2;
-                placedXLabels.push({ x: hlMidX, y: margin.top + 14, padX: 78 });
+              let hlRectX = 0;
+              let hlRectW = 0;
+              let hlBadgeX = 0;
+              let hlBadgeY = margin.top + 6;
+              let hlBadgeW = 0;
+              const hlBadgeH = 15;
+              const hasHl = Boolean(highlightRange && highlightRange.max > highlightRange.min);
+              const hlColor = highlightRange?.color ?? '#1E3A5F';
+
+              if (hasHl && highlightRange) {
+                const xA = mapX(highlightRange.min);
+                const xB = mapX(highlightRange.max);
+                hlRectX = Math.min(xA, xB);
+                hlRectW = Math.max(0, Math.abs(xB - xA));
+                if (highlightRange.label) {
+                  hlBadgeW = Math.round(highlightRange.label.length * 5.45 + 12);
+                  const innerRight = Math.min(hlRectX + hlRectW, margin.left + plotW) - 6;
+                  hlBadgeX = Math.max(
+                    margin.left + 6,
+                    Math.min(margin.left + plotW - hlBadgeW - 6, innerRight - hlBadgeW)
+                  );
+                  hlBadgeY = margin.top + 6;
+                }
               }
-              return guideLines.map((gl, idx) => {
-                const stroke = gl.color ?? '#94A3B8';
-                if (gl.axis === 'y') {
-                  const py = mapY(gl.value);
-                  return (
-                    <g key={`guide-y-${idx}`}>
-                      <line
-                        x1={margin.left}
-                        y1={py}
-                        x2={margin.left + plotW}
-                        y2={py}
-                        stroke={stroke}
-                        strokeWidth={1}
-                        strokeDasharray={gl.dashed === false ? undefined : '4 3'}
-                      />
-                      {gl.label && (
+
+              const placedXLabels: Array<{ x0: number; x1: number; y: number }> = [];
+              if (hasHl && highlightRange?.label) {
+                placedXLabels.push({
+                  x0: hlBadgeX - 4,
+                  x1: hlBadgeX + hlBadgeW + 4,
+                  y: hlBadgeY + hlBadgeH / 2,
+                });
+              }
+
+              return (
+                <>
+                  {/* Functional-group / reference shaded vertical bands */}
+                  {shadedBands.map((band, bandIdx) => {
+                    if (band.max <= band.min) return null;
+                    const xA = mapX(band.min);
+                    const xB = mapX(band.max);
+                    const rectX = Math.min(xA, xB);
+                    const rectW = Math.max(0, Math.abs(xB - xA));
+                    const fill = band.color ?? '#0F766E';
+                    const bandCenterX = rectX + rectW / 2;
+                    const estBandHalfW = Math.max(18, band.label.length * 3.2);
+                    const hitsHlBadge =
+                      hasHl &&
+                      Boolean(highlightRange?.label) &&
+                      bandCenterX + estBandHalfW > hlBadgeX - 4 &&
+                      bandCenterX - estBandHalfW < hlBadgeX + hlBadgeW + 4;
+                    const labelY = hitsHlBadge
+                      ? hlBadgeY + hlBadgeH + 14
+                      : margin.top + 14 + (bandIdx % 2) * 13;
+                    return (
+                      <g key={`band-${band.id}`}>
+                        <rect
+                          x={rectX}
+                          y={margin.top}
+                          width={rectW}
+                          height={plotH}
+                          fill={fill}
+                          fillOpacity={0.09}
+                        />
+                        <line
+                          x1={rectX}
+                          y1={margin.top}
+                          x2={rectX}
+                          y2={margin.top + plotH}
+                          stroke={fill}
+                          strokeOpacity={0.35}
+                          strokeWidth={0.9}
+                        />
+                        <line
+                          x1={rectX + rectW}
+                          y1={margin.top}
+                          x2={rectX + rectW}
+                          y2={margin.top + plotH}
+                          stroke={fill}
+                          strokeOpacity={0.35}
+                          strokeWidth={0.9}
+                        />
                         <text
-                          x={margin.left + plotW - 6}
-                          y={py - 4}
-                          textAnchor="end"
-                          fontSize={10}
-                          className="tick-label"
-                          fill={stroke}
+                          x={bandCenterX}
+                          y={labelY}
+                          textAnchor="middle"
+                          fontSize={9.5}
+                          fontWeight={600}
+                          fill={fill}
+                          stroke="#FFFFFF"
+                          strokeWidth={3}
+                          strokeLinejoin="round"
+                          style={{ paintOrder: 'stroke' }}
                         >
-                          {gl.label}
+                          {band.label}
                         </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Shaded fit/analysis window (safe for normal & reversed X axes) */}
+                  {hasHl && highlightRange && (
+                    <g>
+                      <rect
+                        x={hlRectX}
+                        y={margin.top}
+                        width={hlRectW}
+                        height={plotH}
+                        fill={hlColor}
+                        fillOpacity={0.08}
+                      />
+                      <line
+                        x1={hlRectX}
+                        y1={margin.top}
+                        x2={hlRectX}
+                        y2={margin.top + plotH}
+                        stroke={hlColor}
+                        strokeOpacity={0.5}
+                        strokeWidth={1}
+                        strokeDasharray="4 3"
+                      />
+                      <line
+                        x1={hlRectX + hlRectW}
+                        y1={margin.top}
+                        x2={hlRectX + hlRectW}
+                        y2={margin.top + plotH}
+                        stroke={hlColor}
+                        strokeOpacity={0.5}
+                        strokeWidth={1}
+                        strokeDasharray="4 3"
+                      />
+                      {highlightRange.label && (
+                        <g>
+                          <rect
+                            x={hlBadgeX}
+                            y={hlBadgeY}
+                            width={hlBadgeW}
+                            height={hlBadgeH}
+                            rx={2}
+                            fill="rgba(255, 255, 255, 0.88)"
+                            stroke={hlColor}
+                            strokeOpacity={0.28}
+                            strokeWidth={0.75}
+                          />
+                          <text
+                            x={hlBadgeX + hlBadgeW / 2}
+                            y={hlBadgeY + 10.5}
+                            textAnchor="middle"
+                            fontSize={9}
+                            fontWeight={600}
+                            fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                            fill={hlColor}
+                          >
+                            {highlightRange.label}
+                          </text>
+                        </g>
                       )}
                     </g>
-                  );
-                }
-                const px = mapX(gl.value);
-                let labelY = margin.top + 14;
-                if (gl.label) {
-                  for (let row = 0; row < 4; row++) {
-                    const candY = margin.top + 14 + row * 14;
-                    const hits = placedXLabels.some(
-                      (p) => Math.abs(p.x - px) < p.padX && Math.abs(p.y - candY) < 12
+                  )}
+
+                  {/* Live range-drag preview overlay (safe for normal & reversed X axes) */}
+                  {dragSelection && dragSelection[1] > dragSelection[0] && (() => {
+                    const xA = mapX(dragSelection[0]);
+                    const xB = mapX(dragSelection[1]);
+                    const rectX = Math.min(xA, xB);
+                    const rectW = Math.max(1, Math.abs(xB - xA));
+                    return (
+                      <g data-export-ignore="true">
+                        <rect
+                          x={rectX}
+                          y={margin.top}
+                          width={rectW}
+                          height={plotH}
+                          fill="#18181B"
+                          fillOpacity={0.09}
+                        />
+                        <line
+                          x1={rectX}
+                          y1={margin.top}
+                          x2={rectX}
+                          y2={margin.top + plotH}
+                          stroke="#18181B"
+                          strokeWidth={1.25}
+                        />
+                        <line
+                          x1={rectX + rectW}
+                          y1={margin.top}
+                          x2={rectX + rectW}
+                          y2={margin.top + plotH}
+                          stroke="#18181B"
+                          strokeWidth={1.25}
+                        />
+                      </g>
                     );
-                    if (!hits) {
-                      labelY = candY;
-                      break;
+                  })()}
+
+                  {/* Reference guide lines (with vertical label staggering for dense x-markers) */}
+                  {guideLines.map((gl, idx) => {
+                    const stroke = gl.color ?? '#94A3B8';
+                    if (gl.axis === 'y') {
+                      const py = mapY(gl.value);
+                      return (
+                        <g key={`guide-y-${idx}`}>
+                          <line
+                            x1={margin.left}
+                            y1={py}
+                            x2={margin.left + plotW}
+                            y2={py}
+                            stroke={stroke}
+                            strokeWidth={1}
+                            strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                          />
+                          {gl.label && (
+                            <text
+                              x={margin.left + plotW - 6}
+                              y={py - 4}
+                              textAnchor="end"
+                              fontSize={10}
+                              className="tick-label"
+                              fill={stroke}
+                            >
+                              {gl.label}
+                            </text>
+                          )}
+                        </g>
+                      );
                     }
-                  }
-                  placedXLabels.push({ x: px, y: labelY, padX: 52 });
-                }
-                const flipAnchor = px > margin.left + plotW - 44;
-                return (
-                  <g key={`guide-x-${idx}`}>
-                    <line
-                      x1={px}
-                      y1={margin.top}
-                      x2={px}
-                      y2={margin.top + plotH}
-                      stroke={stroke}
-                      strokeWidth={1}
-                      strokeDasharray={gl.dashed === false ? undefined : '4 3'}
-                    />
-                    {gl.label && (
-                      <text
-                        x={flipAnchor ? px - 4 : px + 4}
-                        y={labelY}
-                        textAnchor={flipAnchor ? 'end' : 'start'}
-                        fontSize={10}
-                        className="tick-label"
-                        fill={stroke}
-                        stroke="#FFFFFF"
-                        strokeWidth={2.5}
-                        style={{ paintOrder: 'stroke' }}
-                      >
-                        {gl.label}
-                      </text>
-                    )}
-                  </g>
-                );
-              });
+                    const px = mapX(gl.value);
+                    const flipAnchor = px > margin.left + plotW - 64;
+                    const estW = gl.label ? Math.max(44, gl.label.length * 6.2) : 0;
+                    const candX0 = flipAnchor ? px - 4 - estW : px + 4;
+                    const candX1 = flipAnchor ? px - 4 : px + 4 + estW;
+                    let labelY = margin.top + 14;
+                    if (gl.label) {
+                      for (let row = 0; row < 4; row++) {
+                        const candY = margin.top + 14 + row * 15;
+                        const hits = placedXLabels.some(
+                          (p) =>
+                            candX1 > p.x0 &&
+                            candX0 < p.x1 &&
+                            Math.abs(p.y - candY) < 13
+                        );
+                        if (!hits) {
+                          labelY = candY;
+                          break;
+                        }
+                      }
+                      placedXLabels.push({ x0: candX0 - 3, x1: candX1 + 3, y: labelY });
+                    }
+                    return (
+                      <g key={`guide-x-${idx}`}>
+                        <line
+                          x1={px}
+                          y1={margin.top}
+                          x2={px}
+                          y2={margin.top + plotH}
+                          stroke={stroke}
+                          strokeWidth={1}
+                          strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                        />
+                        {gl.label && (
+                          <text
+                            x={flipAnchor ? px - 4 : px + 4}
+                            y={labelY}
+                            textAnchor={flipAnchor ? 'end' : 'start'}
+                            fontSize={10}
+                            className="tick-label"
+                            fill={stroke}
+                            stroke="#FFFFFF"
+                            strokeWidth={3}
+                            strokeLinejoin="round"
+                            style={{ paintOrder: 'stroke' }}
+                          >
+                            {gl.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </>
+              );
             })()}
 
             {/* Data Series (curves & scatter in main panel; sticks rendered in dedicated sub-band below) */}
@@ -1313,44 +1368,66 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               );
             })}
 
-            {/* Callout Annotations (e.g. peak apex or Eg intercept dot) */}
+            {/* Callout Annotations (e.g. peak apex, FTIR trough, or Eg intercept dot) */}
             {annotations.map((ann, idx) => {
               const ax = mapX(ann.x);
               const ay = mapY(ann.y);
-              const color = ann.color ?? '#DC2626';
-              const anchorRight =
-                ann.placement === 'below-right' || ann.placement === 'above-right'
-                  ? false
-                  : ax > margin.left + plotW * 0.68;
+              const color = ann.color ?? '#C81E1E';
               const nearTop = ay < margin.top + 42;
               const nearBottom = ay > margin.top + plotH - 22;
 
+              let labelX: number;
               let labelY: number;
-              if (ann.placement === 'below-right') {
-                labelY = Math.min(margin.top + plotH - 5, ay + 14);
-              } else if (ann.placement === 'above-right') {
+              let textAnchor: 'start' | 'middle' | 'end';
+
+              if (ann.placement === 'below') {
+                if (ay + 15 <= margin.top + plotH - 4) {
+                  labelX = Math.max(margin.left + 32, Math.min(margin.left + plotW - 32, ax));
+                  labelY = ay + 14;
+                  textAnchor = 'middle';
+                } else {
+                  const anchorRight = ax > margin.left + plotW * 0.68;
+                  labelX = anchorRight ? ax - 10 : ax + 10;
+                  labelY = ay - 4;
+                  textAnchor = anchorRight ? 'end' : 'start';
+                }
+              } else if (ann.placement === 'above') {
+                labelX = Math.max(margin.left + 32, Math.min(margin.left + plotW - 32, ax));
                 labelY = Math.max(margin.top + 16, ay - 10);
+                textAnchor = 'middle';
+              } else if (ann.placement === 'below-right') {
+                labelX = ax + 9;
+                labelY = Math.min(margin.top + plotH - 5, ay + 14);
+                textAnchor = 'start';
+              } else if (ann.placement === 'above-right') {
+                labelX = ax + 9;
+                labelY = Math.max(margin.top + 16, ay - 10);
+                textAnchor = 'start';
               } else {
+                const anchorRight = ax > margin.left + plotW * 0.68;
+                labelX = anchorRight ? ax - 9 : ax + 9;
                 labelY = nearTop
                   ? Math.max(margin.top + 30, ay + 4)
                   : nearBottom
                   ? ay - 12
                   : ay - 8;
+                textAnchor = anchorRight ? 'end' : 'start';
               }
 
               return (
                 <g key={`ann-${idx}`}>
                   <circle cx={ax} cy={ay} r={4} fill={color} stroke="#FFFFFF" strokeWidth={1.5} />
                   <text
-                    x={anchorRight ? ax - 9 : ax + 9}
+                    x={labelX}
                     y={labelY}
-                    textAnchor={anchorRight ? 'end' : 'start'}
+                    textAnchor={textAnchor}
                     fontSize={10.5}
                     fontWeight={600}
                     fontFamily="IBM Plex Mono, ui-monospace, monospace"
                     fill={color}
                     stroke="#FFFFFF"
                     strokeWidth={3.5}
+                    strokeLinejoin="round"
                     style={{ paintOrder: 'stroke' }}
                   >
                     {ann.label}

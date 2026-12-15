@@ -195,6 +195,12 @@ test('BJH mesopore size distribution extracts sharp SBA-15 mesopore peak in 2-50
   assert.equal(bjhDes.branchUsed, 'desorption');
   assert.ok(bjhDes.peakDiameterNm !== null && bjhDes.peakDiameterNm >= 4.0 && bjhDes.peakDiameterNm <= 10.0, `SBA-15 Des D_peak=${bjhDes.peakDiameterNm}`);
   assert.ok(bjhDes.cumulativeVolumeCm3g !== null && bjhDes.cumulativeVolumeCm3g > 0.3, `SBA-15 V_BJH=${bjhDes.cumulativeVolumeCm3g}`);
+  assert.ok(
+    sbaBet.totalPoreVolumeCm3g !== null &&
+      bjhDes.cumulativeVolumeCm3g !== null &&
+      bjhDes.cumulativeVolumeCm3g < sbaBet.totalPoreVolumeCm3g,
+    `SBA-15 Des V_BJH (${bjhDes.cumulativeVolumeCm3g}) must not overshoot Vp (${sbaBet.totalPoreVolumeCm3g})`
+  );
   assert.ok(bjhDes.avgPoreDiameterNm !== null && bjhDes.avgPoreDiameterNm > 4.0 && bjhDes.avgPoreDiameterNm < 12.0, `SBA-15 D_avg=${bjhDes.avgPoreDiameterNm}`);
 
   const bjhAds = computeBjhDistribution(
@@ -207,4 +213,10 @@ test('BJH mesopore size distribution extracts sharp SBA-15 mesopore peak in 2-50
   assert.equal(bjhAds.valid, true);
   assert.equal(bjhAds.branchUsed, 'adsorption');
   assert.ok(bjhAds.peakDiameterNm !== null && bjhAds.peakDiameterNm > bjhDes.peakDiameterNm!, 'Adsorption branch peak diameter should exceed desorption branch for H1 hysteresis');
+  assert.ok(
+    sbaBet.totalPoreVolumeCm3g !== null &&
+      bjhAds.cumulativeVolumeCm3g !== null &&
+      bjhAds.cumulativeVolumeCm3g < sbaBet.totalPoreVolumeCm3g,
+    `SBA-15 Ads V_BJH (${bjhAds.cumulativeVolumeCm3g}) must not overshoot Vp (${sbaBet.totalPoreVolumeCm3g})`
+  );
 });

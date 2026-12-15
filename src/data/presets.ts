@@ -425,20 +425,26 @@ function synthesizeBetSba15(): { adsorption: Point2D[]; desorption: Point2D[] } 
 
   for (const p of pGrid) {
     const exactBet = (vm * c * p) / ((1 - p) * (1 + (c - 1) * p));
-    const dampedMulti = (vm * c * p) / ((1 - Math.min(0.68, p) * 0.985) * (1 + (c - 1) * p));
-    const baseMulti = p <= 0.32 ? exactBet : dampedMulti * (0.94 + 0.16 * p);
+    const pEff = Math.min(0.56, p);
+    const dampedMulti = (vm * c * pEff) / ((1 - pEff * 0.985) * (1 + (c - 1) * pEff));
+    const baseMulti = p <= 0.32 ? exactBet : dampedMulti * (0.94 + 0.16 * pEff);
 
-    // Calibrated SBA-15 H1 capillary condensation step (P/P0 ~ 0.66-0.76 ads, 0.59-0.67 des) so V_BJH < V_total
-    const capAds = 225 / (1 + Math.exp(-(p - 0.71) / 0.021));
-    const highPTail = 22 * Math.pow(Math.max(0, p - 0.88) / 0.11, 2.2);
-    const vAds = baseMulti + capAds + highPTail + gaussianNoise(rng) * 0.22;
+    // Geometrically self-consistent SBA-15 H1 capillary condensation step (P/P0 ~ 0.67 des, 0.74 ads)
+    // plus external surface slope and high-P interparticle tail so Vp ~ 0.736 cm^3/g and V_BJH < Vp
+    const capAds = 212 / (1 + Math.exp(-(p - 0.74) / 0.021));
+    const extSlope = p > 0.42 ? 20 * (p - 0.42) : 0;
+    const highPTail = 96 * Math.pow(Math.max(0, p - 0.90) / 0.09, 2.0);
+    const vAds =
+      p <= 0.42
+        ? baseMulti + 225 / (1 + Math.exp(-(p - 0.71) / 0.021)) + gaussianNoise(rng) * 0.22
+        : baseMulti + capAds + extSlope + highPTail + gaussianNoise(rng) * 0.22;
     ads.push({ x: p, y: Number(Math.max(0.1, vAds).toFixed(2)) });
 
-    const capDes = 225 / (1 + Math.exp(-(p - 0.62) / 0.019));
+    const capDes = 212 / (1 + Math.exp(-(p - 0.67) / 0.019));
     const vDes =
       p < 0.48
         ? vAds
-        : baseMulti + Math.max(capAds, capDes) + highPTail + gaussianNoise(rng) * 0.2;
+        : baseMulti + Math.max(capAds, capDes) + extSlope + highPTail + gaussianNoise(rng) * 0.2;
     des.push({ x: p, y: Number(Math.max(0.1, vDes).toFixed(2)) });
   }
 

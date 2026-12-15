@@ -1330,7 +1330,7 @@ export const RamanModule: React.FC = () => {
         </div>
       )}
 
-      <div className="bg-white">
+      <div className="bg-white shrink-0">
         <ScientificPlot
           frameless
           title="Raman Spectrum"

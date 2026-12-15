@@ -939,7 +939,7 @@ export const FtirModule: React.FC = () => {
         </div>
       )}
 
-      <div className="bg-white">
+      <div className="bg-white shrink-0">
         <ScientificPlot
           frameless
           title="FTIR Spectrum"
@@ -971,6 +971,7 @@ export const FtirModule: React.FC = () => {
                     y: bandAnalysis.intensity,
                     label: `${bandAnalysis.centerCm.toFixed(0)} cm⁻¹`,
                     color: '#C81E1E',
+                    placement: displayMode === 'transmittance' ? 'below' : 'above',
                   },
                 ]
               : []
