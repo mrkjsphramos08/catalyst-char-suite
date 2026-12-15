@@ -47,11 +47,11 @@ import { LatticeRefinementCard } from '../components/LatticeRefinementCard';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
 import {
-  DualWindowControl,
   InlineNotice,
   NumericSlider,
   SegmentedControl,
 } from '../components/ControlPrimitives';
+import { RangeControl } from '../components/RangeControl';
 import {
   AnalysisDock,
   InlineEmptyBar,
@@ -60,6 +60,8 @@ import {
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useToast } from '../components/ToastProvider';
+import { useFileImport } from '../context/FileImportContext';
 import type { XrdDatasetSlot } from '../utils/workspace';
 
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
@@ -830,6 +832,36 @@ export const XrdModule: React.FC = () => {
     setWhPeaks((prev) => [...prev, entry]);
   };
 
+  const { showToast } = useToast();
+  const { registerModuleDropHandler } = useFileImport();
+
+  const handleUploadPrimaryRef = React.useRef(handleUploadPrimary);
+  handleUploadPrimaryRef.current = handleUploadPrimary;
+
+  useEffect(() => {
+    return registerModuleDropHandler({
+      moduleId: 'xrd',
+      label: 'XRD',
+      xLabelHint: '2θ (°)',
+      yLabelHint: 'Intensity',
+      onTabularData: (points, fileName) => {
+        handleUploadPrimaryRef.current({
+          fileName,
+          table: {
+            headers: ['2θ (°)', 'Intensity'],
+            rows: points.map((p) => [p.x, p.y]),
+            columnCount: 2,
+            delimiterLabel: 'Dropped File',
+            skippedHeaderLines: 0,
+          },
+          xCol: 0,
+          yCol: 1,
+          points,
+        });
+      },
+    });
+  }, [registerModuleDropHandler]);
+
   const handleSendAllDetectedToWh = () => {
     const entries: WhPeakEntry[] = [];
     detectedPeaks.forEach((pk, idx) => {
@@ -847,6 +879,11 @@ export const XrdModule: React.FC = () => {
     });
     if (entries.length > 0) {
       setWhPeaks(entries);
+      showToast({
+        message: `Sent ${entries.length} reflection${entries.length === 1 ? '' : 's'} to Williamson-Hall`,
+        actionLabel: 'View W-H →',
+        onAction: () => setDockTab('wh'),
+      });
     }
   };
 
@@ -1126,16 +1163,14 @@ export const XrdModule: React.FC = () => {
       </InspectorAccordion>
 
       <InspectorAccordion title="Peak Fit & Scherrer" defaultOpen>
-        <DualWindowControl
-          idPrefix="xrd-peak"
-          minLabel="Window Min 2θ"
-          maxLabel="Window Max 2θ"
-          minVal={peakMin}
-          maxVal={peakMax}
-          boundMin={dataBounds.minX}
-          boundMax={dataBounds.maxX}
-          step={0.1}
+        <RangeControl
+          label="Peak Window"
           unit="°"
+          minLimit={dataBounds.minX}
+          maxLimit={dataBounds.maxX}
+          minValue={peakMin}
+          maxValue={peakMax}
+          step={0.1}
           decimals={2}
           onChange={(lo, hi) => {
             setPeakMin(lo);
@@ -1184,6 +1219,29 @@ export const XrdModule: React.FC = () => {
           />
         )}
 
+        <button
+          type="button"
+          onClick={() => {
+            handleAddWhPeak();
+            setDockTab('wh');
+          }}
+          disabled={!peakAnalysis.valid || peakAnalysis.fwhmCorr === null}
+          className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Add Fitted Peak to W-H Table</span>
+        </button>
+      </InspectorAccordion>
+
+      <InspectorAccordion
+        title="Instrument Constants"
+        defaultOpen={false}
+        meta={
+          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+            βᵢ {betaInst.toFixed(2)}° · K {shapeFactorK.toFixed(2)}
+          </span>
+        }
+      >
         <NumericSlider
           id="xrd-beta-inst"
           label="Instrumental FWHM (β_inst)"
@@ -1219,19 +1277,6 @@ export const XrdModule: React.FC = () => {
           decimals={2}
           onChange={setShapeFactorK}
         />
-
-        <button
-          type="button"
-          onClick={() => {
-            handleAddWhPeak();
-            setDockTab('wh');
-          }}
-          disabled={!peakAnalysis.valid || peakAnalysis.fwhmCorr === null}
-          className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Add Fitted Peak to W-H Table</span>
-        </button>
       </InspectorAccordion>
 
       <InspectorAccordion
@@ -1257,10 +1302,7 @@ export const XrdModule: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => {
-            handleSendAllDetectedToWh();
-            setDockTab('wh');
-          }}
+          onClick={handleSendAllDetectedToWh}
           disabled={detectedPeaks.length === 0}
           className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] disabled:opacity-45 rounded transition-colors"
         >
@@ -1346,6 +1388,7 @@ export const XrdModule: React.FC = () => {
             <DataUploader
               label="Upload Comparison Pattern"
               hint="Overlay up to 3 datasets"
+              moduleHint="xrd"
               onDataLoaded={handleUploadComparison}
               compact
             />
@@ -1382,14 +1425,12 @@ export const XrdModule: React.FC = () => {
     {
       id: 'fit',
       label: 'Peak Fit & Ratios',
+      flush: true,
       content: (
-        <div className="space-y-4">
+        <div className="divide-y divide-[#E4E4E0]">
           {deconvPeakCount > 1 && deconvolution?.valid && (
-            <section
-              className="border border-[#E4E4E0] rounded overflow-hidden"
-              data-testid="xrd-deconv-table"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
+            <section data-testid="xrd-deconv-table">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
                 <div>
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
                     Multi-Peak Deconvolution ({deconvPeakCount} Components)
@@ -1412,19 +1453,19 @@ export const XrdModule: React.FC = () => {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753] bg-white">
-                      <th className="py-1.5 pl-3 pr-2 font-medium">Component</th>
+                      <th className="py-1.5 pl-4 pr-2 font-medium">Component</th>
                       <th className="py-1.5 px-2 font-medium text-right">2θ₀ (°)</th>
                       <th className="py-1.5 px-2 font-medium text-right">d (Å)</th>
                       <th className="py-1.5 px-2 font-medium text-right">FWHM (°)</th>
                       <th className="py-1.5 px-2 font-medium text-right">η</th>
                       <th className="py-1.5 px-2 font-medium text-right">Area</th>
-                      <th className="py-1.5 pl-2 pr-3 font-medium text-right">% Area</th>
+                      <th className="py-1.5 pl-2 pr-4 font-medium text-right">% Area</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums text-[#141413]">
                     {deconvolution.components.map((comp, idx) => (
                       <tr key={comp.index} className="hover:bg-[#FAFAF9]">
-                        <td className="py-1.5 pl-3 pr-2 font-sans font-medium flex items-center gap-2">
+                        <td className="py-1.5 pl-4 pr-2 font-sans font-medium flex items-center gap-2">
                           <span
                             className="w-2.5 h-2.5 rounded-xs shrink-0"
                             style={{
@@ -1441,7 +1482,7 @@ export const XrdModule: React.FC = () => {
                           {comp.eta.toFixed(2)}
                         </td>
                         <td className="py-1.5 px-2 text-right">{comp.area.toFixed(1)}</td>
-                        <td className="py-1.5 pl-2 pr-3 text-right font-semibold">
+                        <td className="py-1.5 pl-2 pr-4 text-right font-semibold">
                           {comp.areaPct.toFixed(1)}%
                         </td>
                       </tr>
@@ -1452,10 +1493,10 @@ export const XrdModule: React.FC = () => {
             </section>
           )}
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0]">
             {/* Detected Peaks Quick-Snap Table */}
-            <div className="xl:col-span-7 border border-[#E4E4E0] rounded overflow-hidden">
-              <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[#FAFAF9] border-b border-[#E4E4E0]">
+            <div className="xl:col-span-7 min-w-0">
+              <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#FAFAF9] border-b border-[#E4E4E0]">
                 <div>
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
                     Detected Reflections ({detectedPeaks.length})
@@ -1466,10 +1507,7 @@ export const XrdModule: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    handleSendAllDetectedToWh();
-                    setDockTab('wh');
-                  }}
+                  onClick={handleSendAllDetectedToWh}
                   disabled={detectedPeaks.length === 0}
                   className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap shrink-0"
                 >
@@ -1479,7 +1517,7 @@ export const XrdModule: React.FC = () => {
               </div>
 
               {detectedPeaks.length === 0 ? (
-                <div className="p-3">
+                <div className="p-4">
                   <InlineEmptyBar
                     message={`No reflections exceed ${prominencePct}% prominence. Lower the threshold in the Auto-Detect Peaks inspector accordion.`}
                   />
@@ -1489,11 +1527,11 @@ export const XrdModule: React.FC = () => {
                   <table className="w-full text-left border-collapse">
                     <thead className="sticky top-0 bg-white border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753]">
                       <tr>
-                        <th className="py-1.5 pl-3 pr-2 font-medium">2θ (°)</th>
+                        <th className="py-1.5 pl-4 pr-2 font-medium">2θ (°)</th>
                         <th className="py-1.5 px-2 font-medium text-right">d (Å)</th>
                         <th className="py-1.5 px-2 font-medium text-right">Rel. I</th>
                         <th className="py-1.5 px-2 font-medium text-right">FWHM (°)</th>
-                        <th className="py-1.5 pl-2 pr-3 font-medium text-right">Ref. Match</th>
+                        <th className="py-1.5 pl-2 pr-4 font-medium text-right">Ref. Match</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums">
@@ -1516,7 +1554,7 @@ export const XrdModule: React.FC = () => {
                             }`}
                             title={`Snap Peak Fit Window to [${pk.windowMin.toFixed(2)}°, ${pk.windowMax.toFixed(2)}°]`}
                           >
-                            <td className="py-1.5 pl-3 pr-2">{pk.twoTheta.toFixed(2)}</td>
+                            <td className="py-1.5 pl-4 pr-2">{pk.twoTheta.toFixed(2)}</td>
                             <td className="py-1.5 px-2 text-right text-[#575753]">
                               {Number.isFinite(pk.dSpacing) ? pk.dSpacing.toFixed(4) : '—'}
                             </td>
@@ -1526,7 +1564,7 @@ export const XrdModule: React.FC = () => {
                             <td className="py-1.5 px-2 text-right">
                               {Number.isFinite(pk.fwhmObs) ? pk.fwhmObs.toFixed(3) : '—'}
                             </td>
-                            <td className="py-1.5 pl-2 pr-3 text-right text-[#575753]">
+                            <td className="py-1.5 pl-2 pr-4 text-right text-[#575753]">
                               {matchedHkl ?? '—'}
                             </td>
                           </tr>
@@ -1538,15 +1576,15 @@ export const XrdModule: React.FC = () => {
               )}
             </div>
 
-            {/* Peak Ratio & Texture Widget */}
+            {/* Peak Ratio & Texture Pane (seamless edge-to-edge) */}
             <div
-              className="xl:col-span-5 border border-[#E4E4E0] rounded p-3 space-y-2.5 bg-[#FAFAF9]"
+              className="xl:col-span-5 p-4 space-y-3 bg-white"
               data-testid="peak-ratio-widget"
             >
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
                 Peak Ratio &amp; Texture (I_A / I_B)
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <label className="block">
                   <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
                     Peak A
@@ -1584,8 +1622,8 @@ export const XrdModule: React.FC = () => {
               </div>
 
               {peakRatioResult.valid && (
-                <div className="grid grid-cols-2 gap-2 p-2.5 bg-white border border-[#E4E4E0] rounded font-mono tabular-nums">
-                  <div>
+                <div className="grid grid-cols-2 divide-x divide-[#E4E4E0] border-y border-[#E4E4E0] py-2.5 font-mono tabular-nums">
+                  <div className="pr-3">
                     <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
                       Height I_A / I_B
                     </div>
@@ -1593,7 +1631,7 @@ export const XrdModule: React.FC = () => {
                       {formatNum(peakRatioResult.heightRatio, 3)}
                     </div>
                   </div>
-                  <div>
+                  <div className="pl-3">
                     <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
                       Area A_A / A_B
                     </div>
@@ -1605,15 +1643,9 @@ export const XrdModule: React.FC = () => {
               )}
 
               {peakRatioResult.isLayered003To104 && (
-                <div className="text-[11px] leading-snug text-[#575753] bg-white border border-[#E4E4E0] rounded px-2.5 py-2 flex items-start gap-2">
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[#0F766E] mt-1 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    I(003)/I(104) &gt; 1.2 indicates low cation mixing in layered R-3m oxides.
-                  </span>
-                </div>
+                <p className="text-[11px] leading-snug text-[#575753]">
+                  I(003)/I(104) &gt; 1.2 indicates low cation mixing in layered R-3m oxides.
+                </p>
               )}
             </div>
           </div>
@@ -1928,7 +1960,8 @@ export const XrdModule: React.FC = () => {
           presetOptions={XRD_PRESETS.map((p) => ({ id: p.id, label: p.name }))}
           customLabel={primarySlot.label}
           onSelectPreset={handleSelectPrimaryPreset}
-          uploadHint=".xy, .csv, .txt"
+          uploadHint=".xy, .csv, .ras, .txt"
+          moduleHint="xrd"
           activeUpload={primarySlot.uploaded}
           onDataLoaded={handleUploadPrimary}
           onClearUpload={() => handleSelectPrimaryPreset(XRD_PRESETS[0].id)}
@@ -1978,6 +2011,10 @@ export const XrdModule: React.FC = () => {
             setPeakMax(Math.min(dataBounds.maxX, hi));
           }}
           rangeSelectLabel="Select Fit Window"
+          formatCrosshairX={(twoTheta) => {
+            const d = computeDSpacing(twoTheta, activeLambda);
+            return `2θ = ${twoTheta.toFixed(2)}° · d = ${d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'} Å`;
+          }}
           guideLines={
             deconvPeakCount > 1 && deconvolution?.valid
               ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Plus, Trash2 } from 'lucide-react';
 import { TAUC_PRESETS } from '../data/presets';
 import {
@@ -23,10 +23,10 @@ import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
 import {
-  DualWindowControl,
   InlineNotice,
   SegmentedControl,
 } from '../components/ControlPrimitives';
+import { RangeControl } from '../components/RangeControl';
 import {
   AnalysisDock,
   InlineEmptyBar,
@@ -35,6 +35,7 @@ import {
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonOpticalSample, OpticalViewMode } from '../utils/workspace';
 
 const COMPARE_PALETTE = ['#0F766E', '#B45309'];
@@ -55,6 +56,7 @@ function inputModeLabel(mode: OpticalInputMode): string {
 export const TaucModule: React.FC = () => {
   const initial = TAUC_PRESETS[0];
   const { modules, setTaucState, publishTaucKpis } = useWorkspace();
+  const { registerModuleDropHandler } = useFileImport();
   const taucState = modules.tauc;
   const {
     presetId,
@@ -216,6 +218,33 @@ export const TaucModule: React.FC = () => {
       }
     }
   };
+
+  const handleUploadRef = useRef(handleUpload);
+  handleUploadRef.current = handleUpload;
+
+  useEffect(() => {
+    return registerModuleDropHandler({
+      moduleId: 'tauc',
+      label: 'UV-Vis / Tauc',
+      xLabelHint: 'Wavelength λ (nm)',
+      yLabelHint: 'Reflectance (%R) / Absorbance',
+      onTabularData: (points, fileName) => {
+        handleUploadRef.current({
+          fileName,
+          table: {
+            headers: ['Wavelength (nm)', 'Signal'],
+            rows: points.map((p) => [p.x, p.y]),
+            columnCount: 2,
+            delimiterLabel: 'Tabular',
+            skippedHeaderLines: 0,
+          },
+          xCol: 0,
+          yCol: 1,
+          points,
+        });
+      },
+    });
+  }, [registerModuleDropHandler]);
 
   const handleAutoDetectEdge = () => {
     const det = autoDetectTaucEdge(rawPoints, inputMode, transition, smoothWindow);
@@ -573,6 +602,7 @@ export const TaucModule: React.FC = () => {
       customLabel={activeName}
       onSelectPreset={handleSelectPreset}
       uploadHint=".csv, .tsv, .xy, .txt"
+      moduleHint="tauc"
       activeUpload={uploaded}
       onDataLoaded={handleUpload}
       onClearUpload={() => handleSelectPreset(TAUC_PRESETS[0].id)}
@@ -670,77 +700,67 @@ export const TaucModule: React.FC = () => {
           </div>
         )}
 
-        <div className="pt-1 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#141413]">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#C81E1E]" aria-hidden="true" />
-              Absorption Edge Window (hν)
-            </span>
-            {extrapolationMode === 'makula' && (
-              <button
-                type="button"
-                onClick={() => setDragTarget('edge')}
-                className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
-                  dragTarget === 'edge'
-                    ? 'bg-[#18181B] text-white border-[#18181B] font-medium'
-                    : 'bg-white text-[#575753] border-[#D4D4CE] hover:bg-[#EFEFEC]'
-                }`}
-              >
-                Drag Target
-              </button>
-            )}
-          </div>
-          <DualWindowControl
-            idPrefix="tauc-hv"
-            minLabel="Edge Min"
-            maxLabel="Edge Max"
-            minVal={hvMin}
-            maxVal={hvMax}
-            boundMin={energyBounds.min}
-            boundMax={energyBounds.max}
-            step={0.02}
+        <div className="pt-1">
+          <RangeControl
+            label="Absorption Edge"
             unit="eV"
+            minLimit={energyBounds.min}
+            maxLimit={energyBounds.max}
+            minValue={hvMin}
+            maxValue={hvMax}
+            step={0.02}
             decimals={2}
+            accentColor="#C81E1E"
+            rightSlot={
+              extrapolationMode === 'makula' ? (
+                <button
+                  type="button"
+                  onClick={() => setDragTarget('edge')}
+                  className={`text-[10px] px-1.5 py-0.5 rounded-[3px] border transition-colors ${
+                    dragTarget === 'edge'
+                      ? 'bg-white text-[#141413] border-[#18181B] font-medium shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-[#EBEBE6]/70 text-[#575753] border-transparent hover:bg-white'
+                  }`}
+                >
+                  Drag
+                </button>
+              ) : undefined
+            }
             onChange={(lo, hi) => {
-              setHvMin(lo);
-              setHvMax(hi);
+              setHvMin(Number(lo.toFixed(2)));
+              setHvMax(Number(hi.toFixed(2)));
             }}
           />
         </div>
 
         {extrapolationMode === 'makula' && (
-          <div className="pt-2 border-t border-[#E4E4E0] space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#141413]">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#6D28D9]" aria-hidden="true" />
-                Sub-Bandgap Baseline
-              </span>
-              <button
-                type="button"
-                onClick={() => setDragTarget('baseline')}
-                className={`text-[10px] px-1.5 py-0.5 rounded border transition-colors ${
-                  dragTarget === 'baseline'
-                    ? 'bg-[#18181B] text-white border-[#18181B] font-medium'
-                    : 'bg-white text-[#575753] border-[#D4D4CE] hover:bg-[#EFEFEC]'
-                }`}
-              >
-                Drag Target
-              </button>
-            </div>
-            <DualWindowControl
-              idPrefix="tauc-base"
-              minLabel="Base Min"
-              maxLabel="Base Max"
-              minVal={baseMin}
-              maxVal={baseMax}
-              boundMin={energyBounds.min}
-              boundMax={energyBounds.max}
-              step={0.02}
+          <div className="pt-2 border-t border-[#E4E4E0]">
+            <RangeControl
+              label="Sub-Bandgap Base"
               unit="eV"
+              minLimit={energyBounds.min}
+              maxLimit={energyBounds.max}
+              minValue={baseMin}
+              maxValue={baseMax}
+              step={0.02}
               decimals={2}
+              accentColor="#6D28D9"
+              rightSlot={
+                <button
+                  type="button"
+                  onClick={() => setDragTarget('baseline')}
+                  className={`text-[10px] px-1.5 py-0.5 rounded-[3px] border transition-colors ${
+                    dragTarget === 'baseline'
+                      ? 'bg-white text-[#141413] border-[#18181B] font-medium shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-[#EBEBE6]/70 text-[#575753] border-transparent hover:bg-white'
+                  }`}
+                >
+                  Drag
+                </button>
+              }
               onChange={(lo, hi) => {
-                setBaseMin(lo);
-                setBaseMax(hi);
+                setBaseMin(Number(lo.toFixed(2)));
+                setBaseMax(Number(hi.toFixed(2)));
               }}
             />
           </div>
@@ -786,6 +806,7 @@ export const TaucModule: React.FC = () => {
         <DataUploader
           label="Upload Comparison Spectrum"
           hint="Overlay up to 3 total samples"
+          moduleHint="tauc"
           onDataLoaded={handleUploadComparison}
           activeDataset={null}
           compact
@@ -931,6 +952,9 @@ export const TaucModule: React.FC = () => {
               }
             }}
             rangeSelectLabel="Select Tail"
+            formatCrosshairX={(hv) =>
+              `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
+            }
             svgFilename={`phaselab_urbach_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
             testId="tauc-urbach-plot"
           />
@@ -1160,6 +1184,9 @@ export const TaucModule: React.FC = () => {
                 ? 'Select Baseline'
                 : 'Select Edge'
             }
+            formatCrosshairX={(hv) =>
+              `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
+            }
             svgFilename={`phaselab_tauc_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
             csvExport={csvExport}
             testId="tauc-primary-plot"
@@ -1176,6 +1203,9 @@ export const TaucModule: React.FC = () => {
             series={rawSpectrumSeries}
             height={viewMode === 'split' ? 385 : 410}
             visibleSpectrumBar={true}
+            formatCrosshairX={(lam) =>
+              `λ = ${lam.toFixed(0)} nm · hν = ${lam > 0.1 ? (1239.84193 / lam).toFixed(2) : '—'} eV`
+            }
             guideLines={
               analysis.valid && analysis.edgeWavelengthNm !== null
                 ? [

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, Printer, X } from 'lucide-react';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useToast } from './ToastProvider';
 import {
   buildDossierRows,
   formatDossierCsv,
@@ -50,6 +51,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
 
 export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({ open, onClose }) => {
   const { sampleMetadata, kpis, updateSampleMetadata } = useWorkspace();
+  const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -83,21 +85,27 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({ open, on
     const ok = await copyTextSafe(md);
     if (ok) {
       setCopied(true);
+      showToast({
+        message: 'Copied Markdown Dossier to clipboard',
+        detail: `${sampleMetadata.sampleName} · 5 characterization pillars`,
+      });
       window.setTimeout(() => setCopied(false), 2000);
     }
   };
 
   const handleExportCsv = () => {
     const csv = formatDossierCsv(sampleMetadata, kpis);
+    const filename = `${sanitizeSampleFilename(sampleMetadata.sampleName)}-dossier.csv`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${sanitizeSampleFilename(sampleMetadata.sampleName)}-dossier.csv`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    showToast({ message: 'Exported Dossier CSV', detail: filename });
   };
 
   const handlePrint = () => {
@@ -295,12 +303,9 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({ open, on
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="border-b border-[#E4E4E0] text-[10px] uppercase tracking-wider text-[#8A8A84] bg-white">
-                          <th className="py-1.5 pl-4 pr-3 font-medium w-[34%]">Parameter</th>
-                          <th className="py-1.5 px-3 font-medium w-[32%]">Value</th>
-                          <th className="py-1.5 px-3 font-medium w-[10%]">Unit</th>
-                          <th className="py-1.5 pl-3 pr-4 font-medium text-right w-[24%]">
-                            Dataset / Source
-                          </th>
+                          <th className="py-1.5 pl-4 pr-3 font-medium w-[44%]">Parameter</th>
+                          <th className="py-1.5 px-3 font-medium w-[38%]">Value</th>
+                          <th className="py-1.5 pl-3 pr-4 font-medium text-right w-[18%]">Unit</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E4E4E0]">
@@ -312,23 +317,8 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({ open, on
                             <td className="py-1.5 px-3 font-mono tabular-nums text-[#141413]">
                               {row.value}
                             </td>
-                            <td className="py-1.5 px-3 font-mono text-[11px] text-[#575753]">
+                            <td className="py-1.5 pl-3 pr-4 text-right font-mono text-[11px] text-[#575753]">
                               {row.unit}
-                            </td>
-                            <td className="py-1.5 pl-3 pr-4 text-right text-[11px] font-mono text-[#575753]">
-                              <span>{row.dataset}</span>
-                              <span className="mx-1 text-[#D4D4CE]" aria-hidden="true">
-                                ·
-                              </span>
-                              <span
-                                className={
-                                  row.source === 'uploaded'
-                                    ? 'text-[#141413] font-medium'
-                                    : 'text-[#8A8A84]'
-                                }
-                              >
-                                {row.source === 'uploaded' ? 'Uploaded' : 'Preset'}
-                              </span>
                             </td>
                           </tr>
                         ))}

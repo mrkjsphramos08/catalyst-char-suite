@@ -34,11 +34,11 @@ import { simulateRamanReferenceCurve } from '../math/rruff';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
 import {
-  DualWindowControl,
   InlineNotice,
   NumericSlider,
   SegmentedControl,
 } from '../components/ControlPrimitives';
+import { RangeControl } from '../components/RangeControl';
 import {
   AnalysisDock,
   InlineEmptyBar,
@@ -47,6 +47,7 @@ import {
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useFileImport } from '../context/FileImportContext';
 import { findTopRruffMatchLabel, type RamanDatasetSlot } from '../utils/workspace';
 
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
@@ -492,6 +493,34 @@ export const RamanModule: React.FC = () => {
     setBandBId(null);
   };
 
+  const { registerModuleDropHandler } = useFileImport();
+  const handleUploadPrimaryRef = React.useRef(handleUploadPrimary);
+  handleUploadPrimaryRef.current = handleUploadPrimary;
+
+  useEffect(() => {
+    return registerModuleDropHandler({
+      moduleId: 'raman',
+      label: 'Raman',
+      xLabelHint: 'Raman Shift (cm⁻¹)',
+      yLabelHint: 'Intensity',
+      onTabularData: (points, fileName) => {
+        handleUploadPrimaryRef.current({
+          fileName,
+          table: {
+            headers: ['Raman Shift (cm⁻¹)', 'Intensity'],
+            rows: points.map((p) => [p.x, p.y]),
+            columnCount: 2,
+            delimiterLabel: 'Dropped File',
+            skippedHeaderLines: 0,
+          },
+          xCol: 0,
+          yCol: 1,
+          points,
+        });
+      },
+    });
+  }, [registerModuleDropHandler]);
+
   const handleAddComparisonPreset = (presetId: string) => {
     if (datasets.length >= 3) return;
     const preset = RAMAN_PRESETS.find((p) => p.id === presetId);
@@ -825,20 +854,18 @@ export const RamanModule: React.FC = () => {
             )}
           </div>
 
-          <DualWindowControl
-            idPrefix="raman-win"
-            minLabel="Window Min"
-            maxLabel="Window Max"
-            minVal={winMin}
-            maxVal={winMax}
-            boundMin={dataBounds.minX}
-            boundMax={dataBounds.maxX}
-            step={2}
+          <RangeControl
+            label="Fit Window"
             unit="cm⁻¹"
+            minLimit={dataBounds.minX}
+            maxLimit={dataBounds.maxX}
+            minValue={winMin}
+            maxValue={winMax}
+            step={2}
             decimals={0}
             onChange={(lo, hi) => {
-              setWinMin(lo);
-              setWinMax(hi);
+              setWinMin(Math.round(lo));
+              setWinMax(Math.round(hi));
             }}
           />
 
@@ -959,6 +986,7 @@ export const RamanModule: React.FC = () => {
             <DataUploader
               label="Upload Comparison Spectrum"
               hint="RRUFF .txt, .csv, .xy (up to 3 spectra)"
+              moduleHint="raman"
               allowRruff
               onDataLoaded={handleUploadComparison}
               compact
@@ -1023,16 +1051,14 @@ export const RamanModule: React.FC = () => {
     {
       id: 'deconv',
       label: 'Deconvolution & Ratios',
+      flush: true,
       content: (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0]">
           {/* Deconvolution Component Table */}
-          <div className="xl:col-span-7">
+          <div className="xl:col-span-7 min-w-0">
             {deconv.valid ? (
-              <section
-                className="border border-[#E4E4E0] rounded overflow-hidden"
-                data-testid="raman-deconv-table"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
+              <section data-testid="raman-deconv-table">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[#E4E4E0] bg-[#FAFAF9]">
                   <div>
                     <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
                       {deconv.peakCount > 1
@@ -1057,19 +1083,19 @@ export const RamanModule: React.FC = () => {
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753] bg-white">
-                        <th className="py-1.5 pl-3 pr-2 font-medium">Component</th>
+                        <th className="py-1.5 pl-4 pr-2 font-medium">Component</th>
                         <th className="py-1.5 px-2 font-medium text-right">Center (cm⁻¹)</th>
                         <th className="py-1.5 px-2 font-medium text-right">Height</th>
                         <th className="py-1.5 px-2 font-medium text-right">FWHM</th>
                         <th className="py-1.5 px-2 font-medium text-right">η</th>
                         <th className="py-1.5 px-2 font-medium text-right">Area</th>
-                        <th className="py-1.5 pl-2 pr-3 font-medium text-right">% Area</th>
+                        <th className="py-1.5 pl-2 pr-4 font-medium text-right">% Area</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums text-[#141413]">
                       {deconv.components.map((c, idx) => (
                         <tr key={c.index} className="hover:bg-[#FAFAF9]">
-                          <td className="py-1.5 pl-3 pr-2 font-sans font-medium">
+                          <td className="py-1.5 pl-4 pr-2 font-sans font-medium">
                             <span className="inline-flex items-center gap-1.5">
                               <span
                                 className="w-2.5 h-2.5 rounded-xs shrink-0"
@@ -1092,7 +1118,7 @@ export const RamanModule: React.FC = () => {
                             {c.eta.toFixed(2)}
                           </td>
                           <td className="py-1.5 px-2 text-right">{c.area.toFixed(0)}</td>
-                          <td className="py-1.5 pl-2 pr-3 text-right font-semibold">
+                          <td className="py-1.5 pl-2 pr-4 text-right font-semibold">
                             {c.areaPct.toFixed(1)}%
                           </td>
                         </tr>
@@ -1102,19 +1128,21 @@ export const RamanModule: React.FC = () => {
                 </div>
               </section>
             ) : (
-              <InlineEmptyBar message="Adjust the fit window to cover a Raman band for Pseudo-Voigt fitting." />
+              <div className="p-4">
+                <InlineEmptyBar message="Adjust the fit window to cover a Raman band for Pseudo-Voigt fitting." />
+              </div>
             )}
           </div>
 
-          {/* Band Ratio & Carbon La Calculator */}
+          {/* Band Ratio & Carbon La Calculator (seamless edge-to-edge) */}
           <div
-            className="xl:col-span-5 border border-[#E4E4E0] rounded p-3 space-y-2.5 bg-[#FAFAF9]"
+            className="xl:col-span-5 p-4 space-y-3 bg-white"
             data-testid="raman-band-ratio"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
               Band Ratio &amp; Carbon La (Cançado)
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <label className="block">
                 <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
                   Band A
@@ -1152,8 +1180,8 @@ export const RamanModule: React.FC = () => {
             </div>
 
             {bandRatio.valid && (
-              <div className="grid grid-cols-2 gap-2 p-2.5 bg-white border border-[#E4E4E0] rounded font-mono tabular-nums">
-                <div>
+              <div className="grid grid-cols-2 divide-x divide-[#E4E4E0] border-y border-[#E4E4E0] py-2.5 font-mono tabular-nums">
+                <div className="pr-3">
                   <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
                     Height I_A / I_B
                   </div>
@@ -1161,7 +1189,7 @@ export const RamanModule: React.FC = () => {
                     {formatNum(bandRatio.heightRatio, 3)}
                   </div>
                 </div>
-                <div>
+                <div className="pl-3">
                   <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
                     Area A_A / A_B
                   </div>
@@ -1173,10 +1201,9 @@ export const RamanModule: React.FC = () => {
             )}
 
             {bandRatio.isCarbonDGRatio && bandRatio.laNm !== null && (
-              <div className="px-2.5 py-2 bg-white border border-[#E4E4E0] rounded space-y-0.5">
+              <div className="space-y-0.5 pt-0.5">
                 <div className="flex items-baseline justify-between font-mono text-xs">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-sans font-medium text-[#575753]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" aria-hidden="true" />
+                  <span className="text-[11px] font-sans font-medium text-[#575753]">
                     Cançado La (λ_L = {activeLaserNm} nm)
                   </span>
                   <span className="text-sm font-semibold text-[#141413] tabular-nums">
@@ -1312,6 +1339,7 @@ export const RamanModule: React.FC = () => {
           customLabel={primarySlot.label}
           onSelectPreset={handleSelectPrimaryPreset}
           uploadHint="RRUFF .txt, .csv, .xy"
+          moduleHint="raman"
           allowRruff
           activeUpload={primarySlot.uploaded}
           onDataLoaded={handleUploadPrimary}
@@ -1352,6 +1380,7 @@ export const RamanModule: React.FC = () => {
             setWinMax(Math.round(hi));
           }}
           rangeSelectLabel="Select Fit Window"
+          formatCrosshairX={(shift) => `Shift = ${shift.toFixed(1)} cm⁻¹`}
           guideLines={modeGuideLines}
           annotations={
             deconv.valid && deconv.peakCount === 1 && primaryComp

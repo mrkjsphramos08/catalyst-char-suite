@@ -1,0 +1,185 @@
+import React, { useEffect, useState } from 'react';
+
+export interface RangeControlProps {
+  label: string;
+  unit?: string;
+  minLimit: number;
+  maxLimit: number;
+  minValue: number;
+  maxValue: number;
+  step?: number;
+  decimals?: number;
+  accentColor?: string;
+  rightSlot?: React.ReactNode;
+  onChange: (minVal: number, maxVal: number) => void;
+}
+
+export const RangeControl: React.FC<RangeControlProps> = ({
+  label,
+  unit,
+  minLimit,
+  maxLimit,
+  minValue,
+  maxValue,
+  step = 0.05,
+  decimals = 2,
+  accentColor,
+  rightSlot,
+  onChange,
+}) => {
+  const safeSpan = Math.max(1e-9, maxLimit - minLimit);
+  const clampedMin = Math.max(minLimit, Math.min(maxLimit, minValue));
+  const clampedMax = Math.max(clampedMin, Math.min(maxLimit, maxValue));
+
+  const [minDraft, setMinDraft] = useState(clampedMin.toFixed(decimals));
+  const [maxDraft, setMaxDraft] = useState(clampedMax.toFixed(decimals));
+  const [editingMin, setEditingMin] = useState(false);
+  const [editingMax, setEditingMax] = useState(false);
+
+  useEffect(() => {
+    if (!editingMin) setMinDraft(clampedMin.toFixed(decimals));
+  }, [clampedMin, decimals, editingMin]);
+
+  useEffect(() => {
+    if (!editingMax) setMaxDraft(clampedMax.toFixed(decimals));
+  }, [clampedMax, decimals, editingMax]);
+
+  const minGap = Math.max(step, safeSpan * 0.005);
+
+  const commitMin = (raw: string) => {
+    setEditingMin(false);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      setMinDraft(clampedMin.toFixed(decimals));
+      return;
+    }
+    const nextMin = Math.max(minLimit, Math.min(clampedMax - minGap, parsed));
+    onChange(Number(nextMin.toFixed(decimals + 2)), clampedMax);
+  };
+
+  const commitMax = (raw: string) => {
+    setEditingMax(false);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      setMaxDraft(clampedMax.toFixed(decimals));
+      return;
+    }
+    const nextMax = Math.min(maxLimit, Math.max(clampedMin + minGap, parsed));
+    onChange(clampedMin, Number(nextMax.toFixed(decimals + 2)));
+  };
+
+  const leftPct = Math.max(0, Math.min(100, ((clampedMin - minLimit) / safeSpan) * 100));
+  const rightPct = Math.max(leftPct, Math.min(100, ((clampedMax - minLimit) / safeSpan) * 100));
+
+  // Boost min thumb z-index when close to maxLimit so it never gets trapped behind max thumb
+  const minOnTop = leftPct > 85;
+
+  return (
+    <div className="space-y-1.5">
+      {/* Compact Header Row: Label + inline [Min] – [Max] unit */}
+      <div className="flex items-center justify-between gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {accentColor && (
+            <span
+              className="w-2 h-2 rounded-[1px] shrink-0"
+              style={{ backgroundColor: accentColor }}
+            />
+          )}
+          <span className="text-[11px] font-medium text-[#575753] truncate">{label}</span>
+          {rightSlot}
+        </div>
+        <div className="flex items-center gap-1 shrink-0 font-mono tabular-nums">
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={`${label} minimum`}
+            value={minDraft}
+            onFocus={(e) => {
+              setEditingMin(true);
+              e.currentTarget.select();
+            }}
+            onChange={(e) => setMinDraft(e.target.value)}
+            onBlur={() => commitMin(minDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitMin(minDraft);
+              if (e.key === 'Escape') {
+                setEditingMin(false);
+                setMinDraft(clampedMin.toFixed(decimals));
+              }
+            }}
+            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[#141413] bg-white border border-[#D4D4CE] rounded-[3px] focus:outline-none focus:border-[#141413]"
+          />
+          <span className="text-[11px] text-[#8E8E88] select-none">–</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={`${label} maximum`}
+            value={maxDraft}
+            onFocus={(e) => {
+              setEditingMax(true);
+              e.currentTarget.select();
+            }}
+            onChange={(e) => setMaxDraft(e.target.value)}
+            onBlur={() => commitMax(maxDraft)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitMax(maxDraft);
+              if (e.key === 'Escape') {
+                setEditingMax(false);
+                setMaxDraft(clampedMax.toFixed(decimals));
+              }
+            }}
+            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[#141413] bg-white border border-[#D4D4CE] rounded-[3px] focus:outline-none focus:border-[#141413]"
+          />
+          {unit && <span className="text-[10px] text-[#8E8E88] ml-0.5">{unit}</span>}
+        </div>
+      </div>
+
+      {/* Dual-Thumb Vernier Range Slider */}
+      <div className="relative h-5 flex items-center select-none">
+        {/* Base rail */}
+        <div className="absolute left-0 right-0 h-[2px] bg-[#D4D4CE] rounded-full" />
+        {/* Active range segment */}
+        <div
+          className="absolute h-[3px] rounded-full pointer-events-none"
+          style={{
+            left: `${leftPct}%`,
+            width: `${Math.max(0.5, rightPct - leftPct)}%`,
+            backgroundColor: accentColor ?? '#18181B',
+          }}
+        />
+        {/* Min thumb input */}
+        <input
+          type="range"
+          aria-label={`${label} minimum slider`}
+          min={minLimit}
+          max={maxLimit}
+          step={step}
+          value={clampedMin}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (!Number.isFinite(v)) return;
+            const nextMin = Math.min(v, clampedMax - minGap);
+            onChange(Math.max(minLimit, nextMin), clampedMax);
+          }}
+          className={`dual-range-input ${minOnTop ? 'z-20' : 'z-10'}`}
+        />
+        {/* Max thumb input */}
+        <input
+          type="range"
+          aria-label={`${label} maximum slider`}
+          min={minLimit}
+          max={maxLimit}
+          step={step}
+          value={clampedMax}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            if (!Number.isFinite(v)) return;
+            const nextMax = Math.max(v, clampedMin + minGap);
+            onChange(clampedMin, Math.min(maxLimit, nextMax));
+          }}
+          className={`dual-range-input ${minOnTop ? 'z-10' : 'z-20'}`}
+        />
+      </div>
+    </div>
+  );
+};

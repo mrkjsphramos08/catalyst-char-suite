@@ -1,13 +1,12 @@
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
 import {
-  Download,
-  FileSpreadsheet,
   Move,
   MoveHorizontal,
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
 import type { Point2D } from '../math/regression';
+import { ExportPlotMenu } from './ExportPlotMenu';
 
 export interface StickMetadata {
   formula: string;
@@ -94,6 +93,8 @@ export interface ScientificPlotProps {
   onRangeSelect?: (min: number, max: number) => void;
   rangeSelectLabel?: string;
   rangeSelectDecimals?: number;
+  formatCrosshairX?: (x: number) => string;
+  formatCrosshairY?: (y: number) => string;
   frameless?: boolean;
   testId?: string;
 }
@@ -157,18 +158,6 @@ function formatTickValue(val: number, forcedDecimals?: number): string {
   return Number(val.toFixed(3)).toString();
 }
 
-function triggerFileDownload(content: string, mimeType: string, filename: string) {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 500);
-}
-
 export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   title,
   subtitle,
@@ -193,6 +182,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   onRangeSelect,
   rangeSelectLabel = 'Select Window',
   rangeSelectDecimals = 2,
+  formatCrosshairX,
+  formatCrosshairY,
   frameless = false,
   testId,
 }) => {
@@ -240,6 +231,28 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   // Horizontal range selection drag state (Shift+Drag or Select Fit Window mode)
   const rangeDragRef = useRef<{ startXData: number; currentXData: number } | null>(null);
   const [dragSelection, setDragSelection] = useState<[number, number] | null>(null);
+
+  // Direct draggable edge state for shaded highlightRange boundaries
+  const edgeDragRef = useRef<{ edge: 'min' | 'max'; fixedValue: number } | null>(null);
+  const [hoveredEdge, setHoveredEdge] = useState<'min' | 'max' | null>(null);
+  const [activeDragEdge, setActiveDragEdge] = useState<'min' | 'max' | null>(null);
+
+  useEffect(() => {
+    const onResetZoom = () => {
+      setCustomX(null);
+      setCustomY(null);
+    };
+    const onEscape = () => {
+      setInteractionMode('pan');
+      setShowRangeControls(false);
+    };
+    window.addEventListener('phaselab:reset-zoom', onResetZoom);
+    window.addEventListener('phaselab:escape', onEscape);
+    return () => {
+      window.removeEventListener('phaselab:reset-zoom', onResetZoom);
+      window.removeEventListener('phaselab:escape', onEscape);
+    };
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -309,7 +322,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const stickBandH = hasStickSubBand ? 78 : 0;
 
   const spectrumBarH = visibleSpectrumBar ? 8 : 0;
-  const margin = { top: 20, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
+  const margin = { top: 24, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(140, height - margin.top - margin.bottom);
   const plotH = Math.max(110, totalPlotH - stickBandH);
@@ -394,6 +407,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const rect = svg.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+
+    if (edgeDragRef.current && onRangeSelect) {
+      const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
+      const currX = unmapX(clampedPx);
+      const fixedVal = edgeDragRef.current.fixedValue;
+      const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.01);
+      const lo = Math.min(fixedVal, currX);
+      const hi = Math.max(fixedVal, currX);
+      if (hi - lo >= minSpan) {
+        onRangeSelect(
+          Number(lo.toFixed(rangeSelectDecimals)),
+          Number(hi.toFixed(rangeSelectDecimals))
+        );
+      }
+      return;
+    }
 
     if (rangeDragRef.current && onRangeSelect) {
       const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
@@ -558,6 +587,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   };
 
   const handleMouseUp = () => {
+    if (edgeDragRef.current) {
+      edgeDragRef.current = null;
+      setActiveDragEdge(null);
+    }
     if (rangeDragRef.current && onRangeSelect) {
       const lo = Math.min(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
       const hi = Math.max(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
@@ -613,11 +646,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     ]);
   };
 
-  const handleExportSvg = () => {
+  const buildStandaloneSvg = useCallback((): { svg: string; width: number; height: number } | null => {
     const svg = svgRef.current;
-    if (!svg) return;
+    if (!svg) return null;
     const clone = svg.cloneNode(true) as SVGSVGElement;
-    // Remove transient crosshair hover layer if present
+    // Remove transient crosshair / interactive drag hit-target layers if present
     clone.querySelectorAll('[data-export-ignore="true"]').forEach((n) => n.remove());
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', String(svgWidth));
@@ -644,26 +677,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
     const serializer = new XMLSerializer();
     const svgStr = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(clone);
-    triggerFileDownload(svgStr, 'image/svg+xml;charset=utf-8', svgFilename);
-  };
-
-  const handleExportCsv = () => {
-    if (!csvExport) return;
-    const lines: string[] = [];
-    lines.push('# PhaseLab Offline Scientific Workbench Export');
-    for (const [key, val] of csvExport.metadata) {
-      lines.push(`# ${key}: ${val}`);
-    }
-    lines.push(csvExport.headers.join(','));
-    for (const row of csvExport.rows) {
-      lines.push(row.join(','));
-    }
-    triggerFileDownload(
-      lines.join('\n') + '\n',
-      'text/csv;charset=utf-8',
-      csvExport.filename
-    );
-  };
+    return { svg: svgStr, width: svgWidth, height };
+  }, [svgWidth, height]);
 
   const legendItems = series.filter(
     (s) => s.showInLegend !== false && s.points.length > 0
@@ -727,16 +742,16 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             <div
               role="group"
               aria-label="Plot drag mode"
-              className="inline-flex items-center bg-[#EFEFEC] border border-[#D4D4CE] rounded p-0.5 shrink-0"
+              className="inline-flex items-center bg-[#EBEBE6] rounded p-[2px] gap-0.5 shrink-0"
             >
               <button
                 type="button"
                 aria-pressed={interactionMode === 'pan'}
                 onClick={() => setInteractionMode('pan')}
-                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] rounded-[3px] border transition-colors whitespace-nowrap ${
                   interactionMode === 'pan'
-                    ? 'bg-[#18181B] text-white'
-                    : 'text-[#575753] hover:text-[#141413]'
+                    ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                    : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
                 }`}
               >
                 <Move className="w-3 h-3" aria-hidden="true" />
@@ -746,10 +761,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 type="button"
                 aria-pressed={interactionMode === 'select'}
                 onClick={() => setInteractionMode('select')}
-                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] rounded-[3px] border transition-colors whitespace-nowrap ${
                   interactionMode === 'select'
-                    ? 'bg-[#18181B] text-white'
-                    : 'text-[#575753] hover:text-[#141413]'
+                    ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                    : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
                 }`}
               >
                 <MoveHorizontal className="w-3 h-3" aria-hidden="true" />
@@ -775,13 +790,13 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             type="button"
             onClick={() => setShowRangeControls((v) => !v)}
             aria-expanded={showRangeControls}
-            className={`inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
               showRangeControls
-                ? 'bg-[#18181B] text-white'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
+                ? 'bg-white text-[#141413] border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] border-transparent'
             }`}
           >
-            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
             <span>Axes</span>
           </button>
 
@@ -792,34 +807,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 setCustomX(null);
                 setCustomY(null);
               }}
-              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3 h-3" aria-hidden="true" />
               <span>Reset</span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleExportSvg}
-            title="Export publication SVG"
-            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>SVG</span>
-          </button>
-
-          {csvExport && (
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              title="Export processed CSV"
-              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>CSV</span>
-            </button>
-          )}
+          <ExportPlotMenu
+            baseFilename={svgFilename}
+            getSvgString={buildStandaloneSvg}
+            csvExport={csvExport}
+          />
         </div>
       </div>
 
@@ -933,9 +932,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           <span className="ml-auto text-[10px] font-mono text-[#8A8A84] hidden md:inline">
             {onRangeSelect
               ? interactionMode === 'select'
-                ? 'Drag horizontally to set window'
-                : 'Scroll zoom · Drag pan · Shift+Drag window'
-              : 'Scroll zoom · Drag pan'}
+                ? 'Drag horizontally to set window · Esc to pan'
+                : 'Drag window edges · Scroll zoom · Dbl-click reset'
+              : 'Scroll zoom · Drag pan · Dbl-click reset'}
           </span>
         </div>
       )}
@@ -948,7 +947,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           height={height}
           viewBox={`0 0 ${svgWidth} ${height}`}
           className={`block w-full ${
-            isPanning
+            activeDragEdge || hoveredEdge
+              ? 'cursor-ew-resize'
+              : isPanning
               ? 'cursor-grabbing'
               : onRangeSelect && interactionMode === 'select'
               ? 'cursor-col-resize'
@@ -957,10 +958,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           onMouseMove={handleMouseMove}
           onMouseLeave={() => {
             setHoverInfo(null);
+            setHoveredEdge(null);
             handleMouseUp();
           }}
           onMouseDown={handleMouseDown}
           onMouseUp={handleMouseUp}
+          onDoubleClick={() => {
+            setCustomX(null);
+            setCustomY(null);
+          }}
           onWheel={handleWheel}
           role="img"
           aria-label={`${title}: ${yLabel} versus ${xLabel}`}
@@ -1047,18 +1053,25 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             {(() => {
               let hlRectX = 0;
               let hlRectW = 0;
+              let hlMinPx = 0;
+              let hlMaxPx = 0;
               let hlBadgeX = 0;
               let hlBadgeY = margin.top + 6;
               let hlBadgeW = 0;
+              let isNarrowHl = false;
               const hlBadgeH = 15;
               const hasHl = Boolean(highlightRange && highlightRange.max > highlightRange.min);
               const hlColor = highlightRange?.color ?? '#1E3A5F';
 
               if (hasHl && highlightRange) {
-                const xA = mapX(highlightRange.min);
-                const xB = mapX(highlightRange.max);
-                hlRectX = Math.min(xA, xB);
-                hlRectW = Math.max(0, Math.abs(xB - xA));
+                hlMinPx = mapX(highlightRange.min);
+                hlMaxPx = mapX(highlightRange.max);
+                hlRectX = Math.min(hlMinPx, hlMaxPx);
+                hlRectW = Math.max(0, Math.abs(hlMaxPx - hlMinPx));
+                const overlapsShaded = shadedBands.some(
+                  (b) => b.max > highlightRange.min && b.min < highlightRange.max
+                );
+                isNarrowHl = hlRectW < 95 || overlapsShaded;
                 if (highlightRange.label) {
                   hlBadgeW = Math.round(highlightRange.label.length * 5.45 + 12);
                   const innerRight = Math.min(hlRectX + hlRectW, margin.left + plotW) - 6;
@@ -1071,13 +1084,16 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               }
 
               const placedXLabels: Array<{ x0: number; x1: number; y: number }> = [];
-              if (hasHl && highlightRange?.label) {
+              if (hasHl && highlightRange?.label && !isNarrowHl) {
                 placedXLabels.push({
                   x0: hlBadgeX - 4,
                   x1: hlBadgeX + hlBadgeW + 4,
                   y: hlBadgeY + hlBadgeH / 2,
                 });
               }
+
+              const minEdgeActive = hoveredEdge === 'min' || activeDragEdge === 'min';
+              const maxEdgeActive = hoveredEdge === 'max' || activeDragEdge === 'max';
 
               return (
                 <>
@@ -1093,6 +1109,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     const estBandHalfW = Math.max(18, band.label.length * 3.2);
                     const hitsHlBadge =
                       hasHl &&
+                      !isNarrowHl &&
                       Boolean(highlightRange?.label) &&
                       bandCenterX + estBandHalfW > hlBadgeX - 4 &&
                       bandCenterX - estBandHalfW < hlBadgeX + hlBadgeW + 4;
@@ -1145,7 +1162,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     );
                   })}
 
-                  {/* Shaded fit/analysis window (safe for normal & reversed X axes) */}
+                  {/* Shaded fit/analysis window (safe for normal & reversed X axes, with draggable edges) */}
                   {hasHl && highlightRange && (
                     <g>
                       <rect
@@ -1154,29 +1171,72 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         width={hlRectW}
                         height={plotH}
                         fill={hlColor}
-                        fillOpacity={0.08}
+                        fillOpacity={activeDragEdge ? 0.12 : 0.08}
                       />
                       <line
-                        x1={hlRectX}
+                        x1={hlMinPx}
                         y1={margin.top}
-                        x2={hlRectX}
+                        x2={hlMinPx}
                         y2={margin.top + plotH}
                         stroke={hlColor}
-                        strokeOpacity={0.5}
-                        strokeWidth={1}
-                        strokeDasharray="4 3"
+                        strokeOpacity={minEdgeActive ? 0.95 : 0.55}
+                        strokeWidth={minEdgeActive ? 1.85 : 1}
+                        strokeDasharray={minEdgeActive ? undefined : '4 3'}
                       />
                       <line
-                        x1={hlRectX + hlRectW}
+                        x1={hlMaxPx}
                         y1={margin.top}
-                        x2={hlRectX + hlRectW}
+                        x2={hlMaxPx}
                         y2={margin.top + plotH}
                         stroke={hlColor}
-                        strokeOpacity={0.5}
-                        strokeWidth={1}
-                        strokeDasharray="4 3"
+                        strokeOpacity={maxEdgeActive ? 0.95 : 0.55}
+                        strokeWidth={maxEdgeActive ? 1.85 : 1}
+                        strokeDasharray={maxEdgeActive ? undefined : '4 3'}
                       />
-                      {highlightRange.label && (
+                      {/* Invisible interactive edge handles when onRangeSelect is wired */}
+                      {onRangeSelect && (
+                        <g data-export-ignore="true">
+                          <rect
+                            data-testid="highlight-edge-min"
+                            x={hlMinPx - 5}
+                            y={margin.top}
+                            width={10}
+                            height={plotH}
+                            fill="transparent"
+                            style={{ cursor: 'ew-resize' }}
+                            onMouseEnter={() => setHoveredEdge('min')}
+                            onMouseLeave={() => setHoveredEdge((e) => (e === 'min' ? null : e))}
+                            onMouseDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              e.preventDefault();
+                              edgeDragRef.current = { edge: 'min', fixedValue: highlightRange.max };
+                              setActiveDragEdge('min');
+                              setHoverInfo(null);
+                            }}
+                          />
+                          <rect
+                            data-testid="highlight-edge-max"
+                            x={hlMaxPx - 5}
+                            y={margin.top}
+                            width={10}
+                            height={plotH}
+                            fill="transparent"
+                            style={{ cursor: 'ew-resize' }}
+                            onMouseEnter={() => setHoveredEdge('max')}
+                            onMouseLeave={() => setHoveredEdge((e) => (e === 'max' ? null : e))}
+                            onMouseDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              e.preventDefault();
+                              edgeDragRef.current = { edge: 'max', fixedValue: highlightRange.min };
+                              setActiveDragEdge('max');
+                              setHoverInfo(null);
+                            }}
+                          />
+                        </g>
+                      )}
+                      {highlightRange.label && !isNarrowHl && (
                         <g>
                           <rect
                             x={hlBadgeX}
@@ -1184,7 +1244,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                             width={hlBadgeW}
                             height={hlBadgeH}
                             rx={2}
-                            fill="rgba(255, 255, 255, 0.88)"
+                            fill="rgba(255, 255, 255, 0.90)"
                             stroke={hlColor}
                             strokeOpacity={0.28}
                             strokeWidth={0.75}
@@ -1584,6 +1644,55 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             strokeWidth={1.15}
           />
 
+          {/* Narrow Highlight Window Badge anchored cleanly above top spine (zero peak label collision) */}
+          {highlightRange && highlightRange.max > highlightRange.min && highlightRange.label && (() => {
+            const xA = mapX(highlightRange.min);
+            const xB = mapX(highlightRange.max);
+            const rectX = Math.min(xA, xB);
+            const rectW = Math.max(0, Math.abs(xB - xA));
+            const overlapsShaded = shadedBands.some(
+              (b) => b.max > highlightRange.min && b.min < highlightRange.max
+            );
+            if (rectW >= 95 && !overlapsShaded) return null;
+            // Skip if completely outside visible plot X range
+            if (rectX + rectW < margin.left || rectX > margin.left + plotW) return null;
+            const hlColor = highlightRange.color ?? '#1E3A5F';
+            const badgeW = Math.round(highlightRange.label.length * 5.45 + 12);
+            const badgeH = 15;
+            const centerX = rectX + rectW / 2;
+            const badgeX = Math.max(
+              margin.left,
+              Math.min(margin.left + plotW - badgeW, centerX - badgeW / 2)
+            );
+            const badgeY = Math.max(2, margin.top - badgeH - 4);
+            return (
+              <g data-testid="narrow-window-badge">
+                <rect
+                  x={badgeX}
+                  y={badgeY}
+                  width={badgeW}
+                  height={badgeH}
+                  rx={2}
+                  fill="#FFFFFF"
+                  stroke={hlColor}
+                  strokeOpacity={0.35}
+                  strokeWidth={0.75}
+                />
+                <text
+                  x={badgeX + badgeW / 2}
+                  y={badgeY + 10.5}
+                  textAnchor="middle"
+                  fontSize={9}
+                  fontWeight={600}
+                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                  fill={hlColor}
+                >
+                  {highlightRange.label}
+                </text>
+              </g>
+            );
+          })()}
+
           {/* Optional Visible Light Spectrum Strip (380-750 nm) beneath X-axis */}
           {visibleSpectrumBar && (() => {
             const visX1 = mapX(380);
@@ -1791,16 +1900,47 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 })()
               ) : (
                 (() => {
-                  const boxW = hoverInfo.snappedY !== null ? 184 : 158;
-                  const boxH = hoverInfo.snappedY !== null ? 46 : 30;
+                  let line1 = `x: ${formatTickValue(hoverInfo.dataX)} · y: ${formatTickValue(hoverInfo.dataY)}`;
+                  let line2: string | null =
+                    hoverInfo.snappedY !== null
+                      ? `curve y: ${formatTickValue(hoverInfo.snappedY)}`
+                      : null;
+
+                  if (formatCrosshairX && formatCrosshairY) {
+                    const yForFmt = hoverInfo.snappedY ?? hoverInfo.dataY;
+                    line1 = `${formatCrosshairX(hoverInfo.dataX)} · ${formatCrosshairY(yForFmt)}`;
+                    line2 = null;
+                  } else if (formatCrosshairX) {
+                    line1 = formatCrosshairX(hoverInfo.dataX);
+                    line2 =
+                      hoverInfo.snappedY !== null
+                        ? `curve y: ${formatTickValue(hoverInfo.snappedY)}`
+                        : `y: ${formatTickValue(hoverInfo.dataY)}`;
+                  } else if (formatCrosshairY) {
+                    line1 = `x: ${formatTickValue(hoverInfo.dataX)} · ${formatCrosshairY(hoverInfo.dataY)}`;
+                    line2 =
+                      hoverInfo.snappedY !== null
+                        ? `curve: ${formatCrosshairY(hoverInfo.snappedY)}`
+                        : null;
+                  }
+
+                  const maxChars = Math.max(line1.length, line2 ? line2.length : 0);
+                  const boxW = Math.max(158, Math.ceil(maxChars * 6.35) + 18);
+                  const boxH = line2 ? 42 : 26;
                   const flipLeft = hoverInfo.svgX + boxW + 14 > margin.left + plotW;
-                  const bx = flipLeft ? hoverInfo.svgX - boxW - 10 : hoverInfo.svgX + 10;
+                  const bx = Math.max(
+                    margin.left + 4,
+                    Math.min(
+                      margin.left + plotW - boxW - 4,
+                      flipLeft ? hoverInfo.svgX - boxW - 10 : hoverInfo.svgX + 10
+                    )
+                  );
                   const by = Math.min(
                     margin.top + plotH - boxH - 6,
                     Math.max(margin.top + 6, hoverInfo.svgY - boxH - 8)
                   );
                   return (
-                    <g>
+                    <g data-testid="crosshair-tooltip">
                       <rect
                         x={bx}
                         y={by}
@@ -1812,22 +1952,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                       />
                       <text
                         x={bx + 8}
-                        y={by + 14}
+                        y={by + 16}
                         fontSize={10}
                         fontFamily="IBM Plex Mono, ui-monospace, monospace"
                         fill="#FFFFFF"
                       >
-                        x: {formatTickValue(hoverInfo.dataX)} · y: {formatTickValue(hoverInfo.dataY)}
+                        {line1}
                       </text>
-                      {hoverInfo.snappedY !== null && (
+                      {line2 && (
                         <text
                           x={bx + 8}
-                          y={by + 32}
+                          y={by + 33}
                           fontSize={10}
                           fontFamily="IBM Plex Mono, ui-monospace, monospace"
                           fill="#D4D4CE"
                         >
-                          curve y: {formatTickValue(hoverInfo.snappedY)}
+                          {line2}
                         </text>
                       )}
                     </g>

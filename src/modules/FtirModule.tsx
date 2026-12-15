@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
   FTIR_FUNCTIONAL_GROUPS,
@@ -23,11 +23,11 @@ import { EquationsDrawer } from '../components/EquationsDrawer';
 import type { JcampSpectrum } from '../math/jcamp';
 import type { NistIrSearchResult } from '../services/nist';
 import {
-  DualWindowControl,
   InlineNotice,
   NumericSlider,
   SegmentedControl,
 } from '../components/ControlPrimitives';
+import { RangeControl } from '../components/RangeControl';
 import {
   AnalysisDock,
   InlineEmptyBar,
@@ -36,12 +36,14 @@ import {
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useFileImport } from '../context/FileImportContext';
 import type { FtirDatasetSlot } from '../utils/workspace';
 
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 
 export const FtirModule: React.FC = () => {
   const { modules, setFtirState, publishFtirKpis } = useWorkspace();
+  const { registerModuleDropHandler } = useFileImport();
   const [dockTab, setDockTab] = useState<'groups' | 'bands' | 'equations'>('groups');
   const ftirState = modules.ftir;
   const {
@@ -272,6 +274,33 @@ export const FtirModule: React.FC = () => {
 
     snapWindowToSpectrum(uploaded.points, inferredInput);
   };
+
+  const handleUploadPrimaryRef = useRef(handleUploadPrimary);
+  handleUploadPrimaryRef.current = handleUploadPrimary;
+
+  useEffect(() => {
+    return registerModuleDropHandler({
+      moduleId: 'ftir',
+      label: 'FTIR',
+      xLabelHint: 'Wavenumber (cm⁻¹)',
+      yLabelHint: 'Transmittance (%T) or Absorbance',
+      onTabularData: (points, fileName) => {
+        handleUploadPrimaryRef.current({
+          fileName,
+          table: {
+            headers: ['Wavenumber (cm⁻¹)', 'Intensity'],
+            rows: points.map((p) => [p.x, p.y]),
+            columnCount: 2,
+            delimiterLabel: 'Tabular',
+            skippedHeaderLines: 0,
+          },
+          xCol: 0,
+          yCol: 1,
+          points,
+        });
+      },
+    });
+  }, [registerModuleDropHandler]);
 
   const handleLoadNistPrimary = (entry: NistIrSearchResult, spectrum: JcampSpectrum) => {
     const label = entry.name || spectrum.title || `NIST ${entry.nistId}`;
@@ -583,20 +612,19 @@ export const FtirModule: React.FC = () => {
             onChange={setProminencePct}
           />
 
-          <DualWindowControl
-            idPrefix="ftir-win"
-            minLabel="Window Min"
-            maxLabel="Window Max"
-            minVal={winMin}
-            maxVal={winMax}
-            boundMin={dataBounds.minX}
-            boundMax={dataBounds.maxX}
-            step={4}
+          <RangeControl
+            label="Band Window"
             unit="cm⁻¹"
+            minLimit={dataBounds.minX}
+            maxLimit={dataBounds.maxX}
+            minValue={winMin}
+            maxValue={winMax}
+            step={4}
             decimals={0}
+            accentColor="#C81E1E"
             onChange={(lo, hi) => {
-              setWinMin(lo);
-              setWinMax(hi);
+              setWinMin(Math.round(lo));
+              setWinMax(Math.round(hi));
             }}
           />
         </div>
@@ -646,6 +674,7 @@ export const FtirModule: React.FC = () => {
               label="Upload Comparison Spectrum"
               hint=".jdx, .dx, .csv, .tsv, .xy, .txt (up to 3)"
               accept=".jdx,.dx,.csv,.tsv,.xy,.txt,text/plain,text/csv"
+              moduleHint="ftir"
               allowJcamp
               onDataLoaded={handleUploadComparison}
               compact
@@ -704,28 +733,28 @@ export const FtirModule: React.FC = () => {
       id: 'groups',
       label: 'Functional Groups & Area',
       content: (
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="flex items-baseline gap-2 flex-wrap">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
-                Diagnostic Functional-Group Regions ({activeGroupIds.length}/{FTIR_FUNCTIONAL_GROUPS.length} overlaid)
+                Functional-Group Overlays
               </h3>
-              <p className="text-[11px] text-[#575753]">
-                Toggle shaded wavenumber bands directly on the FTIR spectrum
-              </p>
+              <span className="font-mono text-[11px] text-[#8A8A84] tabular-nums">
+                {activeGroupIds.length}/{FTIR_FUNCTIONAL_GROUPS.length} active
+              </span>
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex items-center gap-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => setActiveGroupIds(FTIR_FUNCTIONAL_GROUPS.map((g) => g.id))}
-                className="h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors"
+                className="h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded-[3px] transition-colors"
               >
                 Show All
               </button>
               <button
                 type="button"
                 onClick={() => setActiveGroupIds([])}
-                className="h-6 px-2 text-[11px] font-medium text-[#575753] hover:text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors"
+                className="h-6 px-2 text-[11px] font-medium text-[#575753] hover:text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded-[3px] transition-colors"
               >
                 Clear
               </button>
@@ -733,7 +762,7 @@ export const FtirModule: React.FC = () => {
           </div>
 
           <div
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2"
+            className="flex flex-wrap items-center gap-1.5"
             data-testid="ftir-group-library"
           >
             {FTIR_FUNCTIONAL_GROUPS.map((group) => {
@@ -745,23 +774,22 @@ export const FtirModule: React.FC = () => {
                   onClick={() => toggleGroup(group.id)}
                   aria-pressed={active}
                   title={group.description}
-                  className={`flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs rounded border transition-colors ${
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs rounded-[3px] border transition-colors ${
                     active
-                      ? 'bg-[#FAFAF9] border-[#18181B] text-[#141413] font-medium'
-                      : 'bg-white border-[#E4E4E0] text-[#575753] hover:bg-[#FAFAF9] hover:border-[#D4D4CE]'
+                      ? 'bg-white border-[#18181B] text-[#141413] font-medium shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-[#F7F7F5] border-[#E4E4E0] text-[#575753] hover:bg-white hover:border-[#D4D4CE]'
                   }`}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs shrink-0"
-                      style={{
-                        backgroundColor: active ? group.color : '#D4D4CE',
-                      }}
-                    />
-                    <span className="truncate">{group.label}</span>
-                  </span>
-                  <span className="font-mono text-[10px] shrink-0 text-[#8A8A84]">
-                    {active ? 'ON' : 'OFF'}
+                  <span
+                    className="w-1.5 h-1.5 rounded-[1px] shrink-0"
+                    style={{
+                      backgroundColor: active ? group.color : '#C4C4BE',
+                    }}
+                    aria-hidden="true"
+                  />
+                  <span>{group.shortLabel}</span>
+                  <span className="font-mono text-[10.5px] text-[#8A8A84] tabular-nums">
+                    {group.minCm}–{group.maxCm}
                   </span>
                 </button>
               );
@@ -917,6 +945,7 @@ export const FtirModule: React.FC = () => {
           onSelectPreset={handleSelectPrimaryPreset}
           uploadAccept=".jdx,.dx,.csv,.tsv,.xy,.txt,text/plain,text/csv"
           uploadHint=".jdx, .csv, .xy"
+          moduleHint="ftir"
           allowJcamp
           activeUpload={primarySlot.uploaded}
           onDataLoaded={handleUploadPrimary}
@@ -963,6 +992,7 @@ export const FtirModule: React.FC = () => {
             setWinMax(Math.round(hi));
           }}
           rangeSelectLabel="Select Band Window"
+          formatCrosshairX={(wn) => `ν̃ = ${Math.round(wn)} cm⁻¹`}
           annotations={
             bandAnalysis
               ? [

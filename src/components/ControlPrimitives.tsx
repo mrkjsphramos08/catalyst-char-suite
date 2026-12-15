@@ -159,7 +159,7 @@ export function SegmentedControl<T extends string>({
       aria-label={ariaLabel}
       className={`${
         autoWidth ? 'inline-flex' : 'flex'
-      } p-0.5 bg-[#EFEFEC] border border-[#D4D4CE] rounded gap-0.5`}
+      } p-[2px] bg-[#EBEBE6] rounded gap-0.5`}
     >
       {options.map((opt) => {
         const active = opt.value === value;
@@ -171,10 +171,10 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(opt.value)}
             className={`${
               autoWidth ? 'px-2.5' : 'flex-1 px-2 truncate'
-            } h-6 text-[11px] font-medium rounded-xs transition-colors whitespace-nowrap flex items-center justify-center ${
+            } h-6 text-[11px] rounded-[3px] border transition-colors whitespace-nowrap flex items-center justify-center ${
               active
-                ? 'bg-[#18181B] text-white'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-white/60'
+                ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
             }`}
           >
             {opt.label}

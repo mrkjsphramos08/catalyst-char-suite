@@ -408,10 +408,10 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
             aria-expanded={showProxySettings}
             aria-label="Connection / Proxy Settings"
             title="Connection / Proxy Settings"
-            className={`p-1 rounded transition-colors ${
+            className={`p-1 rounded border transition-colors ${
               showProxySettings || proxyPrefix.trim()
-                ? 'text-white bg-[#18181B]'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
+                ? 'text-[#141413] bg-white border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] border-transparent'
             }`}
           >
             <Settings className="w-3.5 h-3.5" aria-hidden="true" />

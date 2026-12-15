@@ -6,6 +6,7 @@ export interface KpiItem {
   unit?: string;
   detail?: string;
   tone?: 'default' | 'accent' | 'good' | 'warn' | 'bad';
+  showStatusDot?: boolean;
 }
 
 interface KpiStripProps {
@@ -40,7 +41,7 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ items }) => {
     >
       <div className={`grid ${gridColsClass} divide-y sm:divide-y-0 sm:divide-x divide-[#E4E4E0]`}>
         {items.map((item, idx) => {
-          const dot = statusDotColor(item.tone);
+          const dot = item.showStatusDot ? statusDotColor(item.tone) : null;
           return (
             <div key={idx} className="px-4 py-2.5 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">

@@ -1,9 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { Upload, X, FileText } from 'lucide-react';
-import { parseTabularData, extractXYColumns, type ParsedTable } from '../math/parser';
+import { extractXYColumns, type ParsedTable } from '../math/parser';
 import { isJcampText, parseJcampDx, type JcampSpectrum } from '../math/jcamp';
 import { isRruffText, parseRruffTxt, type RruffParsedSpectrum } from '../math/rruff';
 import type { Point2D } from '../math/regression';
+import { useFileImport } from '../context/FileImportContext';
+import { useToast } from './ToastProvider';
+import type { CharacterizationModuleHint } from '../utils/smartParser';
 
 export interface UploadedDataset {
   fileName: string;
@@ -19,6 +22,7 @@ interface DataUploaderProps {
   label?: string;
   hint?: string;
   accept?: string;
+  moduleHint?: CharacterizationModuleHint;
   allowJcamp?: boolean;
   allowRruff?: boolean;
   onDataLoaded: (dataset: UploadedDataset) => void;
@@ -29,8 +33,9 @@ interface DataUploaderProps {
 
 export const DataUploader: React.FC<DataUploaderProps> = ({
   label = 'Upload Experimental Data',
-  hint = '.csv, .tsv, .xy, .txt (headers auto-skipped)',
-  accept = '.csv,.tsv,.xy,.txt,text/plain,text/csv',
+  hint = '.csv, .tsv, .xy, .ras, .txt (headers auto-skipped)',
+  accept = '.csv,.tsv,.xy,.ras,.txt,text/plain,text/csv',
+  moduleHint,
   allowJcamp = false,
   allowRruff = false,
   onDataLoaded,
@@ -41,6 +46,8 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const { importTabularText } = useFileImport();
+  const { showToast } = useToast();
 
   const processFile = (file: File) => {
     const reader = new FileReader();
@@ -66,12 +73,14 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
             points: spec.points,
             jcamp: spec,
           });
+          showToast({
+            message: `Loaded ${file.name}`,
+            detail: `JCAMP-DX · ${spec.points.length.toLocaleString()} pts`,
+          });
         } catch (err) {
-          setError(
-            `${file.name}: ${
-              err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.'
-            }`
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.';
+          setError(`${file.name}: ${msg}`);
+          showToast({ message: `Could not parse ${file.name}`, detail: msg, tone: 'error' });
         }
         return;
       }
@@ -94,31 +103,37 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
             points: rruff.points,
             rruff,
           });
+          showToast({
+            message: `Loaded ${file.name}`,
+            detail: `RRUFF · ${rruff.points.length.toLocaleString()} pts`,
+          });
         } catch (err) {
-          setError(
-            `${file.name}: ${
-              err instanceof Error ? err.message : 'Failed to parse RRUFF .txt file.'
-            }`
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to parse RRUFF .txt file.';
+          setError(`${file.name}: ${msg}`);
+          showToast({ message: `Could not parse ${file.name}`, detail: msg, tone: 'error' });
         }
         return;
       }
 
-      const parsed = parseTabularData(text);
-      if (!parsed.ok) {
-        setError(`${file.name}: ${parsed.error}`);
-        return;
-      }
-      setError(null);
-      const xCol = 0;
-      const yCol = 1;
-      const points = extractXYColumns(parsed.table, xCol, yCol);
-      onDataLoaded({
-        fileName: file.name,
-        table: parsed.table,
-        xCol,
-        yCol,
-        points,
+      importTabularText(text, file.name, {
+        moduleHint,
+        onDataLoaded: (points, confirmedName, meta) => {
+          setError(null);
+          if (!meta) return;
+          const xIdx = Math.max(0, meta.table.headers.indexOf(meta.xHeader));
+          const yIdx = Math.max(
+            0,
+            meta.table.headers.findIndex((h, idx) => h === meta.yHeader && idx !== xIdx)
+          );
+          onDataLoaded({
+            fileName: confirmedName,
+            table: meta.table,
+            xCol: xIdx,
+            yCol: yIdx >= 0 ? yIdx : Math.min(1, meta.table.columnCount - 1),
+            points,
+          });
+        },
+        onError: (msg) => setError(`${file.name}: ${msg}`),
       });
     };
     reader.onerror = () => {

@@ -380,10 +380,10 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => setCategoryFilter(cat.id)}
-                  className={`px-1.5 py-0.5 text-[10px] font-medium rounded border transition-colors ${
+                  className={`px-1.5 py-0.5 text-[10px] rounded-[3px] border transition-colors ${
                     active
-                      ? 'bg-[#18181B] text-white border-[#18181B]'
-                      : 'bg-white text-[#575753] border-[#D4D4CE] hover:text-[#141413] hover:bg-[#EFEFEC]'
+                      ? 'bg-white text-[#141413] font-semibold border-[#18181B] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-[#EBEBE6]/70 text-[#575753] border-transparent hover:text-[#141413] hover:bg-white'
                   }`}
                 >
                   {cat.label}

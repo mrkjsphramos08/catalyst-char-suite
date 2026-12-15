@@ -1,9 +1,12 @@
 import React, { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, FileText, Upload, X } from 'lucide-react';
-import { parseTabularData, extractXYColumns } from '../math/parser';
+import { extractXYColumns } from '../math/parser';
 import { isJcampText, parseJcampDx } from '../math/jcamp';
 import { isRruffText, parseRruffTxt } from '../math/rruff';
 import type { UploadedDataset } from './DataUploader';
+import { useFileImport } from '../context/FileImportContext';
+import { useToast } from './ToastProvider';
+import type { CharacterizationModuleHint } from '../utils/smartParser';
 
 export interface PresetOption {
   id: string;
@@ -19,6 +22,7 @@ interface PinnedDatasetHeaderProps {
   onSelectPreset: (id: string) => void;
   uploadAccept?: string;
   uploadHint: string;
+  moduleHint?: CharacterizationModuleHint;
   allowJcamp?: boolean;
   allowRruff?: boolean;
   activeUpload: UploadedDataset | null;
@@ -32,8 +36,9 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
   presetOptions,
   customLabel,
   onSelectPreset,
-  uploadAccept = '.csv,.tsv,.xy,.txt,text/plain,text/csv',
+  uploadAccept = '.csv,.tsv,.xy,.ras,.txt,text/plain,text/csv',
   uploadHint,
+  moduleHint,
   allowJcamp = false,
   allowRruff = false,
   activeUpload,
@@ -43,6 +48,8 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { importTabularText } = useFileImport();
+  const { showToast } = useToast();
 
   const processFile = (file: File) => {
     const reader = new FileReader();
@@ -68,12 +75,14 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
             points: spec.points,
             jcamp: spec,
           });
+          showToast({
+            message: `Loaded ${file.name}`,
+            detail: `JCAMP-DX · ${spec.points.length.toLocaleString()} pts`,
+          });
         } catch (err) {
-          setError(
-            `${file.name}: ${
-              err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.'
-            }`
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.';
+          setError(`${file.name}: ${msg}`);
+          showToast({ message: `Could not parse ${file.name}`, detail: msg, tone: 'error' });
         }
         return;
       }
@@ -96,29 +105,37 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
             points: rruff.points,
             rruff,
           });
+          showToast({
+            message: `Loaded ${file.name}`,
+            detail: `RRUFF · ${rruff.points.length.toLocaleString()} pts`,
+          });
         } catch (err) {
-          setError(
-            `${file.name}: ${
-              err instanceof Error ? err.message : 'Failed to parse RRUFF .txt file.'
-            }`
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to parse RRUFF .txt file.';
+          setError(`${file.name}: ${msg}`);
+          showToast({ message: `Could not parse ${file.name}`, detail: msg, tone: 'error' });
         }
         return;
       }
 
-      const parsed = parseTabularData(text);
-      if (!parsed.ok) {
-        setError(`${file.name}: ${parsed.error}`);
-        return;
-      }
-      setError(null);
-      const points = extractXYColumns(parsed.table, 0, 1);
-      onDataLoaded({
-        fileName: file.name,
-        table: parsed.table,
-        xCol: 0,
-        yCol: 1,
-        points,
+      importTabularText(text, file.name, {
+        moduleHint,
+        onDataLoaded: (points, confirmedName, meta) => {
+          setError(null);
+          if (!meta) return;
+          const xIdx = Math.max(0, meta.table.headers.indexOf(meta.xHeader));
+          const yIdx = Math.max(
+            0,
+            meta.table.headers.findIndex((h, idx) => h === meta.yHeader && idx !== xIdx)
+          );
+          onDataLoaded({
+            fileName: confirmedName,
+            table: meta.table,
+            xCol: xIdx,
+            yCol: yIdx >= 0 ? yIdx : Math.min(1, meta.table.columnCount - 1),
+            points,
+          });
+        },
+        onError: (msg) => setError(`${file.name}: ${msg}`),
       });
     };
     reader.onerror = () => {
@@ -151,45 +168,21 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
       }}
       onDrop={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         setIsDragging(false);
         const file = e.dataTransfer.files?.[0];
         if (file) processFile(file);
       }}
       data-testid="pinned-dataset-header"
-      className={`border-b border-[#E4E4E0] p-3 shrink-0 space-y-1.5 transition-colors ${
+      className={`border-b border-[#E4E4E0] p-3 shrink-0 space-y-2 transition-colors ${
         isDragging ? 'bg-[#EFEFEC]' : 'bg-[#F7F7F5]'
       }`}
     >
+      {/* Top Row: DATASET label + compact Upload button */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753]">
           Dataset
         </span>
-        <span className="text-[10px] font-mono text-[#8A8A84] truncate">
-          {uploadHint}
-        </span>
-      </div>
-
-      <div className="flex items-center gap-1.5">
-        <select
-          aria-label={presetAriaLabel}
-          value={presetValue}
-          onChange={(e) => {
-            if (e.target.value !== '__custom__') {
-              onSelectPreset(e.target.value);
-            }
-          }}
-          className="flex-1 min-w-0 h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
-        >
-          {presetOptions.map((opt) => (
-            <option key={opt.id} value={opt.id} title={opt.title ?? opt.label}>
-              {opt.label}
-            </option>
-          ))}
-          {presetValue === '__custom__' && (
-            <option value="__custom__">Loaded: {customLabel ?? 'Custom'}</option>
-          )}
-        </select>
-
         <input
           ref={fileInputRef}
           type="file"
@@ -205,13 +198,34 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          title={`Upload or drag-and-drop (${uploadHint})`}
-          className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors shrink-0 whitespace-nowrap"
+          title={`Upload or drop file (${uploadHint})`}
+          className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors shrink-0 whitespace-nowrap"
         >
           <Upload className="w-3 h-3 text-[#575753]" aria-hidden="true" />
           <span>Upload</span>
         </button>
       </div>
+
+      {/* Second Row: Unclamped full-width preset selector */}
+      <select
+        aria-label={presetAriaLabel}
+        value={presetValue}
+        onChange={(e) => {
+          if (e.target.value !== '__custom__') {
+            onSelectPreset(e.target.value);
+          }
+        }}
+        className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+      >
+        {presetOptions.map((opt) => (
+          <option key={opt.id} value={opt.id} title={opt.title ?? opt.label}>
+            {opt.label}
+          </option>
+        ))}
+        {presetValue === '__custom__' && (
+          <option value="__custom__">Loaded: {customLabel ?? 'Custom'}</option>
+        )}
+      </select>
 
       {error && (
         <div
@@ -423,6 +437,7 @@ export interface AnalysisDockTab {
   id: string;
   label: string;
   content: React.ReactNode;
+  flush?: boolean;
 }
 
 interface AnalysisDockProps {
@@ -477,7 +492,9 @@ export const AnalysisDock: React.FC<AnalysisDockProps> = ({
         })}
       </div>
 
-      <div className="p-4 bg-white flex-1">{activeTab?.content}</div>
+      <div className={`${activeTab?.flush ? 'p-0' : 'p-4'} bg-white flex-1`}>
+        {activeTab?.content}
+      </div>
     </section>
   );
 };

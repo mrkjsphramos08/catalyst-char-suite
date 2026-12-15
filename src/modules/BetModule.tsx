@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Target, Trash2 } from 'lucide-react';
 import { BET_PRESETS } from '../data/presets';
 import {
@@ -17,11 +17,11 @@ import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
 import {
-  DualWindowControl,
   InlineNotice,
   NumericSlider,
   SegmentedControl,
 } from '../components/ControlPrimitives';
+import { RangeControl } from '../components/RangeControl';
 import {
   AnalysisDock,
   InlineEmptyBar,
@@ -30,6 +30,7 @@ import {
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
 import { useWorkspace } from '../context/WorkspaceContext';
+import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonBetSample } from '../utils/workspace';
 
 const COMPARE_PALETTE = ['#0F766E', '#6D28D9'];
@@ -37,6 +38,7 @@ const COMPARE_PALETTE = ['#0F766E', '#6D28D9'];
 export const BetModule: React.FC = () => {
   const initial = BET_PRESETS[0];
   const { modules, setBetState, publishBetKpis } = useWorkspace();
+  const { registerModuleDropHandler } = useFileImport();
   const betState = modules.bet;
   const {
     presetId,
@@ -172,6 +174,33 @@ export const BetModule: React.FC = () => {
       setPMax(opt.pMax);
     }
   };
+
+  const handleUploadPrimaryRef = useRef(handleUploadPrimary);
+  handleUploadPrimaryRef.current = handleUploadPrimary;
+
+  useEffect(() => {
+    return registerModuleDropHandler({
+      moduleId: 'bet',
+      label: 'BET Physisorption',
+      xLabelHint: 'Relative Pressure (P/P₀)',
+      yLabelHint: 'Volume Adsorbed (cm³/g STP)',
+      onTabularData: (points, fileName) => {
+        handleUploadPrimaryRef.current({
+          fileName,
+          table: {
+            headers: ['P/P₀', 'Volume Adsorbed (cm³/g STP)'],
+            rows: points.map((p) => [p.x, p.y]),
+            columnCount: 2,
+            delimiterLabel: 'Tabular',
+            skippedHeaderLines: 0,
+          },
+          xCol: 0,
+          yCol: 1,
+          points,
+        });
+      },
+    });
+  }, [registerModuleDropHandler]);
 
   const handleAutoFindRouquerol = () => {
     const opt = findOptimalRouquerolWindow(adsorptionPts, crossSection);
@@ -455,6 +484,7 @@ export const BetModule: React.FC = () => {
       value: rouqTone.label,
       detail: `[${pMin.toFixed(3)}, ${pMax.toFixed(3)}] · ${analysis.fitPoints.length} pts`,
       tone: rouqTone.kpiTone,
+      showStatusDot: true,
     },
   ];
 
@@ -533,6 +563,7 @@ export const BetModule: React.FC = () => {
       customLabel={activeName}
       onSelectPreset={handleSelectPreset}
       uploadHint=".csv, .tsv, .txt"
+      moduleHint="bet"
       activeUpload={uploadedPrimary?.dataset ?? null}
       onDataLoaded={handleUploadPrimary}
       onClearUpload={() => handleSelectPreset(BET_PRESETS[0].id)}
@@ -551,32 +582,19 @@ export const BetModule: React.FC = () => {
           <span>Auto-Find Rouquerol Window</span>
         </button>
 
-        <DualWindowControl
-          idPrefix="bet-p"
-          minLabel="P/P₀ Min"
-          maxLabel="P/P₀ Max"
-          minVal={pMin}
-          maxVal={pMax}
-          boundMin={0.005}
-          boundMax={0.45}
+        <RangeControl
+          label="BET P/P₀ Window"
+          minLimit={0.005}
+          maxLimit={0.45}
+          minValue={pMin}
+          maxValue={pMax}
           step={0.005}
           decimals={3}
+          accentColor="#1E3A5F"
           onChange={(lo, hi) => {
-            setPMin(lo);
-            setPMax(hi);
+            setPMin(Number(lo.toFixed(3)));
+            setPMax(Number(hi.toFixed(3)));
           }}
-        />
-
-        <NumericSlider
-          id="bet-sigma"
-          label="N₂ Cross-Section (σ)"
-          value={crossSection}
-          min={0.12}
-          max={0.22}
-          step={0.001}
-          unit="nm²"
-          decimals={3}
-          onChange={setCrossSection}
         />
 
         <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer pt-1">
@@ -589,6 +607,28 @@ export const BetModule: React.FC = () => {
             className="w-3.5 h-3.5"
           />
         </label>
+      </InspectorAccordion>
+
+      <InspectorAccordion
+        title="Adsorbate Constants"
+        defaultOpen={false}
+        meta={
+          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+            N₂ · {crossSection.toFixed(3)} nm²
+          </span>
+        }
+      >
+        <NumericSlider
+          id="bet-sigma"
+          label="N₂ Cross-Section (σ)"
+          value={crossSection}
+          min={0.12}
+          max={0.22}
+          step={0.001}
+          unit="nm²"
+          decimals={3}
+          onChange={setCrossSection}
+        />
       </InspectorAccordion>
 
       <InspectorAccordion
@@ -646,6 +686,7 @@ export const BetModule: React.FC = () => {
         <DataUploader
           label="Upload Separate Desorption Branch"
           hint="Optional override if not combined"
+          moduleHint="bet"
           onDataLoaded={setUploadedDesOverride}
           activeDataset={uploadedDesOverride}
           onClear={() => setUploadedDesOverride(null)}
@@ -690,6 +731,7 @@ export const BetModule: React.FC = () => {
         <DataUploader
           label="Upload Comparison Isotherm"
           hint="Overlay up to 3 total isotherms"
+          moduleHint="bet"
           onDataLoaded={handleUploadComparison}
           activeDataset={null}
           compact
@@ -733,13 +775,15 @@ export const BetModule: React.FC = () => {
     {
       id: 'bet',
       label: 'BET Linear & Rouquerol',
+      flush: true,
       content: (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-          <div className="xl:col-span-8">
+        <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0]">
+          <div className="xl:col-span-8 bg-white">
             <ScientificPlot
+              frameless
               title="BET Linear Transform"
-              subtitle={`P/P₀ ∈ [${pMin.toFixed(3)}, ${pMax.toFixed(3)}] · Vm = ${
-                analysis.monolayerVm !== null ? `${analysis.monolayerVm.toFixed(2)} cm³/g` : '—'
+              subtitle={`P/P₀ ${pMin.toFixed(3)}–${pMax.toFixed(3)} · Vm ${
+                analysis.monolayerVm !== null ? `${analysis.monolayerVm.toFixed(1)} cm³/g` : '—'
               }`}
               xLabel="Relative Pressure (P / P₀)"
               yLabel="1 / [V · (P₀/P − 1)] (g cm⁻³ STP)"
@@ -754,15 +798,16 @@ export const BetModule: React.FC = () => {
                 setPMin(Number(clampedLo.toFixed(3)));
                 setPMax(Number(clampedHi.toFixed(3)));
               }}
-              rangeSelectLabel="Select BET Window"
+              rangeSelectLabel="Select Window"
               rangeSelectDecimals={3}
+              formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
               svgFilename={`phaselab_bet_transform_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
               csvExport={csvExport}
               testId="bet-transform-plot"
             />
           </div>
 
-          <div className="xl:col-span-4 border border-[#E4E4E0] rounded bg-[#FAFAF9] p-3 space-y-3 text-xs">
+          <div className="xl:col-span-4 bg-[#FAFAF9]/60 p-4 space-y-3 text-xs">
             <div className="flex items-center justify-between border-b border-[#E4E4E0] pb-2">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
                 Regression &amp; Monolayer
@@ -776,7 +821,7 @@ export const BetModule: React.FC = () => {
               </span>
             </div>
 
-            <dl className="grid grid-cols-2 gap-2.5 tabular-nums">
+            <dl className="grid grid-cols-2 gap-3 tabular-nums">
               <div>
                 <dt className="text-[10px] uppercase tracking-wider text-[#8A8A84]">Monolayer Vm</dt>
                 <dd className="font-mono font-semibold text-[#141413]">
@@ -803,7 +848,7 @@ export const BetModule: React.FC = () => {
               </div>
             </dl>
 
-            <div className="pt-2 border-t border-[#E4E4E0] space-y-1">
+            <div className="pt-2.5 border-t border-[#E4E4E0] space-y-1">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
                 IUPAC Classification
               </div>
@@ -901,6 +946,7 @@ export const BetModule: React.FC = () => {
               setTMax(Number(cHi.toFixed(2)));
             }}
             rangeSelectLabel="Select t-Window"
+            formatCrosshairX={(x) => `t = ${x.toFixed(2)} nm`}
             svgFilename={`phaselab_tplot_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
             testId="bet-tplot-plot"
           />
@@ -995,6 +1041,7 @@ export const BetModule: React.FC = () => {
                   ]
                 : []
             }
+            formatCrosshairX={(x) => `D_p = ${x.toFixed(1)} nm`}
             svgFilename={`phaselab_bjh_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
             testId="bet-bjh-plot"
           />
@@ -1178,6 +1225,16 @@ export const BetModule: React.FC = () => {
             ? { min: pMin, max: pMax, label: 'BET Window', color: '#1E3A5F' }
             : undefined
         }
+        onRangeSelect={(lo, hi) => {
+          const clampedLo = Math.max(0.005, Math.min(0.42, lo));
+          const clampedHi = Math.max(clampedLo + 0.015, Math.min(0.45, hi));
+          setPMin(Number(clampedLo.toFixed(3)));
+          setPMax(Number(clampedHi.toFixed(3)));
+        }}
+        rangeSelectLabel="Select BET Window"
+        rangeSelectDecimals={3}
+        formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
+        formatCrosshairY={(y) => `V = ${y.toFixed(1)} cm³/g`}
         headerRight={
           <span
             data-testid="iupac-badge"

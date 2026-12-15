@@ -62,7 +62,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
         <div
           role="radiogroup"
           aria-label="Crystal system for lattice refinement"
-          className="inline-flex flex-wrap items-center bg-[#EFEFEC] border border-[#D4D4CE] rounded p-0.5 gap-0.5"
+          className="inline-flex flex-wrap items-center bg-[#EBEBE6] rounded p-[2px] gap-0.5"
         >
           {CRYSTAL_SYSTEM_OPTIONS.map((opt) => {
             const active = crystalSystem === opt.value;
@@ -73,10 +73,10 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                 role="radio"
                 aria-checked={active}
                 onClick={() => onChangeCrystalSystem(opt.value)}
-                className={`px-2.5 h-6 text-[11px] font-medium rounded-xs whitespace-nowrap transition-colors ${
+                className={`px-2.5 h-6 text-[11px] rounded-[3px] border whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-[#18181B] text-white'
-                    : 'text-[#575753] hover:text-[#141413]'
+                    ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                    : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
                 }`}
               >
                 {opt.label}
