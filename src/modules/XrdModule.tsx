@@ -42,6 +42,7 @@ import {
   REFERENCE_PHASE_COLORS,
   type LoadedReferencePhase,
 } from '../components/CodReferencePanel';
+import { inferCrystalSystemFromSpaceGroup } from '../services/cod';
 import { LatticeRefinementCard } from '../components/LatticeRefinementCard';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
@@ -638,6 +639,78 @@ export const XrdModule: React.FC = () => {
     setLoadedRefPhases((prev) => prev.filter((p) => p.id !== id));
   };
 
+  const handleIndexWhWithPhase = (phaseId: string): { matched: number; total: number } => {
+    const found = projectedCodPhases.find((item) => item.phase.id === phaseId);
+    if (!found) return { matched: 0, total: 0 };
+
+    const sticks = found.projected.filter((s) => s.intensity >= 1);
+    const findBestStick = (twoTheta: number): string | null => {
+      let bestHkl: string | null = null;
+      let bestDiff = 0.300001;
+      let bestInt = -1;
+      for (const st of sticks) {
+        const diff = Math.abs(st.twoTheta - twoTheta);
+        if (diff <= 0.3) {
+          if (diff < bestDiff - 0.02 || (Math.abs(diff - bestDiff) <= 0.02 && st.intensity > bestInt)) {
+            bestDiff = diff;
+            bestInt = st.intensity;
+            bestHkl = st.hkl;
+          }
+        }
+      }
+      return bestHkl;
+    };
+
+    const inferredSys = inferCrystalSystemFromSpaceGroup(found.phase.spaceGroup);
+    if (inferredSys) {
+      setCrystalSystem(inferredSys);
+    }
+
+    // If W-H table is currently empty, auto-populate from detected peaks first so Index W-H always works in one click
+    let baseEntries = whPeaks;
+    if (baseEntries.length === 0 && detectedPeaks.length > 0) {
+      const built: WhPeakEntry[] = [];
+      detectedPeaks.forEach((pk, idx) => {
+        if (!pk.analysis.valid || pk.analysis.fwhmCorr === null) return;
+        const entry = createWhPeakEntry(
+          `wh-auto-${idx}-${pk.analysis.twoTheta0.toFixed(2)}`,
+          `Peak ${idx + 1}`,
+          pk.analysis
+        );
+        if (entry) built.push(entry);
+      });
+      baseEntries = built;
+    }
+
+    if (baseEntries.length === 0) return { matched: 0, total: 0 };
+
+    let matched = 0;
+    const updated = baseEntries.map((pk, idx) => {
+      const hklStr = findBestStick(pk.twoTheta0);
+      const parsed = parseHklString(hklStr);
+      if (parsed) {
+        matched++;
+        return {
+          ...pk,
+          label: `(${parsed.h}${parsed.k}${parsed.l})`,
+          h: parsed.h,
+          k: parsed.k,
+          l: parsed.l,
+        };
+      }
+      return {
+        ...pk,
+        label: `Peak ${idx + 1}`,
+        h: null,
+        k: null,
+        l: null,
+      };
+    });
+
+    setWhPeaks(updated);
+    return { matched, total: updated.length };
+  };
+
   const handleSelectPrimaryPreset = (presetId: string) => {
     const preset = XRD_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -935,6 +1008,7 @@ export const XrdModule: React.FC = () => {
           onTogglePhaseVisible={handleToggleCodPhase}
           onUpdatePhaseScale={handleUpdateCodPhaseScale}
           onRemovePhase={handleRemoveCodPhase}
+          onIndexWhWithPhase={handleIndexWhWithPhase}
         />
 
         <SidebarSection title="Radiation & Preprocessing">

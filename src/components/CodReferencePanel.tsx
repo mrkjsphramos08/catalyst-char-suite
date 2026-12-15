@@ -1,23 +1,30 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  Filter,
+  ListChecks,
   Loader2,
   Search,
   Settings,
-  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   buildCodCifUrl,
   buildCodEntryUrl,
   buildCodSearchUrl,
   fetchCodCif,
+  formatCodFormulaHill,
+  getEffectiveRFactor,
+  processCodResults,
   searchCod,
   type CodFetchError,
   type CodSearchEntry,
+  type CodSortBy,
 } from '../services/cod';
 import {
   projectSticksToWavelength,
@@ -54,6 +61,49 @@ interface CodReferencePanelProps {
   onTogglePhaseVisible: (id: string) => void;
   onUpdatePhaseScale: (id: string, scale: number) => void;
   onRemovePhase: (id: string) => void;
+  onIndexWhWithPhase?: (id: string) => { matched: number; total: number };
+}
+
+function renderFormulaWithSubscripts(formula: string): React.ReactNode {
+  const parts: React.ReactNode[] = [];
+  const regex = /([A-Za-z)\]])([0-9]+(?:\.[0-9]+)?)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = regex.exec(formula)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(formula.slice(lastIndex, match.index));
+    }
+    parts.push(match[1]);
+    parts.push(
+      <sub key={keyIdx++} className="text-[0.75em] leading-none">
+        {match[2]}
+      </sub>
+    );
+    lastIndex = regex.lastIndex;
+  }
+
+  if (lastIndex < formula.length) {
+    parts.push(formula.slice(lastIndex));
+  }
+  return parts.length > 0 ? parts : formula;
+}
+
+function formatCellMetadata(entry: CodSearchEntry): string[] {
+  const segments: string[] = [];
+  if (entry.a !== undefined && entry.c !== undefined) {
+    segments.push(`a=${entry.a.toFixed(2)} c=${entry.c.toFixed(2)} Å`);
+  } else if (entry.a !== undefined) {
+    segments.push(`a=${entry.a.toFixed(2)} Å`);
+  }
+  if (entry.vol !== undefined) {
+    segments.push(`V=${entry.vol >= 100 ? entry.vol.toFixed(1) : entry.vol.toFixed(2)} Å³`);
+  }
+  if (entry.year !== undefined) {
+    segments.push(String(Math.round(entry.year)));
+  }
+  return segments;
 }
 
 function downloadStickCsv(
@@ -99,19 +149,26 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   onTogglePhaseVisible,
   onUpdatePhaseScale,
   onRemovePhase,
+  onIndexWhWithPhase,
 }) => {
   const [elements, setElements] = useState('Co, O');
   const [exactElements, setExactElements] = useState(true);
+  const [formulaQuery, setFormulaQuery] = useState('');
+  const [sgQuery, setSgQuery] = useState('');
   const [mineralText, setMineralText] = useState('');
   const [codIdQuery, setCodIdQuery] = useState('');
-  const [maxResults, setMaxResults] = useState(15);
+
+  const [uniquePolymorphs, setUniquePolymorphs] = useState(true);
+  const [sortBy, setSortBy] = useState<CodSortBy>('quality');
+  const [filterText, setFilterText] = useState('');
 
   const [showProxySettings, setShowProxySettings] = useState(false);
   const [proxyPrefix, setProxyPrefix] = useState('');
 
   const [searching, setSearching] = useState(false);
   const [loadingCodId, setLoadingCodId] = useState<string | null>(null);
-  const [results, setResults] = useState<CodSearchEntry[] | null>(null);
+  const [rawResults, setRawResults] = useState<CodSearchEntry[] | null>(null);
+  const [indexedFeedback, setIndexedFeedback] = useState<Record<string, string>>({});
   const [errorState, setErrorState] = useState<{
     message: string;
     directUrl?: string;
@@ -122,10 +179,32 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   const cifInputRef = useRef<HTMLInputElement | null>(null);
 
   const atLimit = loadedPhases.length >= 3;
+  const loadedCodIdSet = useMemo(
+    () => new Set(loadedPhases.map((p) => p.codId).filter((v): v is string => Boolean(v))),
+    [loadedPhases]
+  );
+
+  const formattedFormulaPreview = useMemo(() => {
+    const trimmed = formulaQuery.trim();
+    if (!trimmed) return '';
+    const hill = formatCodFormulaHill(trimmed);
+    return hill && hill !== trimmed ? hill : '';
+  }, [formulaQuery]);
+
+  const displayedResults = useMemo(() => {
+    if (!rawResults) return [];
+    return processCodResults(rawResults, {
+      uniquePolymorphs,
+      sortBy,
+      filterText,
+    });
+  }, [rawResults, uniquePolymorphs, sortBy, filterText]);
 
   const runSearch = async (query: {
     elements: string;
     exactElements: boolean;
+    formula: string;
+    sg: string;
     text: string;
     codId: string;
   }) => {
@@ -135,16 +214,19 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       const entries = await searchCod({
         elements: query.elements,
         exactElements: query.exactElements,
+        formula: query.formula,
+        sg: query.sg,
         text: query.text,
         codId: query.codId,
-        limit: maxResults,
+        limit: 50,
         proxyPrefix,
       });
-      setResults(entries);
+      setRawResults(entries);
+      setFilterText('');
       if (entries.length === 0) {
         setErrorState({
           message:
-            'No matching COD entries found. Try broadening elements or removing exact-element filter.',
+            'No matching COD entries found. Try broadening elements, formula, or space group.',
         });
       }
     } catch (err) {
@@ -156,6 +238,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           : buildCodSearchUrl({
               elements: query.elements,
               exactElements: query.exactElements,
+              formula: query.formula,
+              sg: query.sg,
               text: query.text,
               codId: query.codId,
             }));
@@ -174,6 +258,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
     await runSearch({
       elements,
       exactElements,
+      formula: formulaQuery,
+      sg: sgQuery,
       text: mineralText,
       codId: codIdQuery,
     });
@@ -182,20 +268,26 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   const handleQuickChip = (chipElements: string) => {
     setElements(chipElements);
     setExactElements(true);
+    setFormulaQuery('');
+    setSgQuery('');
     setMineralText('');
     setCodIdQuery('');
     void runSearch({
       elements: chipElements,
       exactElements: true,
+      formula: '',
+      sg: '',
       text: '',
       codId: '',
     });
   };
 
   const handleLoadCodEntry = async (entry: CodSearchEntry) => {
+    if (loadedCodIdSet.has(entry.codId)) return;
     if (atLimit) {
       setErrorState({
-        message: 'Maximum of 3 COD/CIF reference stick overlays reached. Remove one to add another.',
+        message:
+          'Maximum of 3 COD/CIF reference stick overlays reached. Remove one to add another.',
       });
       return;
     }
@@ -209,12 +301,14 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         twoThetaMax: 80,
       });
       if (sim.peaks.length === 0) {
-        throw new Error(`No reflections found between 10° and 80° (Cu Kα) for COD ${entry.codId}.`);
+        throw new Error(
+          `No reflections found between 10° and 80° (Cu Kα) for COD ${entry.codId}.`
+        );
       }
       onAddPhase({
         id: `cod-${entry.codId}-${Date.now()}`,
         formula: entry.formula !== 'Unknown' ? entry.formula : sim.parsed.formula,
-        name: entry.mineral || entry.chemname || sim.parsed.name,
+        name: entry.mineral || entry.commonname || entry.chemname || sim.parsed.name,
         spaceGroup: entry.sg !== '—' ? entry.sg : sim.parsed.spaceGroup,
         codId: entry.codId,
         sourceLabel: `COD ${entry.codId}`,
@@ -235,10 +329,27 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
     }
   };
 
+  const handleIndexWhClick = (phaseId: string) => {
+    if (!onIndexWhWithPhase) return;
+    const result = onIndexWhWithPhase(phaseId);
+    const label =
+      result.total > 0 ? `Indexed ${result.matched}/${result.total}` : 'No W-H peaks';
+    setIndexedFeedback((prev) => ({ ...prev, [phaseId]: label }));
+    setTimeout(() => {
+      setIndexedFeedback((prev) => {
+        if (!(phaseId in prev)) return prev;
+        const next = { ...prev };
+        delete next[phaseId];
+        return next;
+      });
+    }, 2400);
+  };
+
   const processLocalCif = (file: File) => {
     if (atLimit) {
       setErrorState({
-        message: 'Maximum of 3 COD/CIF reference stick overlays reached. Remove one to load another.',
+        message:
+          'Maximum of 3 COD/CIF reference stick overlays reached. Remove one to load another.',
       });
       return;
     }
@@ -252,7 +363,9 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           twoThetaMax: 80,
         });
         if (sim.peaks.length === 0) {
-          throw new Error('CIF parsed successfully, but no allowed reflections fell within 10°–80°.');
+          throw new Error(
+            'CIF parsed successfully, but no allowed reflections fell within 10°–80°.'
+          );
         }
         setErrorState(null);
         const baseName = file.name.replace(/\.cif$/i, '');
@@ -371,6 +484,40 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           />
         </label>
 
+        {/* Chemical Formula & Space Group */}
+        <div className="grid grid-cols-12 gap-1.5">
+          <label className="col-span-6 block">
+            <span className="block text-[11px] text-[#5A6070] mb-0.5">
+              Chemical Formula
+            </span>
+            <input
+              type="text"
+              aria-label="COD Chemical Formula"
+              value={formulaQuery}
+              onChange={(e) => setFormulaQuery(e.target.value)}
+              placeholder="e.g. LiCoO2"
+              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+            />
+            {formattedFormulaPreview && (
+              <span className="block text-[10px] font-mono text-[#0F766E] mt-0.5 truncate">
+                Hill: {formattedFormulaPreview}
+              </span>
+            )}
+          </label>
+          <label className="col-span-6 block">
+            <span className="block text-[11px] text-[#5A6070] mb-0.5">Space Group</span>
+            <input
+              type="text"
+              aria-label="COD Space Group"
+              value={sgQuery}
+              onChange={(e) => setSgQuery(e.target.value)}
+              placeholder="e.g. R -3 m"
+              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+            />
+          </label>
+        </div>
+
+        {/* Mineral / Name & COD ID */}
         <div className="grid grid-cols-12 gap-1.5">
           <label className="col-span-7 block">
             <span className="block text-[11px] text-[#5A6070] mb-0.5">Mineral / Name</span>
@@ -396,36 +543,18 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           </label>
         </div>
 
-        <div className="flex items-center gap-2">
-          <label className="flex items-center gap-1.5 text-[11px] text-[#5A6070] shrink-0">
-            <span>Max</span>
-            <input
-              type="number"
-              aria-label="Max COD results"
-              min={1}
-              max={50}
-              value={maxResults}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (Number.isFinite(v) && v >= 1) setMaxResults(Math.min(50, Math.round(v)));
-              }}
-              className="w-12 px-1.5 py-1 text-center font-mono text-xs bg-white border border-[#E2E4E9] rounded text-[#111318]"
-            />
-          </label>
-
-          <button
-            type="submit"
-            disabled={searching}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#94A3B8] rounded transition-colors whitespace-nowrap"
-          >
-            {searching ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Search className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{searching ? 'Searching…' : 'Search COD'}</span>
-          </button>
-        </div>
+        <button
+          type="submit"
+          disabled={searching}
+          className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#94A3B8] rounded transition-colors whitespace-nowrap"
+        >
+          {searching ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Search className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+          <span>{searching ? 'Searching COD…' : 'Search COD'}</span>
+        </button>
       </form>
 
       {/* Inline Error / CORS Fallback Banner */}
@@ -457,58 +586,171 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         </div>
       )}
 
-      {/* Search Results List */}
-      {results && results.length > 0 && (
-        <div
-          className="border border-[#E2E4E9] rounded divide-y divide-[#E2E4E9] max-h-48 overflow-y-auto bg-[#FCFCFB]"
-          data-testid="cod-results-list"
-        >
-          {results.map((entry) => {
-            const isLoading = loadingCodId === entry.codId;
-            return (
-              <div
-                key={entry.codId}
-                className="px-2.5 py-2 flex items-start justify-between gap-2 text-xs hover:bg-[#F7F7F5]"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-baseline gap-1.5 flex-wrap">
-                    <span className="font-mono font-semibold text-[#111318]">
-                      {entry.formula}
-                    </span>
-                    <span className="font-mono text-[10px] text-[#5A6070]">
-                      {entry.sg}
-                    </span>
-                  </div>
-                  {(entry.mineral || entry.chemname) && (
-                    <p
-                      className="text-[11px] text-[#5A6070] truncate"
-                      title={entry.mineral || entry.chemname}
-                    >
-                      {entry.mineral || entry.chemname}
-                    </p>
-                  )}
-                  <a
-                    href={buildCodEntryUrl(entry.codId)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[#1D4ED8] hover:underline"
-                  >
-                    <span>COD {entry.codId}</span>
-                    <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
-                  </a>
-                </div>
+      {/* Deduplication, Sort, Filter & Rich Search Results */}
+      {rawResults && rawResults.length > 0 && (
+        <div className="space-y-1.5" data-testid="cod-results-section">
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-[#111318] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={uniquePolymorphs}
+                onChange={(e) => setUniquePolymorphs(e.target.checked)}
+                className="accent-[#1D4ED8] w-3.5 h-3.5"
+              />
+              <span>Unique Polymorphs Only</span>
+            </label>
+            <span className="font-mono text-[10px] text-[#5A6070] tabular-nums">
+              {displayedResults.length}/{rawResults.length}
+            </span>
+          </div>
 
-                <button
-                  type="button"
-                  disabled={isLoading || atLimit}
-                  onClick={() => handleLoadCodEntry(entry)}
-                  className="px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-50 rounded shrink-0 whitespace-nowrap"
-                >
-                  {isLoading ? 'Loading…' : 'Load Sticks'}
-                </button>
-              </div>
-            );
-          })}
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-1.5">
+              <span className="text-[11px] text-[#5A6070] shrink-0">Sort</span>
+              <select
+                aria-label="Sort COD results"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as CodSortBy)}
+                className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              >
+                <option value="quality">Best Quality (R-factor)</option>
+                <option value="year">Newest Year</option>
+                <option value="volume">Smallest Cell Volume</option>
+              </select>
+            </label>
+            <div className="relative">
+              <Filter
+                className="w-3 h-3 text-[#5A6070] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                aria-label="Filter COD results"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter results by space group, mineral, or COD ID..."
+                className="w-full pl-6 pr-2 py-1 text-[11px] bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+              />
+            </div>
+          </div>
+
+          {displayedResults.length === 0 ? (
+            <div className="px-2.5 py-3 text-center text-[11px] text-[#5A6070] border border-[#E2E4E9] rounded bg-[#FCFCFB]">
+              No results match &ldquo;{filterText}&rdquo;.
+            </div>
+          ) : (
+            <div
+              className="border border-[#E2E4E9] rounded divide-y divide-[#E2E4E9] max-h-64 overflow-y-auto bg-[#FCFCFB]"
+              data-testid="cod-results-list"
+            >
+              {displayedResults.map((entry) => {
+                const isLoading = loadingCodId === entry.codId;
+                const isLoaded = loadedCodIdSet.has(entry.codId);
+                const rVal = getEffectiveRFactor(entry);
+                const readableName = entry.mineral || entry.commonname || entry.chemname;
+                const metaParts = formatCellMetadata(entry);
+
+                const rTone =
+                  rVal !== undefined
+                    ? rVal <= 0.05
+                      ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/25'
+                      : rVal <= 0.1
+                      ? 'text-[#B45309] bg-[#B45309]/10 border-[#B45309]/25'
+                      : 'text-[#5A6070] bg-white border-[#E2E4E9]'
+                    : '';
+
+                return (
+                  <div
+                    key={entry.codId}
+                    className="px-2.5 py-2 space-y-1 text-xs hover:bg-[#F7F7F5]"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono font-semibold text-[#111318]">
+                            {renderFormulaWithSubscripts(entry.formula)}
+                          </span>
+                          <span className="px-1 py-0.2 text-[10px] font-mono text-[#5A6070] bg-white border border-[#E2E4E9] rounded">
+                            {entry.sg}
+                          </span>
+                        </div>
+                        {readableName && (
+                          <p
+                            className="text-[11px] text-[#5A6070] truncate mt-0.5"
+                            title={readableName}
+                          >
+                            {readableName}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isLoading || isLoaded || atLimit}
+                        onClick={() => handleLoadCodEntry(entry)}
+                        aria-label={
+                          isLoaded
+                            ? `COD ${entry.codId} loaded`
+                            : `Load sticks for COD ${entry.codId}`
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded shrink-0 whitespace-nowrap border transition-colors ${
+                          isLoaded
+                            ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/30 cursor-default'
+                            : 'text-[#111318] bg-white border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] disabled:opacity-50'
+                        }`}
+                      >
+                        {isLoading ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                            <span>Loading…</span>
+                          </>
+                        ) : isLoaded ? (
+                          <>
+                            <span>Loaded</span>
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          </>
+                        ) : (
+                          <span>Load Sticks</span>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono text-[10px] text-[#5A6070] tabular-nums">
+                      <div className="flex items-center gap-1 flex-wrap min-w-0">
+                        <a
+                          href={buildCodEntryUrl(entry.codId)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[#1D4ED8] hover:underline shrink-0"
+                        >
+                          <span>COD {entry.codId}</span>
+                          <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                        </a>
+                        {metaParts.map((seg, i) => (
+                          <React.Fragment key={i}>
+                            <span aria-hidden="true">·</span>
+                            <span>{seg}</span>
+                          </React.Fragment>
+                        ))}
+                      </div>
+                      {rVal !== undefined && (
+                        <span
+                          title={
+                            entry.rObs !== undefined
+                              ? `Observed R-factor (Robs = ${entry.rObs})`
+                              : `All-reflection R-factor (Rall = ${entry.rAll})`
+                          }
+                          className={`px-1 py-0.2 text-[10px] font-mono font-medium border rounded shrink-0 ${rTone}`}
+                        >
+                          R={rVal.toFixed(3)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -577,6 +819,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                   : 'text-[#5A6070] bg-white border-[#E2E4E9]'
                 : 'text-[#5A6070] bg-white border-[#E2E4E9]';
 
+            const feedbackMsg = indexedFeedback[phase.id];
+
             return (
               <div
                 key={phase.id}
@@ -591,7 +835,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono text-xs font-semibold text-[#111318]">
-                          {phase.formula}
+                          {renderFormulaWithSubscripts(phase.formula)}
                         </span>
                         {match && match.total > 0 && (
                           <span
@@ -606,77 +850,91 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                           {phase.spaceGroup}
                         </span>
                       </div>
-                    <div className="text-[10px] font-mono text-[#5A6070] flex items-center gap-1.5 flex-wrap">
-                      <span>{phase.peaks.length} sticks</span>
-                      <span>·</span>
-                      {phase.codId ? (
-                        <a
-                          href={buildCodEntryUrl(phase.codId)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[#1D4ED8] hover:underline inline-flex items-center gap-0.5"
-                        >
-                          <span>COD {phase.codId}</span>
-                          <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
-                        </a>
-                      ) : (
-                        <span className="truncate max-w-[130px]" title={phase.sourceLabel}>
-                          {phase.sourceLabel}
-                        </span>
-                      )}
+                      <div className="text-[10px] font-mono text-[#5A6070] flex items-center gap-1.5 flex-wrap">
+                        <span>{phase.peaks.length} sticks</span>
+                        <span>·</span>
+                        {phase.codId ? (
+                          <a
+                            href={buildCodEntryUrl(phase.codId)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[#1D4ED8] hover:underline inline-flex items-center gap-0.5"
+                          >
+                            <span>COD {phase.codId}</span>
+                            <ExternalLink className="w-2.5 h-2.5" aria-hidden="true" />
+                          </a>
+                        ) : (
+                          <span className="truncate max-w-[130px]" title={phase.sourceLabel}>
+                            {phase.sourceLabel}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                  </div>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onTogglePhaseVisible(phase.id)}
+                      aria-label={`${phase.visible ? 'Hide' : 'Show'} ${phase.formula} reference sticks`}
+                      title={phase.visible ? 'Hide sticks' : 'Show sticks'}
+                      className="p-1 text-[#5A6070] hover:text-[#111318] rounded"
+                    >
+                      {phase.visible ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemovePhase(phase.id)}
+                      aria-label={`Remove ${phase.formula} reference phase`}
+                      title="Remove phase"
+                      className="p-1 text-[#5A6070] hover:text-[#DC2626] rounded"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-2">
+                  <label className="text-[10px] text-[#5A6070] shrink-0">Scale</label>
+                  <input
+                    type="range"
+                    aria-label={`${phase.formula} stick scale height`}
+                    min={0.2}
+                    max={1.0}
+                    step={0.05}
+                    value={phase.scale}
+                    onChange={(e) => onUpdatePhaseScale(phase.id, Number(e.target.value))}
+                    className="flex-1"
+                  />
+                  <span className="font-mono text-[10px] text-[#5A6070] w-8 text-right tabular-nums">
+                    {Math.round(phase.scale * 100)}%
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onTogglePhaseVisible(phase.id)}
-                    aria-label={`${phase.visible ? 'Hide' : 'Show'} ${phase.formula} reference sticks`}
-                    className="p-1 text-[#5A6070] hover:text-[#111318] rounded"
+                    onClick={() => handleIndexWhClick(phase.id)}
+                    title="Re-index Williamson-Hall & Lattice Refinement (hkl) values using this phase's reflections within ±0.30°"
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#1D4ED8] bg-white border border-[#1D4ED8]/35 hover:bg-[#1D4ED8]/8 rounded transition-colors whitespace-nowrap"
                   >
-                    {phase.visible ? (
-                      <Eye className="w-3.5 h-3.5" />
-                    ) : (
-                      <EyeOff className="w-3.5 h-3.5" />
-                    )}
+                    <ListChecks className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{feedbackMsg || 'Index W-H'}</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => onRemovePhase(phase.id)}
-                    aria-label={`Remove ${phase.formula} reference phase`}
-                    className="p-1 text-[#5A6070] hover:text-[#DC2626] rounded"
+                    onClick={() => downloadStickCsv(phase, activeLambda, activeRadLabel)}
+                    title="Export simulated stick list as CSV"
+                    className="inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded transition-colors whitespace-nowrap"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Download className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>CSV</span>
                   </button>
                 </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <label className="text-[10px] text-[#5A6070] shrink-0">Scale</label>
-                <input
-                  type="range"
-                  aria-label={`${phase.formula} stick scale height`}
-                  min={0.2}
-                  max={1.0}
-                  step={0.05}
-                  value={phase.scale}
-                  onChange={(e) => onUpdatePhaseScale(phase.id, Number(e.target.value))}
-                  className="flex-1"
-                />
-                <span className="font-mono text-[10px] text-[#5A6070] w-8 text-right">
-                  {Math.round(phase.scale * 100)}%
-                </span>
-              </div>
-
-                <button
-                  type="button"
-                  onClick={() => downloadStickCsv(phase, activeLambda, activeRadLabel)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded transition-colors"
-                >
-                  <Download className="w-3 h-3" aria-hidden="true" />
-                  <span>Save as CSV Stick List</span>
-                </button>
               </div>
             );
           })}
