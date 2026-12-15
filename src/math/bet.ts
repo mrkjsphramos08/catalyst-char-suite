@@ -484,8 +484,73 @@ export function findOptimalRouquerolWindow(
   };
 }
 
+interface BranchSlopeProfile {
+  maxSlope: number;
+  peakP: number;
+  distinctStepPeaks: number;
+}
+
+function measureBranchSlopeProfile(
+  sortedAsc: Point2D[],
+  pStart: number,
+  pEnd: number,
+  step = 0.02
+): BranchSlopeProfile {
+  if (sortedAsc.length < 4) {
+    return { maxSlope: 0, peakP: 0.5, distinctStepPeaks: 0 };
+  }
+  const samples: Array<{ p: number; slope: number }> = [];
+  for (let p = pStart; p <= pEnd + 1e-6; p += step) {
+    const vLo = interpolateVolumeAtPRel(sortedAsc, Math.max(0.005, p - step));
+    const vHi = interpolateVolumeAtPRel(sortedAsc, Math.min(0.99, p + step));
+    if (vLo !== null && vHi !== null) {
+      const slope = Math.max(0, (vHi - vLo) / (2 * step));
+      samples.push({ p, slope });
+    }
+  }
+  if (samples.length === 0) {
+    return { maxSlope: 0, peakP: 0.5, distinctStepPeaks: 0 };
+  }
+  let maxSlope = 0;
+  let peakP = samples[0].p;
+  for (const s of samples) {
+    if (s.slope > maxSlope) {
+      maxSlope = s.slope;
+      peakP = s.p;
+    }
+  }
+  // Count clearly separated slope peaks (>= 35% of maxSlope, separated by valley <= 55% of peak)
+  const peaks: Array<{ p: number; slope: number }> = [];
+  for (let i = 1; i < samples.length - 1; i++) {
+    const prev = samples[i - 1].slope;
+    const curr = samples[i].slope;
+    const next = samples[i + 1].slope;
+    if (curr >= prev && curr >= next && curr >= maxSlope * 0.35 && maxSlope > 1e-6) {
+      if (peaks.length === 0) {
+        peaks.push(samples[i]);
+      } else {
+        const last = peaks[peaks.length - 1];
+        if (samples[i].p - last.p >= 0.1) {
+          const valley = samples
+            .filter((s) => s.p > last.p && s.p < samples[i].p)
+            .reduce((mn, s) => Math.min(mn, s.slope), Infinity);
+          if (valley <= Math.min(last.slope, curr) * 0.55) {
+            peaks.push(samples[i]);
+          } else if (curr > last.slope) {
+            peaks[peaks.length - 1] = samples[i];
+          }
+        } else if (curr > last.slope) {
+          peaks[peaks.length - 1] = samples[i];
+        }
+      }
+    }
+  }
+  return { maxSlope, peakP, distinctStepPeaks: peaks.length };
+}
+
 /**
- * IUPAC physisorption isotherm & hysteresis loop heuristic classifier.
+ * Strict IUPAC 2015 physisorption isotherm & hysteresis loop classifier
+ * (Thommes et al., Pure Appl. Chem. 2015, 87(9-10): 1051-1069).
  */
 export function classifyIupacIsotherm(
   adsorptionPoints: Point2D[],
@@ -504,7 +569,7 @@ export function classifyIupacIsotherm(
       typeLabel: 'Unclassified',
       hysteresisLabel: null,
       badge: 'Insufficient Points',
-      rationale: 'Load a full N₂ isotherm across P/P₀ = 0.01–0.99 for IUPAC classification.',
+      rationale: 'Load a full N₂ isotherm across P/P₀ = 0.01–0.99 for IUPAC 2015 classification.',
     };
   }
 
@@ -516,15 +581,16 @@ export function classifyIupacIsotherm(
   const v096 = interpolateVolumeAtPRel(ads, 0.96) ?? vMax;
 
   const lowUptakeRatio = v005 / Math.max(1e-6, v096);
+  const broadMicroStep = (v020 - v005) / Math.max(1e-6, v096);
   const midStepRatio = (v082 - v045) / Math.max(1e-6, v096);
   const highTailRatio = (v096 - v082) / Math.max(1e-6, v096);
 
-  // Measure hysteresis loop width and location
+  // Measure hysteresis loop height, location, and closure point
   let maxLoopDiff = 0;
   let maxLoopP = 0.5;
   let closureP = 0.99;
   if (desAsc.length >= 4) {
-    for (let p = 0.42; p <= 0.95; p += 0.02) {
+    for (let p = 0.40; p <= 0.95; p += 0.02) {
       const va = interpolateVolumeAtPRel(ads, p);
       const vd = interpolateVolumeAtPRel(desAsc, p);
       if (va !== null && vd !== null) {
@@ -541,60 +607,114 @@ export function classifyIupacIsotherm(
   }
   const loopRelHeight = maxLoopDiff / vMax;
 
-  // Type I(a) Microporous: steep uptake below P/P0 = 0.05, plateauing across mid-P/P0
-  if (lowUptakeRatio >= 0.42 && midStepRatio < 0.22) {
-    const hyst = loopRelHeight >= 0.025 ? 'H4' : null;
+  const adsMesoSlope = measureBranchSlopeProfile(ads, 0.40, 0.92);
+  const desMesoSlope =
+    desAsc.length >= 4
+      ? measureBranchSlopeProfile(desAsc, 0.40, 0.92)
+      : { maxSlope: 0, peakP: 0.5, distinctStepPeaks: 0 };
+
+  const classifyMesoporeHysteresis = (): string => {
+    if (loopRelHeight < 0.05 || desAsc.length < 4) return 'Reversible (no hysteresis)';
+    if (desMesoSlope.distinctStepPeaks >= 2 && midStepRatio >= 0.25) return 'H5';
+    if (highTailRatio >= 0.24 && maxLoopP >= 0.75) return 'H3';
+    const slopeRatio = desMesoSlope.maxSlope / Math.max(1e-6, adsMesoSlope.maxSlope);
+    const adsNormSlope = adsMesoSlope.maxSlope / vMax;
+    if (slopeRatio >= 2.05) return 'H2(a)';
+    if (adsNormSlope >= 1.4 && slopeRatio <= 1.85 && maxLoopP >= 0.50 && maxLoopP <= 0.84) {
+      return 'H1';
+    }
+    if (maxLoopP >= 0.45 && maxLoopP <= 0.86) return 'H2(b)';
+    return 'H3';
+  };
+
+  // 1. Type I(a) / Type I(b) Microporous (IUPAC 2015)
+  if (lowUptakeRatio >= 0.36 && midStepRatio < 0.22) {
+    const typeLabel = broadMicroStep < 0.12 ? 'Type I(a)' : 'Type I(b)';
+    const hyst = loopRelHeight >= 0.025 ? 'H4' : 'Reversible (no hysteresis)';
+    const badge =
+      hyst === 'H4' ? `${typeLabel} · H4 Microporous` : `${typeLabel} · Reversible Microporous`;
     return {
-      typeLabel: 'Type I(a)',
+      typeLabel,
       hysteresisLabel: hyst,
-      badge: hyst ? 'Type I(a) · H4 Microporous' : 'Type I(a) · Microporous',
-      rationale: `Steep low-pressure uptake (${(lowUptakeRatio * 100).toFixed(0)}% of capacity by P/P₀ = 0.05) indicates narrow micropore filling${hyst ? ' with slit-like H4 hysteresis' : ''}.`,
+      badge,
+      rationale:
+        typeLabel === 'Type I(a)'
+          ? `Steep low-pressure uptake (${(lowUptakeRatio * 100).toFixed(0)}% by P/P₀ = 0.05) indicates narrow micropores (< 1 nm)${hyst === 'H4' ? ' with slit-like H4 hysteresis' : ''}.`
+          : `Extended low-to-mid micropore filling knee up to P/P₀ ≈ 0.20 indicates wider micropores / narrow mesopores (Type I(b))${hyst === 'H4' ? ' with H4 hysteresis' : ''}.`,
     };
   }
 
-  // Type IV Mesoporous with capillary condensation step and significant hysteresis
-  if (midStepRatio >= 0.30 && loopRelHeight >= 0.08) {
-    // Distinguish steep vertical H1 vs sloping/broad H2/H3
-    const hyst = maxLoopP >= 0.50 && maxLoopP <= 0.82 && highTailRatio < 0.22 ? 'H1' : 'H2/H3';
+  // 2. Type V Weak-Affinity Mesoporous (C < 20 with capillary step / hysteresis)
+  if (betConstantC !== null && betConstantC < 20 && (midStepRatio >= 0.25 || loopRelHeight >= 0.06)) {
+    const hyst = classifyMesoporeHysteresis();
     return {
-      typeLabel: 'Type IV',
+      typeLabel: 'Type V',
       hysteresisLabel: hyst,
-      badge: `Type IV · ${hyst} Mesoporous`,
-      rationale: `Pronounced capillary condensation step (${(midStepRatio * 100).toFixed(0)}% uptake between P/P₀ = 0.45–0.82) with ${hyst} hysteresis closing near P/P₀ ≈ ${closureP.toFixed(2)}.`,
+      badge: hyst === 'Reversible (no hysteresis)' ? 'Type V · Reversible' : `Type V · ${hyst}`,
+      rationale: `Low BET constant C (${betConstantC.toFixed(1)}) with capillary condensation step indicates weak adsorbate–adsorbent affinity in mesopores (IUPAC Type V).`,
     };
   }
 
-  // Type II–IV hybrid (high external surface area support with high-P/P0 interparticle condensation)
+  // 3. Type IV(a) (hysteretic) & Type IV(b) (reversible) Mesoporous
+  if (midStepRatio >= 0.28) {
+    if (loopRelHeight >= 0.05 && desAsc.length >= 4) {
+      const hyst = classifyMesoporeHysteresis();
+      return {
+        typeLabel: 'Type IV(a)',
+        hysteresisLabel: hyst,
+        badge: `Type IV(a) · ${hyst} Mesoporous`,
+        rationale: `Capillary condensation step (${(midStepRatio * 100).toFixed(0)}% uptake across P/P₀ = 0.45–0.82) with ${hyst} hysteresis closing near P/P₀ ≈ ${closureP.toFixed(2)} (IUPAC 2015 Type IV(a)).`,
+      };
+    }
+    return {
+      typeLabel: 'Type IV(b)',
+      hysteresisLabel: 'Reversible (no hysteresis)',
+      badge: 'Type IV(b) · Reversible Mesoporous',
+      rationale: `Reversible capillary condensation step (${(midStepRatio * 100).toFixed(0)}% uptake) without significant hysteresis indicates narrow mesopores (< ~4 nm) or conical/dead-end pores (IUPAC 2015 Type IV(b)).`,
+    };
+  }
+
+  // 4. Type VI Stepped Layer-by-Layer Adsorption on Uniform Nonporous Surface
+  const fullAdsProfile = measureBranchSlopeProfile(ads, 0.06, 0.90, 0.025);
   if (
-    vMax >= 100 &&
-    highTailRatio >= 0.35 &&
-    maxLoopP >= 0.78 &&
-    loopRelHeight >= 0.08
+    fullAdsProfile.distinctStepPeaks >= 2 &&
+    loopRelHeight < 0.04 &&
+    (betConstantC === null || betConstantC >= 20)
   ) {
     return {
-      typeLabel: 'Type II–IV',
-      hysteresisLabel: 'H3',
-      badge: 'Type II–IV · External / Interparticle',
-      rationale: `Strong monolayer knee (C ≈ ${betConstantC ? betConstantC.toFixed(0) : '—'}) with unrestricted high-P/P₀ interparticle condensation.`,
+      typeLabel: 'Type VI',
+      hysteresisLabel: 'Reversible (no hysteresis)',
+      badge: 'Type VI · Stepped Layer-by-Layer',
+      rationale: `Multiple discrete adsorption steps (${fullAdsProfile.distinctStepPeaks} inflections) without hysteresis indicate layer-by-layer adsorption on a uniform nonporous surface (IUPAC Type VI).`,
     };
   }
 
-  // Type II Non-porous / Macroporous (with optional H3 slit-pore loop)
+  // 5. Type II Non-porous / Macroporous / Interparticle Aggregates
   if (betConstantC === null || betConstantC >= 20) {
-    const hyst = loopRelHeight >= 0.02 ? 'H3' : null;
+    if (highTailRatio >= 0.35 && maxLoopP >= 0.78 && loopRelHeight >= 0.08) {
+      return {
+        typeLabel: 'Type II',
+        hysteresisLabel: 'H3',
+        badge: 'Type II · H3 Interparticle',
+        rationale: `Strong monolayer knee (C ≈ ${betConstantC ? betConstantC.toFixed(0) : '—'}) with unrestricted asymptotic uptake and H3 hysteresis from non-rigid interparticle aggregates (IUPAC 2015 Type II).`,
+      };
+    }
+    const hyst = loopRelHeight >= 0.02 ? 'H3' : 'Reversible (no hysteresis)';
     return {
       typeLabel: 'Type II',
       hysteresisLabel: hyst,
-      badge: hyst ? 'Type II · H3 Non-porous / Slit' : 'Type II · Non-porous',
-      rationale: `Classic monolayer–multilayer knee with steep high-P/P₀ uptake${hyst ? ' and narrow H3 slit-pore hysteresis' : ''}.`,
+      badge: hyst === 'H3' ? 'Type II · H3 Non-porous / Slit' : 'Type II · Reversible Non-porous',
+      rationale: `Classic monolayer–multilayer knee with steep high-P/P₀ uptake${hyst === 'H3' ? ' and narrow H3 slit-pore hysteresis' : ' and reversible desorption'}.`,
     };
   }
 
+  // 6. Type III Weak Affinity Non-porous
+  const hyst = loopRelHeight >= 0.04 ? 'H3' : 'Reversible (no hysteresis)';
   return {
     typeLabel: 'Type III',
-    hysteresisLabel: null,
-    badge: 'Type III · Weak Affinity',
-    rationale: 'Low BET constant C indicates weak adsorbate–adsorbent interactions.',
+    hysteresisLabel: hyst,
+    badge: hyst === 'H3' ? 'Type III · H3 Weak Affinity' : 'Type III · Reversible Weak Affinity',
+    rationale: 'Low BET constant C (< 20) without saturation plateau indicates weak adsorbate–adsorbent interactions (IUPAC Type III).',
   };
 }
 

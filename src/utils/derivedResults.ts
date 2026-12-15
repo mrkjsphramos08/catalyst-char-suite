@@ -607,10 +607,39 @@ export function deriveRamanResults(
       : bandRatio.areaRatio
     : null;
 
+  const primaryBandAssignment = (() => {
+    if (!deconv.valid || !primaryComp) return null;
+    if (isCarbonDBand(primaryComp.shift0)) return 'D';
+    if (isCarbonGBand(primaryComp.shift0)) return 'G';
+    if (primaryPreset?.referenceModes?.length) {
+      let best: { label: string; diff: number } | null = null;
+      for (const m of primaryPreset.referenceModes) {
+        const diff = Math.abs(m.shiftCm - primaryComp.shift0);
+        if (diff <= 25 && (!best || diff < best.diff)) {
+          best = { label: m.label, diff };
+        }
+      }
+      if (best) return best.label;
+    }
+    return null;
+  })();
+
+  const primaryBandLabel =
+    !deconv.valid || !primaryComp
+      ? 'Peak Center'
+      : deconv.peakCount === 1
+      ? primaryBandAssignment
+        ? `${primaryBandAssignment}-Band Center`
+        : 'Peak Center'
+      : primaryBandAssignment
+      ? `Band ${primaryComp.index} (${primaryBandAssignment}) Center`
+      : `Band ${primaryComp.index} Center`;
+
   const kpis: RamanKpis = {
     datasetName: primarySlot.label,
     sourceType: primarySlot.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
     laserNm: activeLaserNm,
+    primaryBandLabel,
     dominantShiftCm: primaryComp ? primaryComp.shift0 : null,
     dominantFwhmCm: primaryComp ? primaryComp.fwhm : null,
     fitRSquared: deconv.valid ? deconv.fitRSquared : null,

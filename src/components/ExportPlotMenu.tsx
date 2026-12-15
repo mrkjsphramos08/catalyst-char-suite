@@ -8,6 +8,10 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { useToast } from './ToastProvider';
+import {
+  renderSvgToPngBlob,
+  type PlotExportOptions,
+} from '../utils/plotExport';
 
 export interface PlotCsvExportConfig {
   filename: string;
@@ -18,7 +22,7 @@ export interface PlotCsvExportConfig {
 
 interface ExportPlotMenuProps {
   baseFilename: string;
-  getSvgString: () => { svg: string; width: number; height: number } | null;
+  getSvgString: (options?: PlotExportOptions) => { svg: string; width: number; height: number } | null;
   csvExport?: PlotCsvExportConfig;
 }
 
@@ -65,6 +69,8 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [exportingPng, setExportingPng] = useState(false);
+  const [background, setBackground] = useState<'white' | 'transparent'>('white');
+  const [includeTitle, setIncludeTitle] = useState(true);
   const containerRef = useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
 
@@ -86,67 +92,47 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
     };
   }, [open]);
 
+  const exportOptions: PlotExportOptions = { background, includeTitle };
+
   const handleExportSvg = () => {
-    const data = getSvgString();
+    const data = getSvgString(exportOptions);
     if (!data) return;
     const cleanBase = baseFilename.replace(/\.svg$/i, '');
     const filename = `${cleanBase}.svg`;
     const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, filename);
     setOpen(false);
-    showToast({ message: 'Exported SVG vector figure', detail: filename });
+    showToast({
+      message: 'Exported SVG vector figure',
+      detail: `${filename} (${background === 'transparent' ? 'transparent' : 'white'}${includeTitle ? ' · titled' : ''})`,
+    });
   };
 
-  const handleExportPng = () => {
-    const data = getSvgString();
+  const handleExportPng = async () => {
+    const data = getSvgString(exportOptions);
     if (!data || exportingPng) return;
     setExportingPng(true);
 
     const cleanBase = baseFilename.replace(/\.svg$/i, '');
-    const scale = 3; // 300 DPI publication-grade raster export
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(data.width * scale));
-    canvas.height = Math.max(1, Math.round(data.height * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      setExportingPng(false);
-      return;
-    }
-
-    const svgBlob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = () => {
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      canvas.toBlob(
-        (pngBlob) => {
-          setExportingPng(false);
-          setOpen(false);
-          if (!pngBlob) {
-            showToast({ message: 'PNG export failed', tone: 'error' });
-            return;
-          }
-          const filename = `${cleanBase}_300dpi.png`;
-          triggerBlobDownload(pngBlob, filename);
-          showToast({
-            message: 'Exported 300 DPI PNG',
-            detail: `${filename} (${canvas.width} × ${canvas.height} px)`,
-          });
-        },
-        'image/png',
-        1.0
+    try {
+      const { blob, pixelWidth, pixelHeight } = await renderSvgToPngBlob(
+        data.svg,
+        data.width,
+        data.height,
+        { scale: 3, background }
       );
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
+      const filename = `${cleanBase}_300dpi.png`;
+      triggerBlobDownload(blob, filename);
+      showToast({
+        message: 'Exported 300 DPI PNG',
+        detail: `${filename} (${pixelWidth} × ${pixelHeight} px · ${background})`,
+      });
+    } catch {
+      showToast({ message: 'PNG rasterization failed', tone: 'error' });
+    } finally {
       setExportingPng(false);
       setOpen(false);
-      showToast({ message: 'PNG rasterization failed', tone: 'error' });
-    };
-    img.src = url;
+    }
   };
 
   const handleExportCsv = () => {
@@ -187,7 +173,8 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        title="Export figure or processed data"
+        data-testid="export-plot-btn"
+        title="Export publication figure or processed data"
         className={`h-6 px-2 text-[11px] font-medium inline-flex items-center gap-1 rounded-[var(--radius-control)] border transition-colors whitespace-nowrap ${
           open
             ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] border-[var(--border-control)] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
@@ -202,8 +189,61 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
       {open && (
         <div
           role="menu"
-          className="absolute right-0 top-7 z-30 w-56 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg py-1"
+          data-testid="export-plot-menu"
+          className="absolute right-0 top-7 z-30 w-60 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg py-1.5"
         >
+          {/* Compact Figure Options */}
+          <div className="px-2.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)] space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
+                Background
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Export background"
+                className="inline-flex items-center bg-[var(--bg-track)] p-[2px] rounded-[var(--radius-control)]"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={background === 'white'}
+                  onClick={() => setBackground('white')}
+                  className={`px-1.5 py-0.5 text-[10px] rounded-[3px] transition-colors ${
+                    background === 'white'
+                      ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium border border-[var(--border-control)] shadow-[0_1px_1px_rgba(0,0,0,0.04)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border border-transparent'
+                  }`}
+                >
+                  White
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={background === 'transparent'}
+                  onClick={() => setBackground('transparent')}
+                  className={`px-1.5 py-0.5 text-[10px] rounded-[3px] transition-colors ${
+                    background === 'transparent'
+                      ? 'bg-[var(--bg-canvas)] text-[var(--ink-primary)] font-medium border border-[var(--border-control)] shadow-[0_1px_1px_rgba(0,0,0,0.04)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] border border-transparent'
+                  }`}
+                >
+                  Transparent
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+              <span className="text-[11px] text-[var(--ink-secondary)]">Include title header</span>
+              <input
+                type="checkbox"
+                checked={includeTitle}
+                onChange={(e) => setIncludeTitle(e.target.checked)}
+                aria-label="Include chart title in export"
+                className="h-3.5 w-3.5 rounded border-[var(--border-control)] accent-[var(--cta-bg)]"
+              />
+            </label>
+          </div>
+
           <button
             type="button"
             role="menuitem"
@@ -216,7 +256,7 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
                 SVG Vector
               </div>
               <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5">
-                Editable in Illustrator / Inkscape
+                Embedded fonts + legend · Illustrator ready
               </div>
             </div>
           </button>
@@ -234,7 +274,7 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
                 {exportingPng ? 'Rendering PNG…' : 'PNG 300 DPI'}
               </div>
               <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5">
-                3× scale on pure white canvas
+                3× scale · {background === 'white' ? 'white #FFFFFF' : 'transparent alpha'}
               </div>
             </div>
           </button>

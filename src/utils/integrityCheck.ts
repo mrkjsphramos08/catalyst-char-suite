@@ -111,7 +111,8 @@ export function verifyWorkspaceIntegrity(
   const rDisp = derived.raman.display;
   const rKpi = derived.raman.kpis;
   expectEqual('raman', 'Excitation Laser (λ_L)', rDisp.laserNm, findRow('raman', 'Excitation Laser (λ_L)'));
-  expectEqual('raman', 'Dominant Peak Shift', rDisp.dominantShift, findRow('raman', 'Dominant Peak Shift'));
+  const rPrimaryBandParam = rKpi.primaryBandLabel || 'Dominant Peak Shift';
+  expectEqual('raman', rPrimaryBandParam, rDisp.dominantShift, findRow('raman', rPrimaryBandParam));
   expectEqual('raman', 'Dominant Peak FWHM', rDisp.dominantFwhm, findRow('raman', 'Dominant Peak FWHM'));
   expectEqual('raman', 'Deconvolution Fit Quality (R²)', rDisp.fitR2, findRow('raman', 'Deconvolution Fit Quality (R²)'));
   const rRatioExpected =

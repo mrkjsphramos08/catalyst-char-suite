@@ -121,6 +121,7 @@ export const RamanModule: React.FC = () => {
     primaryComp,
     resolvedRatioIds,
     bandRatio,
+    kpis,
     display,
   } = derived.raman;
 
@@ -214,19 +215,6 @@ export const RamanModule: React.FC = () => {
         strokeWidth: 1.9,
         includeInAutoScale: false,
       });
-
-      if (deconv.peakCount > 1 && deconv.residualCurve.length > 0) {
-        list.push({
-          id: 'raman-residual',
-          label: 'Residual (I_obs − I_fit)',
-          points: deconv.residualCurve,
-          color: '#575753',
-          type: 'line',
-          strokeWidth: 1.05,
-          opacity: 0.85,
-          includeInAutoScale: false,
-        });
-      }
     }
 
     // RRUFF Reference Overlays (Reference Sticks or Simulated Lorentzian Curve)
@@ -317,26 +305,6 @@ export const RamanModule: React.FC = () => {
       dashed: true,
     }));
   }, [showModeMarkers, primaryPreset]);
-
-  // Negative Y headroom for residual trace during multi-peak deconvolution
-  const primaryYDomain = useMemo<[number, number] | undefined>(() => {
-    if (!deconv.valid || deconv.peakCount === 1 || primaryPts.length === 0) {
-      return undefined;
-    }
-    let maxY = 0;
-    for (const s of plotSeries) {
-      if (s.includeInAutoScale === false) continue;
-      for (const p of s.points) {
-        if (Number.isFinite(p.y) && p.y > maxY) maxY = p.y;
-      }
-    }
-    let minRes = 0;
-    for (const r of deconv.residualCurve) {
-      if (r.y < minRes) minRes = r.y;
-    }
-    const lowerFloor = Math.min(-maxY * 0.08, minRes * 1.3);
-    return [lowerFloor, maxY * 1.15];
-  }, [deconv, primaryPts, plotSeries]);
 
   const handleSelectPrimaryPreset = (presetId: string) => {
     const preset = RAMAN_PRESETS.find((p) => p.id === presetId);
@@ -501,7 +469,7 @@ export const RamanModule: React.FC = () => {
 
   const kpiItems: KpiItem[] = [
     {
-      label: 'Peak Center',
+      label: kpis.primaryBandLabel,
       value: display.dominantShift,
       unit: 'cm⁻¹',
       detail: deconv.valid ? `Fit R² = ${display.fitR2}` : undefined,
@@ -1278,7 +1246,15 @@ export const RamanModule: React.FC = () => {
               yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
               series={plotSeries}
               height={420}
-              defaultYDomain={primaryYDomain}
+              residualSeries={
+                deconv.valid && deconv.peakCount > 1 && deconv.residualCurve.length > 0
+                  ? {
+                      label: 'Resid. (I_obs − I_fit)',
+                      points: deconv.residualCurve,
+                      color: '#575753',
+                    }
+                  : undefined
+              }
               highlightRange={{ min: winMin, max: winMax, label: 'Fit Window' }}
               onRangeSelect={(lo, hi) => {
                 setWinMin(Math.round(lo));
@@ -1287,6 +1263,12 @@ export const RamanModule: React.FC = () => {
               rangeSelectLabel="Select Fit Window"
               formatCrosshairX={(shift) => `Shift = ${shift.toFixed(1)} cm⁻¹`}
               guideLines={modeGuideLines}
+              snapPeaks={detectedPeaks.map((pk) => ({
+                x: pk.shiftCm,
+                label: pk.modeLabel
+                  ? `${pk.modeLabel} ${pk.shiftCm.toFixed(1)} cm⁻¹`
+                  : `${pk.shiftCm.toFixed(1)} cm⁻¹`,
+              }))}
               annotations={
                 deconv.valid && deconv.peakCount === 1 && primaryComp
                   ? [

@@ -574,9 +574,9 @@ const aerosilBet = synthesizeBetCommercialSiO2();
 export const BET_PRESETS: BetPreset[] = [
   {
     id: 'silica-iv',
-    name: 'Mesoporous Silica (SBA-15 / Type IV, H1)',
+    name: 'Mesoporous Silica (SBA-15 / Type IV(a), H1)',
     shortName: 'SBA-15 Silica',
-    isothermType: 'IUPAC Type IV · H1 Mesoporous',
+    isothermType: 'IUPAC Type IV(a) · H1 Mesoporous',
     defaultRange: [0.05, 0.30],
     defaultTPlotRange: [0.35, 0.55],
     adsorption: sba15Bet.adsorption,
@@ -604,9 +604,9 @@ export const BET_PRESETS: BetPreset[] = [
   },
   {
     id: 'commercial-sio2',
-    name: 'Commercial SiO2 Support (Aerosil-like / Type II–IV)',
+    name: 'Commercial SiO2 Support (Aerosil-like / Type II + H3)',
     shortName: 'Commercial SiO₂',
-    isothermType: 'IUPAC Type II–IV · High External Area',
+    isothermType: 'IUPAC Type II · H3 Interparticle',
     defaultRange: [0.05, 0.30],
     defaultTPlotRange: [0.38, 0.58],
     adsorption: aerosilBet.adsorption,

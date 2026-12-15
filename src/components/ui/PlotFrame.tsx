@@ -1,6 +1,7 @@
 import React from 'react';
-import { Move, MoveHorizontal, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Minus, Move, MoveHorizontal, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ExportPlotMenu, type PlotCsvExportConfig } from '../ExportPlotMenu';
+import type { PlotExportOptions } from '../../utils/plotExport';
 import { SegmentedControl } from './SegmentedControl';
 
 export interface PlotFrameProps {
@@ -15,8 +16,10 @@ export interface PlotFrameProps {
   onToggleRangeControls: () => void;
   isModifiedView: boolean;
   onResetView: () => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
   svgFilename: string;
-  getSvgString: () => { svg: string; width: number; height: number } | null;
+  getSvgString: (options?: PlotExportOptions) => { svg: string; width: number; height: number } | null;
   csvExport?: PlotCsvExportConfig;
   headerRight?: React.ReactNode;
 }
@@ -33,6 +36,8 @@ export const PlotFrame: React.FC<PlotFrameProps> = ({
   onToggleRangeControls,
   isModifiedView,
   onResetView,
+  onZoomIn,
+  onZoomOut,
   svgFilename,
   getSvgString,
   csvExport,
@@ -87,6 +92,47 @@ export const PlotFrame: React.FC<PlotFrameProps> = ({
       <div className="flex items-center gap-1 shrink-0">
         {headerRight}
 
+        {(onZoomIn || onZoomOut) && (
+          <div className="inline-flex items-center border border-[var(--border-hairline)] rounded-[var(--radius-control)] overflow-hidden bg-[var(--bg-canvas)]">
+            {onZoomOut && (
+              <button
+                type="button"
+                onClick={onZoomOut}
+                aria-label="Zoom out"
+                title="Zoom out"
+                data-testid="zoom-out-btn"
+                className="h-6 w-6 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              >
+                <Minus className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+            {onZoomIn && (
+              <button
+                type="button"
+                onClick={onZoomIn}
+                aria-label="Zoom in"
+                title="Zoom in"
+                data-testid="zoom-in-btn"
+                className="h-6 w-6 inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] border-l border-[var(--border-hairline)] transition-colors"
+              >
+                <Plus className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {isModifiedView && (
+          <button
+            type="button"
+            onClick={onResetView}
+            data-testid="reset-zoom-btn"
+            className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded-[var(--radius-control)] border border-[var(--border-control)] bg-[var(--bg-canvas)] text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3 h-3" aria-hidden="true" />
+            <span>Reset Zoom</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleRangeControls}
@@ -100,17 +146,6 @@ export const PlotFrame: React.FC<PlotFrameProps> = ({
           <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
           <span>Axes</span>
         </button>
-
-        {isModifiedView && (
-          <button
-            type="button"
-            onClick={onResetView}
-            className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded-[var(--radius-control)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3 h-3" aria-hidden="true" />
-            <span>Reset</span>
-          </button>
-        )}
 
         <ExportPlotMenu
           baseFilename={svgFilename}

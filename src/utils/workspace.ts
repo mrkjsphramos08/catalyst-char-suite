@@ -250,6 +250,7 @@ export interface RamanKpis {
   datasetName: string;
   sourceType: DataSourceOrigin;
   laserNm: number;
+  primaryBandLabel: string;
   dominantShiftCm: number | null;
   dominantFwhmCm: number | null;
   fitRSquared: number | null;
@@ -1149,7 +1150,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       moduleId: 'raman',
       sectionTitle: rSec,
       moduleShort: 'Raman',
-      parameter: 'Dominant Peak Shift',
+      parameter: r.primaryBandLabel || 'Dominant Peak Shift',
       value: formatFixed(r.dominantShiftCm, 1),
       unit: 'cm⁻¹',
       dataset: r.datasetName,

@@ -1155,6 +1155,11 @@ export const TaucModule: React.FC = () => {
                   shadedBands={taucShadedBands}
                   guideLines={[{ axis: 'y', value: 0, color: '#8A8A84', dashed: false }]}
                   annotations={taucAnnotations}
+                  snapPeaks={
+                    analysis.valid && analysis.bandGapEv !== null
+                      ? [{ x: analysis.bandGapEv, label: `Eg ${analysis.bandGapEv.toFixed(2)} eV` }]
+                      : []
+                  }
                   onRangeSelect={handleTaucRangeSelect}
                   rangeSelectLabel={
                     extrapolationMode === 'makula' && dragTarget === 'baseline'
@@ -1192,6 +1197,16 @@ export const TaucModule: React.FC = () => {
                             value: analysis.edgeWavelengthNm,
                             label: `λ_onset = ${analysis.edgeWavelengthNm.toFixed(0)} nm`,
                             color: '#C81E1E',
+                          },
+                        ]
+                      : []
+                  }
+                  snapPeaks={
+                    analysis.valid && analysis.edgeWavelengthNm !== null
+                      ? [
+                          {
+                            x: analysis.edgeWavelengthNm,
+                            label: `Onset ${analysis.edgeWavelengthNm.toFixed(0)} nm`,
                           },
                         ]
                       : []

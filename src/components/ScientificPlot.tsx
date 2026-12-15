@@ -1,6 +1,20 @@
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
 import type { Point2D } from '../math/regression';
 import { PlotFrame } from './ui/PlotFrame';
+import {
+  layoutPointAnnotations,
+  layoutStickLabels,
+  layoutTopBracketBands,
+  layoutVerticalGuideLabels,
+  layoutWindowBadge,
+  type PlacedStickLabel,
+  type Rect2D,
+} from '../utils/labelLayout';
+import {
+  buildPublicationSvg,
+  type LegendExportEntry,
+  type PlotExportOptions,
+} from '../utils/plotExport';
 
 export interface StickMetadata {
   formula: string;
@@ -20,6 +34,8 @@ export interface PlotSeries {
   opacity?: number;
   markerRadius?: number;
   hollowMarkers?: boolean;
+  /** Render a crisp white inner ring + outer stroke around solid markers (e.g. BET Rouquerol window points) */
+  markerRing?: boolean;
   stickLabels?: string[];
   stickMeta?: StickMetadata[];
   stickScale?: number; // 0.1 to 1.0 height multiplier inside stick sub-band
@@ -49,6 +65,28 @@ export interface PlotShadedBand {
   max: number;
   label: string;
   color?: string;
+  /** 'full' = full-height tinted band; 'top-bracket' = 14px top-margin architectural range bracket */
+  style?: 'full' | 'top-bracket';
+}
+
+export interface PlotSnapPeak {
+  x: number;
+  label: string;
+  y?: number;
+}
+
+export interface PlotResidualSeries {
+  label?: string;
+  points: Point2D[];
+  color?: string;
+}
+
+export interface PlotLegendToggle {
+  id: string;
+  label: string;
+  color: string;
+  visible: boolean;
+  onToggle: () => void;
 }
 
 export interface PlotExportCsvConfig {
@@ -78,6 +116,9 @@ export interface ScientificPlotProps {
   shadedBands?: PlotShadedBand[];
   annotations?: PlotAnnotation[];
   guideLines?: PlotGuideLine[];
+  snapPeaks?: PlotSnapPeak[];
+  residualSeries?: PlotResidualSeries;
+  legendToggleSeries?: PlotLegendToggle[];
   defaultXDomain?: [number, number];
   defaultYDomain?: [number, number];
   xTickDecimals?: number;
@@ -168,6 +209,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   shadedBands = [],
   annotations = [],
   guideLines = [],
+  snapPeaks = [],
+  residualSeries,
+  legendToggleSeries = [],
   defaultXDomain,
   defaultYDomain,
   xTickDecimals,
@@ -194,6 +238,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const [showRangeControls, setShowRangeControls] = useState(false);
   const [interactionMode, setInteractionMode] = useState<'pan' | 'select'>('pan');
 
+  // Keyboard cursor stepping index into visually-ordered primary series points
+  const [keyboardCursorIdx, setKeyboardCursorIdx] = useState<number | null>(null);
+
   // Interactive hover crosshair & stick tooltip state
   const [hoverInfo, setHoverInfo] = useState<{
     svgX: number;
@@ -202,6 +249,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     dataY: number;
     snappedY: number | null;
     snappedLabel: string | null;
+    nearestPeakLabel: string | null;
     hoveredStick: {
       seriesId: string;
       index: number;
@@ -242,6 +290,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const onEscape = () => {
       setInteractionMode('pan');
       setShowRangeControls(false);
+      setKeyboardCursorIdx(null);
     };
     window.addEventListener('phaselab:reset-zoom', onResetZoom);
     window.addEventListener('phaselab:escape', onEscape);
@@ -322,16 +371,52 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   );
   const hasStickSubBand = stickSeriesList.length > 0;
   const stickBandH = hasStickSubBand
-    ? Math.min(78, Math.max(54, Math.floor(effectiveHeight * 0.22)))
+    ? Math.min(78, Math.max(54, Math.floor(effectiveHeight * 0.21)))
+    : 0;
+
+  const hasResidualSubBand = Boolean(
+    residualSeries && residualSeries.points.length >= 2
+  );
+  const residualBandH = hasResidualSubBand
+    ? Math.min(82, Math.max(54, Math.floor(effectiveHeight * 0.17)))
     : 0;
 
   const spectrumBarH = visibleSpectrumBar ? 8 : 0;
   const margin = { top: 24, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(120, effectiveHeight - margin.top - margin.bottom);
-  const plotH = Math.max(84, totalPlotH - stickBandH);
-  const stickTop = margin.top + plotH;
+  const plotH = Math.max(84, totalPlotH - residualBandH - stickBandH);
+  const residualTop = margin.top + plotH;
+  const residualBottom = residualTop + residualBandH;
+  const stickTop = residualBottom;
   const stickBottom = margin.top + totalPlotH;
+
+  // Symmetric Y-domain for dedicated residual sub-axis
+  const residualDomain = useMemo(() => {
+    if (!hasResidualSubBand || !residualSeries) return { maxAbs: 1 };
+    let maxAbs = 0;
+    for (const pt of residualSeries.points) {
+      if (Number.isFinite(pt.y)) {
+        const a = Math.abs(pt.y);
+        if (a > maxAbs) maxAbs = a;
+      }
+    }
+    const raw = maxAbs > 1e-12 ? maxAbs * 1.15 : 1;
+    // Snap to a clean nice number for symmetric ticks
+    const step = niceStep(raw * 2, 2);
+    const niceMax = Math.max(raw, Math.ceil(raw / step) * step);
+    return { maxAbs: Number(niceMax.toPrecision(4)) };
+  }, [hasResidualSubBand, residualSeries]);
+
+  const mapResidualY = useCallback(
+    (y: number) => {
+      const pad = 6;
+      const innerH = Math.max(12, residualBandH - pad * 2);
+      const frac = (y + residualDomain.maxAbs) / (2 * residualDomain.maxAbs || 1);
+      return residualBottom - pad - frac * innerH;
+    },
+    [residualBandH, residualBottom, residualDomain.maxAbs]
+  );
 
   const mapX = useCallback(
     (x: number) => {
@@ -387,6 +472,78 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     [yDomain, plotH, margin.top]
   );
 
+  // Visually left-to-right ordered points from primary series for keyboard stepping
+  const primaryPointsVisual = useMemo(() => {
+    const primary = series.find((s) => s.type !== 'sticks' && s.points.length > 0);
+    if (!primary) return [];
+    const valid = primary.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
+    return [...valid].sort((a, b) => (reverseX ? b.x - a.x : a.x - b.x));
+  }, [series, reverseX]);
+
+  // Visually left-to-right ordered snap peaks for Shift+Arrow jumping
+  const snapPeaksVisual = useMemo(() => {
+    const valid = snapPeaks.filter((p) => Number.isFinite(p.x) && Boolean(p.label));
+    return [...valid].sort((a, b) => (reverseX ? b.x - a.x : a.x - b.x));
+  }, [snapPeaks, reverseX]);
+
+  // Keep keyboard cursor index valid if dataset changes
+  useEffect(() => {
+    if (keyboardCursorIdx !== null && keyboardCursorIdx >= primaryPointsVisual.length) {
+      setKeyboardCursorIdx(primaryPointsVisual.length > 0 ? primaryPointsVisual.length - 1 : null);
+    }
+  }, [keyboardCursorIdx, primaryPointsVisual.length]);
+
+  const findNearestSnapPeakLabel = useCallback(
+    (px: number): string | null => {
+      if (snapPeaksVisual.length === 0) return null;
+      let bestDist = 28; // 28px proximity threshold for rich peak snap readout
+      let bestLabel: string | null = null;
+      for (const pk of snapPeaksVisual) {
+        const pkX = mapX(pk.x);
+        if (pkX < margin.left - 4 || pkX > margin.left + plotW + 4) continue;
+        const d = Math.abs(pkX - px);
+        if (d < bestDist) {
+          bestDist = d;
+          bestLabel = pk.label;
+        }
+      }
+      return bestLabel;
+    },
+    [snapPeaksVisual, mapX, margin.left, plotW]
+  );
+
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      const centerX =
+        xScale === 'log'
+          ? Math.pow(
+              10,
+              (Math.log10(Math.max(1e-6, xDomain[0])) + Math.log10(Math.max(1e-5, xDomain[1]))) / 2
+            )
+          : (xDomain[0] + xDomain[1]) / 2;
+      const centerY = (yDomain[0] + yDomain[1]) / 2;
+      if (xScale === 'log') {
+        const logC = Math.log10(Math.max(1e-6, centerX));
+        const log0 = Math.log10(Math.max(1e-6, xDomain[0]));
+        const log1 = Math.log10(Math.max(1e-5, xDomain[1]));
+        setCustomX([
+          Math.pow(10, logC - (logC - log0) * factor),
+          Math.pow(10, logC + (log1 - logC) * factor),
+        ]);
+      } else {
+        setCustomX([
+          centerX - (centerX - xDomain[0]) * factor,
+          centerX + (xDomain[1] - centerX) * factor,
+        ]);
+      }
+      setCustomY([
+        centerY - (centerY - yDomain[0]) * factor,
+        centerY + (yDomain[1] - centerY) * factor,
+      ]);
+    },
+    [xDomain, yDomain, xScale]
+  );
+
   const xTicks = useMemo(
     () =>
       xScale === 'log'
@@ -403,6 +560,85 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     () => `plot-clip-${Math.random().toString(36).slice(2, 9)}`,
     []
   );
+
+  // Keyboard stepping handler (ArrowLeft/Right steps points, Shift+Arrow jumps peaks, Home/End, Escape)
+  const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (primaryPointsVisual.length === 0) return;
+
+    if (e.key === 'Escape') {
+      if (keyboardCursorIdx !== null) {
+        e.preventDefault();
+        setKeyboardCursorIdx(null);
+      }
+      return;
+    }
+
+    if (e.key === 'Home') {
+      e.preventDefault();
+      setHoverInfo(null);
+      setKeyboardCursorIdx(0);
+      return;
+    }
+
+    if (e.key === 'End') {
+      e.preventDefault();
+      setHoverInfo(null);
+      setKeyboardCursorIdx(primaryPointsVisual.length - 1);
+      return;
+    }
+
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setHoverInfo(null);
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+
+      if (e.shiftKey && snapPeaksVisual.length > 0) {
+        // Jump to next/prev detected peak in visual order
+        const currentX =
+          keyboardCursorIdx !== null
+            ? primaryPointsVisual[keyboardCursorIdx].x
+            : hoverInfo?.dataX ?? (dir > 0 ? primaryPointsVisual[0].x : primaryPointsVisual[primaryPointsVisual.length - 1].x);
+        const currentVisualPx = mapX(currentX);
+
+        let targetPeak: PlotSnapPeak | null = null;
+        if (dir > 0) {
+          targetPeak =
+            snapPeaksVisual.find((pk) => mapX(pk.x) > currentVisualPx + 1.5) ??
+            snapPeaksVisual[0];
+        } else {
+          for (let i = snapPeaksVisual.length - 1; i >= 0; i--) {
+            if (mapX(snapPeaksVisual[i].x) < currentVisualPx - 1.5) {
+              targetPeak = snapPeaksVisual[i];
+              break;
+            }
+          }
+          if (!targetPeak) targetPeak = snapPeaksVisual[snapPeaksVisual.length - 1];
+        }
+
+        if (targetPeak) {
+          let bestIdx = 0;
+          let bestDiff = Infinity;
+          for (let i = 0; i < primaryPointsVisual.length; i++) {
+            const diff = Math.abs(primaryPointsVisual[i].x - targetPeak.x);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              bestIdx = i;
+            }
+          }
+          setKeyboardCursorIdx(bestIdx);
+        }
+        return;
+      }
+
+      // Single-point stepping (visual left-to-right)
+      setKeyboardCursorIdx((prev) => {
+        if (prev === null) {
+          return dir > 0 ? Math.floor(primaryPointsVisual.length / 2) : Math.max(0, Math.floor(primaryPointsVisual.length / 2) - 1);
+        }
+        return Math.max(0, Math.min(primaryPointsVisual.length - 1, prev + dir));
+      });
+    }
+  };
 
   // Mouse handlers for crosshair & drag-pan
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -481,6 +717,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       return;
     }
 
+    if (keyboardCursorIdx !== null) {
+      setKeyboardCursorIdx(null);
+    }
+
     const dataX = unmapX(px);
     const dataY = unmapY(Math.min(py, margin.top + plotH));
 
@@ -546,6 +786,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       }
     }
 
+    const nearestPeakLabel = findNearestSnapPeakLabel(px);
+
     setHoverInfo({
       svgX: px,
       svgY: py,
@@ -553,6 +795,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       dataY,
       snappedY,
       snappedLabel,
+      nearestPeakLabel,
       hoveredStick,
     });
   };
@@ -650,46 +893,60 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     ]);
   };
 
-  const buildStandaloneSvg = useCallback((): { svg: string; width: number; height: number } | null => {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const clone = svg.cloneNode(true) as SVGSVGElement;
-    // Remove transient crosshair / interactive drag hit-target layers if present
-    clone.querySelectorAll('[data-export-ignore="true"]').forEach((n) => n.remove());
-    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    clone.setAttribute('width', String(svgWidth));
-    clone.setAttribute('height', String(effectiveHeight));
-    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${effectiveHeight}`);
+  const legendItems = useMemo(
+    () => series.filter((s) => s.showInLegend !== false && s.points.length > 0),
+    [series]
+  );
 
-    const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
-    styleEl.textContent = `
-      text { font-family: "IBM Plex Sans", system-ui, sans-serif; }
-      .tick-label { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; fill: #52524E; }
-      .axis-title { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11.5px; font-weight: 600; fill: #141413; }
-      .legend-text { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11px; fill: #141413; }
-    `;
-    clone.insertBefore(styleEl, clone.firstChild);
+  const exportLegendItems = useMemo<LegendExportEntry[]>(() => {
+    const entries: LegendExportEntry[] = legendItems.map((s) => ({
+      label: s.label,
+      color: s.color,
+      type: s.type,
+      dashed: s.dashed,
+      hollowMarkers: s.hollowMarkers,
+      markerRing: s.markerRing,
+      strokeWidth: s.strokeWidth,
+      opacity: s.opacity,
+    }));
+    for (const tog of legendToggleSeries) {
+      if (tog.visible) {
+        entries.push({
+          label: tog.label,
+          color: tog.color,
+          type: 'sticks',
+        });
+      }
+    }
+    if (hasResidualSubBand && residualSeries) {
+      entries.push({
+        label: residualSeries.label ?? 'Residual (I_obs − I_fit)',
+        color: residualSeries.color ?? '#575753',
+        type: 'line',
+        strokeWidth: 1.15,
+      });
+    }
+    return entries;
+  }, [legendItems, legendToggleSeries, hasResidualSubBand, residualSeries]);
 
-    // Ensure solid white background rect
-    const bgRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    bgRect.setAttribute('x', '0');
-    bgRect.setAttribute('y', '0');
-    bgRect.setAttribute('width', String(svgWidth));
-    bgRect.setAttribute('height', String(effectiveHeight));
-    bgRect.setAttribute('fill', '#FFFFFF');
-    clone.insertBefore(bgRect, styleEl.nextSibling);
-
-    const serializer = new XMLSerializer();
-    const svgStr = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(clone);
-    return { svg: svgStr, width: svgWidth, height: effectiveHeight };
-  }, [svgWidth, effectiveHeight]);
-
-  const legendItems = series.filter(
-    (s) => s.showInLegend !== false && s.points.length > 0
+  const buildStandaloneSvg = useCallback(
+    (options?: PlotExportOptions): { svg: string; width: number; height: number } | null => {
+      const svg = svgRef.current;
+      if (!svg) return null;
+      return buildPublicationSvg(svg, {
+        width: svgWidth,
+        height: effectiveHeight,
+        title,
+        subtitle,
+        legendItems: exportLegendItems,
+        options,
+      });
+    },
+    [svgWidth, effectiveHeight, title, subtitle, exportLegendItems]
   );
 
   // Build SVG polyline path string
-  const buildPath = (pts: Point2D[]) => {
+  const buildPath = (pts: Point2D[], yMapper: (y: number) => number = mapY) => {
     let d = '';
     let started = false;
     for (let i = 0; i < pts.length; i++) {
@@ -699,7 +956,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         continue;
       }
       const sx = mapX(p.x);
-      const sy = mapY(p.y);
+      const sy = yMapper(p.y);
       d += `${started ? 'L' : 'M'}${sx.toFixed(2)},${sy.toFixed(2)}`;
       started = true;
     }
@@ -723,6 +980,254 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       if (next[0] < next[1]) setCustomY(next);
     }
   };
+
+  // Precompute unified collision-free layout for shaded brackets, window badge, guides, annotations & sticks
+  const annotationLayouts = useMemo(() => {
+    const plotBounds = {
+      left: margin.left,
+      right: margin.left + plotW,
+      top: margin.top,
+      bottom: margin.top + plotH,
+    };
+
+    const topBracketBands = shadedBands.filter((b) => b.style === 'top-bracket' && b.max > b.min);
+    const fullShadedBands = shadedBands.filter((b) => b.style !== 'top-bracket' && b.max > b.min);
+
+    const topBracketLayout = layoutTopBracketBands(
+      topBracketBands.map((b) => ({
+        id: b.id,
+        x0: mapX(b.min),
+        x1: mapX(b.max),
+        label: b.label,
+        color: b.color ?? '#0F766E',
+      })),
+      { plotLeft: plotBounds.left, plotRight: plotBounds.right, plotTop: plotBounds.top }
+    );
+
+    const hasHl = Boolean(highlightRange && highlightRange.max > highlightRange.min);
+    let hlMinPx = 0;
+    let hlMaxPx = 0;
+    let hlRectX = 0;
+    let hlRectW = 0;
+    let hlVisible = false;
+    let windowBadge: ReturnType<typeof layoutWindowBadge> | null = null;
+
+    const visibleGuideXs = guideLines
+      .filter((gl) => gl.axis === 'x')
+      .map((gl) => mapX(gl.value))
+      .filter((gx) => gx >= plotBounds.left && gx <= plotBounds.right);
+
+    if (hasHl && highlightRange) {
+      hlMinPx = mapX(highlightRange.min);
+      hlMaxPx = mapX(highlightRange.max);
+      hlRectX = Math.min(hlMinPx, hlMaxPx);
+      hlRectW = Math.max(0, Math.abs(hlMaxPx - hlMinPx));
+      hlVisible = hlRectX + hlRectW >= plotBounds.left && hlRectX <= plotBounds.right;
+
+      if (highlightRange.label && hlVisible) {
+        const overlapsFullBand = fullShadedBands.some(
+          (b) => b.max > highlightRange.min && b.min < highlightRange.max
+        );
+        windowBadge = layoutWindowBadge({
+          label: highlightRange.label,
+          rectX: hlRectX,
+          rectW: hlRectW,
+          plotLeft: plotBounds.left,
+          plotRight: plotBounds.right,
+          plotTop: plotBounds.top,
+          hasTopBracketBand: topBracketBands.length > 0 || overlapsFullBand,
+          guideXs: visibleGuideXs,
+        });
+      }
+    }
+
+    const occupiedInsidePlot: Rect2D[] = [...topBracketLayout.occupied];
+    if (windowBadge && !windowBadge.anchoredAboveSpine) {
+      occupiedInsidePlot.push(windowBadge.rect);
+    }
+
+    // Reserve full-shaded band label rectangles if any non-bracket shaded bands exist
+    const placedFullBands = fullShadedBands.map((band, bandIdx) => {
+      const xA = mapX(band.min);
+      const xB = mapX(band.max);
+      const rectX = Math.min(xA, xB);
+      const rectW = Math.max(0, Math.abs(xB - xA));
+      const fill = band.color ?? '#0F766E';
+      const bandCenterX = rectX + rectW / 2;
+      const labelY = margin.top + 14 + (bandIdx % 2) * 14;
+      const w = Math.ceil(band.label.length * 5.8 + 8);
+      occupiedInsidePlot.push({
+        x: bandCenterX - w / 2,
+        y: labelY - 10,
+        width: w,
+        height: 13,
+      });
+      return { band, rectX, rectW, fill, bandCenterX, labelY };
+    });
+
+    const verticalGuides = layoutVerticalGuideLabels(
+      guideLines
+        .map((gl, idx) => ({ gl, idx }))
+        .filter(({ gl }) => gl.axis === 'x' && Boolean(gl.label))
+        .map(({ gl, idx }) => ({
+          id: `guide-x-${idx}`,
+          px: mapX(gl.value),
+          label: gl.label ?? '',
+          color: gl.color ?? '#94A3B8',
+        })),
+      plotBounds,
+      occupiedInsidePlot,
+      10,
+      Math.max(14, topBracketLayout.totalBandHeight + 12)
+    );
+
+    const verticalGuideById = new Map(verticalGuides.placed.map((p) => [p.id, p]));
+
+    const placedAnnotations = layoutPointAnnotations(
+      annotations
+        .map((ann, idx) => ({
+          id: `ann-${idx}`,
+          anchorX: mapX(ann.x),
+          anchorY: mapY(ann.y),
+          label: ann.label,
+          color: ann.color ?? '#C81E1E',
+          priority: annotations.length - idx,
+          preferredPlacement: ann.placement ?? 'auto',
+        }))
+        .filter(
+          (a) =>
+            a.anchorX >= plotBounds.left - 2 &&
+            a.anchorX <= plotBounds.right + 2 &&
+            a.anchorY >= plotBounds.top - 2 &&
+            a.anchorY <= plotBounds.bottom + 2
+        ),
+      plotBounds,
+      verticalGuides.occupied,
+      10.5
+    );
+
+    // Collision-free staggered stick labels inside the lower Ref. band
+    const stickLabelsByKey = new Map<string, PlacedStickLabel>();
+    if (hasStickSubBand) {
+      const maxStickPx = Math.max(18, stickBandH - 22);
+      const stickCandidates: Array<{
+        id: string;
+        seriesId: string;
+        seriesOrder: number;
+        index: number;
+        anchorX: number;
+        stickTopY: number;
+        label: string;
+        intensity: number;
+      }> = [];
+
+      stickSeriesList.forEach((s, sOrder) => {
+        const scale = s.stickScale ?? 1;
+        s.points.forEach((pt, idx) => {
+          const lbl = s.stickLabels?.[idx];
+          if (!lbl || pt.y < 0.08) return;
+          const sx = mapX(pt.x);
+          if (sx < plotBounds.left + 8 || sx > plotBounds.right - 8) return;
+          const topY = stickBottom - Math.max(5, pt.y * scale * maxStickPx);
+          stickCandidates.push({
+            id: `${s.id}::${idx}`,
+            seriesId: s.id,
+            seriesOrder: sOrder,
+            index: idx,
+            anchorX: sx,
+            stickTopY: topY,
+            label: lbl,
+            intensity: pt.y,
+          });
+        });
+      });
+
+      const placedSticks = layoutStickLabels(stickCandidates, {
+        plotLeft: plotBounds.left,
+        plotRight: plotBounds.right,
+        bandTop: stickTop + 2,
+        bandBottom: stickBottom - 2,
+        fontSize: 8.5,
+        maxTiers: 3,
+      });
+
+      for (const ps of placedSticks) {
+        stickLabelsByKey.set(ps.id, ps);
+      }
+    }
+
+    return {
+      topBracketLayout,
+      placedFullBands,
+      hasHl,
+      hlMinPx,
+      hlMaxPx,
+      hlRectX,
+      hlRectW,
+      hlVisible,
+      windowBadge,
+      verticalGuideById,
+      placedAnnotations,
+      stickLabelsByKey,
+    };
+  }, [
+    shadedBands,
+    highlightRange,
+    guideLines,
+    annotations,
+    hasStickSubBand,
+    stickSeriesList,
+    stickBandH,
+    stickTop,
+    stickBottom,
+    margin.left,
+    margin.top,
+    plotW,
+    plotH,
+    mapX,
+    mapY,
+  ]);
+
+  // Unified active crosshair (either live hover or keyboard-stepped cursor)
+  const activeCrosshair = useMemo(() => {
+    if (hoverInfo && !isPanning) {
+      return { ...hoverInfo, isKeyboard: false };
+    }
+    if (keyboardCursorIdx !== null && primaryPointsVisual[keyboardCursorIdx]) {
+      const pt = primaryPointsVisual[keyboardCursorIdx];
+      const sx = mapX(pt.x);
+      const sy = mapY(pt.y);
+      if (sx < margin.left - 2 || sx > margin.left + plotW + 2) return null;
+      return {
+        svgX: sx,
+        svgY: Math.max(margin.top, Math.min(margin.top + plotH, sy)),
+        dataX: pt.x,
+        dataY: pt.y,
+        snappedY: pt.y,
+        snappedLabel: null,
+        nearestPeakLabel: findNearestSnapPeakLabel(sx),
+        hoveredStick: null,
+        isKeyboard: true,
+      };
+    }
+    return null;
+  }, [
+    hoverInfo,
+    isPanning,
+    keyboardCursorIdx,
+    primaryPointsVisual,
+    mapX,
+    mapY,
+    margin.left,
+    margin.top,
+    plotW,
+    plotH,
+    findNearestSnapPeakLabel,
+  ]);
+
+  const minEdgeActive = hoveredEdge === 'min' || activeDragEdge === 'min';
+  const maxEdgeActive = hoveredEdge === 'max' || activeDragEdge === 'max';
+  const hlColor = highlightRange?.color ?? '#1E3A5F';
 
   return (
     <section
@@ -753,6 +1258,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           setCustomX(null);
           setCustomY(null);
         }}
+        onZoomIn={() => handleZoomStep(0.78)}
+        onZoomOut={() => handleZoomStep(1.28)}
         svgFilename={svgFilename}
         getSvgString={buildStandaloneSvg}
         csvExport={csvExport}
@@ -815,9 +1322,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         </div>
       )}
 
-      {/* Minimal Inline Legend */}
-      {legendItems.length > 0 && (
-        <div className="px-4 pt-1.5 pb-0.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--ink-secondary)] shrink-0">
+      {/* Minimal Inline Legend + Optional Clickable Per-Phase Visibility Toggles */}
+      {(legendItems.length > 0 || legendToggleSeries.length > 0) && (
+        <div className="px-4 pt-1.5 pb-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--ink-secondary)] shrink-0">
           {legendItems.map((item) => (
             <div key={item.id} className="inline-flex items-center gap-1.5">
               {item.type === 'scatter' ? (
@@ -826,6 +1333,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   style={{
                     backgroundColor: item.hollowMarkers ? '#FFFFFF' : item.color,
                     border: `1.5px solid ${item.color}`,
+                    boxShadow: item.markerRing ? `0 0 0 1px #FFFFFF, 0 0 0 2px ${item.color}` : undefined,
                   }}
                 />
               ) : item.type === 'line-scatter' ? (
@@ -866,12 +1374,35 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               <span className="text-[var(--ink-primary)] font-medium">{item.label}</span>
             </div>
           ))}
+
+          {legendToggleSeries.map((tog) => (
+            <button
+              key={tog.id}
+              type="button"
+              onClick={tog.onToggle}
+              aria-pressed={tog.visible}
+              data-testid={`legend-toggle-${tog.id}`}
+              title={tog.visible ? `Hide ${tog.label} reference sticks` : `Show ${tog.label} reference sticks`}
+              className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-[3px] border text-[11px] transition-colors ${
+                tog.visible
+                  ? 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:border-[var(--border-control)]'
+                  : 'border-transparent bg-transparent text-[var(--ink-muted)] opacity-55 line-through hover:opacity-80'
+              }`}
+            >
+              <span
+                className="inline-block w-1.5 h-2.5 border-l-2 shrink-0"
+                style={{ borderColor: tog.color, opacity: tog.visible ? 1 : 0.45 }}
+              />
+              <span className="font-medium truncate max-w-[180px]">{tog.label}</span>
+            </button>
+          ))}
+
           <span className="ml-auto text-[10px] font-mono text-[var(--ink-muted)] hidden md:inline">
             {onRangeSelect
               ? interactionMode === 'select'
                 ? 'Drag horizontally to set window · Esc to pan'
-                : 'Drag window edges · Scroll zoom · Dbl-click reset'
-              : 'Scroll zoom · Drag pan · Dbl-click reset'}
+                : 'Drag edges · Scroll zoom · ←/→ step (Shift: peaks)'
+              : 'Scroll zoom · Drag pan · ←/→ step (Shift: peaks)'}
           </span>
         </div>
       )}
@@ -894,10 +1425,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         >
         <svg
           ref={svgRef}
+          tabIndex={0}
           width={svgWidth}
           height={effectiveHeight}
           viewBox={`0 0 ${svgWidth} ${effectiveHeight}`}
-          className={`block w-full ${
+          className={`block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E3A5F]/40 focus-visible:ring-inset rounded-[2px] ${
             activeDragEdge || hoveredEdge
               ? 'cursor-ew-resize'
               : isPanning
@@ -906,6 +1438,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               ? 'cursor-col-resize'
               : 'cursor-crosshair'
           }`}
+          onKeyDown={handleKeyDown}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => {
             setHoverInfo(null);
@@ -920,15 +1453,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           }}
           onWheel={handleWheel}
           role="img"
-          aria-label={`${title}: ${yLabel} versus ${xLabel}`}
+          aria-label={`${title}: ${yLabel} versus ${xLabel}. Focus and use Left/Right arrows to step data points or Shift+Arrows to jump peaks.`}
         >
           <defs>
             <clipPath id={clipId}>
               <rect x={margin.left} y={margin.top} width={plotW} height={plotH} />
             </clipPath>
-            <clipPath id={`${clipId}-sticks`}>
-              <rect x={margin.left} y={stickTop} width={plotW} height={stickBandH} />
-            </clipPath>
+            {hasResidualSubBand && (
+              <clipPath id={`${clipId}-residual`}>
+                <rect x={margin.left} y={residualTop} width={plotW} height={residualBandH} />
+              </clipPath>
+            )}
+            {hasStickSubBand && (
+              <clipPath id={`${clipId}-sticks`}>
+                <rect x={margin.left} y={stickTop} width={plotW} height={stickBandH} />
+              </clipPath>
+            )}
             {visibleSpectrumBar && (
               <>
                 <clipPath id={`${clipId}-visbar`}>
@@ -950,6 +1490,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
           {/* Plot interior background */}
           <rect
+            data-plot-bg="true"
             x={margin.left}
             y={margin.top}
             width={plotW}
@@ -957,9 +1498,22 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             fill="#FFFFFF"
           />
 
+          {/* Optional dedicated residual sub-axis background */}
+          {hasResidualSubBand && (
+            <rect
+              data-plot-bg="true"
+              x={margin.left}
+              y={residualTop}
+              width={plotW}
+              height={residualBandH}
+              fill="#FAFAF8"
+            />
+          )}
+
           {/* Optional dedicated lower stick sub-band background */}
           {hasStickSubBand && (
             <rect
+              data-plot-bg="true"
               x={margin.left}
               y={stickTop}
               width={plotW}
@@ -998,346 +1552,328 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             })}
           </g>
 
-          {/* Clipped Data Area */}
+          {/* Clipped Main Data Area */}
           <g clipPath={`url(#${clipId})`}>
-            {/* Precompute highlightRange badge geometry for collision avoidance */}
-            {(() => {
-              let hlRectX = 0;
-              let hlRectW = 0;
-              let hlMinPx = 0;
-              let hlMaxPx = 0;
-              let hlBadgeX = 0;
-              let hlBadgeY = margin.top + 6;
-              let hlBadgeW = 0;
-              let isNarrowHl = false;
-              const hlBadgeH = 15;
-              const hasHl = Boolean(highlightRange && highlightRange.max > highlightRange.min);
-              const hlColor = highlightRange?.color ?? '#1E3A5F';
+            {/* Architectural top-margin functional-group range brackets (FTIR) */}
+            {annotationLayouts.topBracketLayout.placed.map((br) => (
+              <g key={`top-bracket-${br.id}`} data-testid={`top-bracket-${br.id}`}>
+                {/* Faint 6% vertical guides extending gently down the canvas */}
+                <line
+                  x1={br.x0}
+                  y1={br.bandY}
+                  x2={br.x0}
+                  y2={margin.top + plotH}
+                  stroke={br.color}
+                  strokeOpacity={0.14}
+                  strokeWidth={0.85}
+                  strokeDasharray="2 3"
+                />
+                <line
+                  x1={br.x1}
+                  y1={br.bandY}
+                  x2={br.x1}
+                  y2={margin.top + plotH}
+                  stroke={br.color}
+                  strokeOpacity={0.14}
+                  strokeWidth={0.85}
+                  strokeDasharray="2 3"
+                />
+                {/* 14px muted top-margin bracket band */}
+                <rect
+                  x={br.x0}
+                  y={br.bandY}
+                  width={br.width}
+                  height={14}
+                  fill={br.color}
+                  fillOpacity={0.07}
+                />
+                {/* Crisp 2px colored top cap */}
+                <line
+                  x1={br.x0}
+                  y1={br.bandY + 1}
+                  x2={br.x1}
+                  y2={br.bandY + 1}
+                  stroke={br.color}
+                  strokeOpacity={0.75}
+                  strokeWidth={2}
+                />
+                {br.showLabel && (
+                  <text
+                    data-plot-annotation="true"
+                    data-font="mono"
+                    x={br.labelX}
+                    y={br.labelY}
+                    textAnchor="middle"
+                    fontSize={8.5}
+                    fontWeight={600}
+                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                    fill={br.color}
+                    stroke="#FFFFFF"
+                    strokeWidth={2.5}
+                    strokeLinejoin="round"
+                    style={{ paintOrder: 'stroke' }}
+                  >
+                    {br.label}
+                  </text>
+                )}
+              </g>
+            ))}
 
-              if (hasHl && highlightRange) {
-                hlMinPx = mapX(highlightRange.min);
-                hlMaxPx = mapX(highlightRange.max);
-                hlRectX = Math.min(hlMinPx, hlMaxPx);
-                hlRectW = Math.max(0, Math.abs(hlMaxPx - hlMinPx));
-                const overlapsShaded = shadedBands.some(
-                  (b) => b.max > highlightRange.min && b.min < highlightRange.max
-                );
-                isNarrowHl = hlRectW < 95 || overlapsShaded;
-                if (highlightRange.label) {
-                  hlBadgeW = Math.round(highlightRange.label.length * 5.45 + 12);
-                  const innerRight = Math.min(hlRectX + hlRectW, margin.left + plotW) - 6;
-                  hlBadgeX = Math.max(
-                    margin.left + 6,
-                    Math.min(margin.left + plotW - hlBadgeW - 6, innerRight - hlBadgeW)
-                  );
-                  hlBadgeY = margin.top + 6;
-                }
-              }
+            {/* Standard full-height shaded bands (when style !== 'top-bracket') */}
+            {annotationLayouts.placedFullBands.map(({ band, rectX, rectW, fill, bandCenterX, labelY }) => (
+              <g key={`band-${band.id}`}>
+                <rect
+                  x={rectX}
+                  y={margin.top}
+                  width={rectW}
+                  height={plotH}
+                  fill={fill}
+                  fillOpacity={0.09}
+                />
+                <line
+                  x1={rectX}
+                  y1={margin.top}
+                  x2={rectX}
+                  y2={margin.top + plotH}
+                  stroke={fill}
+                  strokeOpacity={0.35}
+                  strokeWidth={0.9}
+                />
+                <line
+                  x1={rectX + rectW}
+                  y1={margin.top}
+                  x2={rectX + rectW}
+                  y2={margin.top + plotH}
+                  stroke={fill}
+                  strokeOpacity={0.35}
+                  strokeWidth={0.9}
+                />
+                <text
+                  data-plot-annotation="true"
+                  x={bandCenterX}
+                  y={labelY}
+                  textAnchor="middle"
+                  fontSize={9.5}
+                  fontWeight={600}
+                  fill={fill}
+                  stroke="#FFFFFF"
+                  strokeWidth={3}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: 'stroke' }}
+                >
+                  {band.label}
+                </text>
+              </g>
+            ))}
 
-              const placedXLabels: Array<{ x0: number; x1: number; y: number }> = [];
-              if (hasHl && highlightRange?.label && !isNarrowHl) {
-                placedXLabels.push({
-                  x0: hlBadgeX - 4,
-                  x1: hlBadgeX + hlBadgeW + 4,
-                  y: hlBadgeY + hlBadgeH / 2,
-                });
-              }
+            {/* Shaded fit/analysis window (safe for normal & reversed X axes, with draggable edges) */}
+            {annotationLayouts.hasHl && highlightRange && (
+              <g>
+                <rect
+                  x={annotationLayouts.hlRectX}
+                  y={margin.top}
+                  width={annotationLayouts.hlRectW}
+                  height={plotH}
+                  fill={hlColor}
+                  fillOpacity={activeDragEdge ? 0.12 : 0.08}
+                />
+                <line
+                  x1={annotationLayouts.hlMinPx}
+                  y1={margin.top}
+                  x2={annotationLayouts.hlMinPx}
+                  y2={margin.top + plotH}
+                  stroke={hlColor}
+                  strokeOpacity={minEdgeActive ? 0.95 : 0.55}
+                  strokeWidth={minEdgeActive ? 1.85 : 1}
+                  strokeDasharray={minEdgeActive ? undefined : '4 3'}
+                />
+                <line
+                  x1={annotationLayouts.hlMaxPx}
+                  y1={margin.top}
+                  x2={annotationLayouts.hlMaxPx}
+                  y2={margin.top + plotH}
+                  stroke={hlColor}
+                  strokeOpacity={maxEdgeActive ? 0.95 : 0.55}
+                  strokeWidth={maxEdgeActive ? 1.85 : 1}
+                  strokeDasharray={maxEdgeActive ? undefined : '4 3'}
+                />
+                {/* Invisible interactive edge handles when onRangeSelect is wired */}
+                {onRangeSelect && (
+                  <g data-export-ignore="true">
+                    <rect
+                      data-testid="highlight-edge-min"
+                      x={annotationLayouts.hlMinPx - 5}
+                      y={margin.top}
+                      width={10}
+                      height={plotH}
+                      fill="transparent"
+                      style={{ cursor: 'ew-resize' }}
+                      onMouseEnter={() => setHoveredEdge('min')}
+                      onMouseLeave={() => setHoveredEdge((e) => (e === 'min' ? null : e))}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        e.preventDefault();
+                        edgeDragRef.current = { edge: 'min', fixedValue: highlightRange.max };
+                        setActiveDragEdge('min');
+                        setHoverInfo(null);
+                      }}
+                    />
+                    <rect
+                      data-testid="highlight-edge-max"
+                      x={annotationLayouts.hlMaxPx - 5}
+                      y={margin.top}
+                      width={10}
+                      height={plotH}
+                      fill="transparent"
+                      style={{ cursor: 'ew-resize' }}
+                      onMouseEnter={() => setHoveredEdge('max')}
+                      onMouseLeave={() => setHoveredEdge((e) => (e === 'max' ? null : e))}
+                      onMouseDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        e.preventDefault();
+                        edgeDragRef.current = { edge: 'max', fixedValue: highlightRange.min };
+                        setActiveDragEdge('max');
+                        setHoverInfo(null);
+                      }}
+                    />
+                  </g>
+                )}
+                {annotationLayouts.windowBadge && !annotationLayouts.windowBadge.anchoredAboveSpine && (
+                  <g data-testid="window-badge">
+                    <rect
+                      x={annotationLayouts.windowBadge.badgeX}
+                      y={annotationLayouts.windowBadge.badgeY}
+                      width={annotationLayouts.windowBadge.badgeW}
+                      height={annotationLayouts.windowBadge.badgeH}
+                      rx={2}
+                      fill="rgba(255, 255, 255, 0.92)"
+                      stroke={hlColor}
+                      strokeOpacity={0.28}
+                      strokeWidth={0.75}
+                    />
+                    <text
+                      data-plot-annotation="true"
+                      data-font="mono"
+                      x={annotationLayouts.windowBadge.badgeX + annotationLayouts.windowBadge.badgeW / 2}
+                      y={annotationLayouts.windowBadge.badgeY + 10.5}
+                      textAnchor="middle"
+                      fontSize={9}
+                      fontWeight={600}
+                      fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                      fill={hlColor}
+                    >
+                      {highlightRange.label}
+                    </text>
+                  </g>
+                )}
+              </g>
+            )}
 
-              const minEdgeActive = hoveredEdge === 'min' || activeDragEdge === 'min';
-              const maxEdgeActive = hoveredEdge === 'max' || activeDragEdge === 'max';
-
+            {/* Live range-drag preview overlay (safe for normal & reversed X axes) */}
+            {dragSelection && dragSelection[1] > dragSelection[0] && (() => {
+              const xA = mapX(dragSelection[0]);
+              const xB = mapX(dragSelection[1]);
+              const rectX = Math.min(xA, xB);
+              const rectW = Math.max(1, Math.abs(xB - xA));
               return (
-                <>
-                  {/* Functional-group / reference shaded vertical bands */}
-                  {shadedBands.map((band, bandIdx) => {
-                    if (band.max <= band.min) return null;
-                    const xA = mapX(band.min);
-                    const xB = mapX(band.max);
-                    const rectX = Math.min(xA, xB);
-                    const rectW = Math.max(0, Math.abs(xB - xA));
-                    const fill = band.color ?? '#0F766E';
-                    const bandCenterX = rectX + rectW / 2;
-                    const estBandHalfW = Math.max(18, band.label.length * 3.2);
-                    const hitsHlBadge =
-                      hasHl &&
-                      !isNarrowHl &&
-                      Boolean(highlightRange?.label) &&
-                      bandCenterX + estBandHalfW > hlBadgeX - 4 &&
-                      bandCenterX - estBandHalfW < hlBadgeX + hlBadgeW + 4;
-                    const labelY = hitsHlBadge
-                      ? hlBadgeY + hlBadgeH + 14
-                      : margin.top + 14 + (bandIdx % 2) * 13;
-                    return (
-                      <g key={`band-${band.id}`}>
-                        <rect
-                          x={rectX}
-                          y={margin.top}
-                          width={rectW}
-                          height={plotH}
-                          fill={fill}
-                          fillOpacity={0.09}
-                        />
-                        <line
-                          x1={rectX}
-                          y1={margin.top}
-                          x2={rectX}
-                          y2={margin.top + plotH}
-                          stroke={fill}
-                          strokeOpacity={0.35}
-                          strokeWidth={0.9}
-                        />
-                        <line
-                          x1={rectX + rectW}
-                          y1={margin.top}
-                          x2={rectX + rectW}
-                          y2={margin.top + plotH}
-                          stroke={fill}
-                          strokeOpacity={0.35}
-                          strokeWidth={0.9}
-                        />
-                        <text
-                          x={bandCenterX}
-                          y={labelY}
-                          textAnchor="middle"
-                          fontSize={9.5}
-                          fontWeight={600}
-                          fill={fill}
-                          stroke="#FFFFFF"
-                          strokeWidth={3}
-                          strokeLinejoin="round"
-                          style={{ paintOrder: 'stroke' }}
-                        >
-                          {band.label}
-                        </text>
-                      </g>
-                    );
-                  })}
-
-                  {/* Shaded fit/analysis window (safe for normal & reversed X axes, with draggable edges) */}
-                  {hasHl && highlightRange && (
-                    <g>
-                      <rect
-                        x={hlRectX}
-                        y={margin.top}
-                        width={hlRectW}
-                        height={plotH}
-                        fill={hlColor}
-                        fillOpacity={activeDragEdge ? 0.12 : 0.08}
-                      />
-                      <line
-                        x1={hlMinPx}
-                        y1={margin.top}
-                        x2={hlMinPx}
-                        y2={margin.top + plotH}
-                        stroke={hlColor}
-                        strokeOpacity={minEdgeActive ? 0.95 : 0.55}
-                        strokeWidth={minEdgeActive ? 1.85 : 1}
-                        strokeDasharray={minEdgeActive ? undefined : '4 3'}
-                      />
-                      <line
-                        x1={hlMaxPx}
-                        y1={margin.top}
-                        x2={hlMaxPx}
-                        y2={margin.top + plotH}
-                        stroke={hlColor}
-                        strokeOpacity={maxEdgeActive ? 0.95 : 0.55}
-                        strokeWidth={maxEdgeActive ? 1.85 : 1}
-                        strokeDasharray={maxEdgeActive ? undefined : '4 3'}
-                      />
-                      {/* Invisible interactive edge handles when onRangeSelect is wired */}
-                      {onRangeSelect && (
-                        <g data-export-ignore="true">
-                          <rect
-                            data-testid="highlight-edge-min"
-                            x={hlMinPx - 5}
-                            y={margin.top}
-                            width={10}
-                            height={plotH}
-                            fill="transparent"
-                            style={{ cursor: 'ew-resize' }}
-                            onMouseEnter={() => setHoveredEdge('min')}
-                            onMouseLeave={() => setHoveredEdge((e) => (e === 'min' ? null : e))}
-                            onMouseDown={(e) => {
-                              if (e.button !== 0) return;
-                              e.stopPropagation();
-                              e.preventDefault();
-                              edgeDragRef.current = { edge: 'min', fixedValue: highlightRange.max };
-                              setActiveDragEdge('min');
-                              setHoverInfo(null);
-                            }}
-                          />
-                          <rect
-                            data-testid="highlight-edge-max"
-                            x={hlMaxPx - 5}
-                            y={margin.top}
-                            width={10}
-                            height={plotH}
-                            fill="transparent"
-                            style={{ cursor: 'ew-resize' }}
-                            onMouseEnter={() => setHoveredEdge('max')}
-                            onMouseLeave={() => setHoveredEdge((e) => (e === 'max' ? null : e))}
-                            onMouseDown={(e) => {
-                              if (e.button !== 0) return;
-                              e.stopPropagation();
-                              e.preventDefault();
-                              edgeDragRef.current = { edge: 'max', fixedValue: highlightRange.min };
-                              setActiveDragEdge('max');
-                              setHoverInfo(null);
-                            }}
-                          />
-                        </g>
-                      )}
-                      {highlightRange.label && !isNarrowHl && (
-                        <g>
-                          <rect
-                            x={hlBadgeX}
-                            y={hlBadgeY}
-                            width={hlBadgeW}
-                            height={hlBadgeH}
-                            rx={2}
-                            fill="rgba(255, 255, 255, 0.90)"
-                            stroke={hlColor}
-                            strokeOpacity={0.28}
-                            strokeWidth={0.75}
-                          />
-                          <text
-                            x={hlBadgeX + hlBadgeW / 2}
-                            y={hlBadgeY + 10.5}
-                            textAnchor="middle"
-                            fontSize={9}
-                            fontWeight={600}
-                            fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                            fill={hlColor}
-                          >
-                            {highlightRange.label}
-                          </text>
-                        </g>
-                      )}
-                    </g>
-                  )}
-
-                  {/* Live range-drag preview overlay (safe for normal & reversed X axes) */}
-                  {dragSelection && dragSelection[1] > dragSelection[0] && (() => {
-                    const xA = mapX(dragSelection[0]);
-                    const xB = mapX(dragSelection[1]);
-                    const rectX = Math.min(xA, xB);
-                    const rectW = Math.max(1, Math.abs(xB - xA));
-                    return (
-                      <g data-export-ignore="true">
-                        <rect
-                          x={rectX}
-                          y={margin.top}
-                          width={rectW}
-                          height={plotH}
-                          fill="#18181B"
-                          fillOpacity={0.09}
-                        />
-                        <line
-                          x1={rectX}
-                          y1={margin.top}
-                          x2={rectX}
-                          y2={margin.top + plotH}
-                          stroke="#18181B"
-                          strokeWidth={1.25}
-                        />
-                        <line
-                          x1={rectX + rectW}
-                          y1={margin.top}
-                          x2={rectX + rectW}
-                          y2={margin.top + plotH}
-                          stroke="#18181B"
-                          strokeWidth={1.25}
-                        />
-                      </g>
-                    );
-                  })()}
-
-                  {/* Reference guide lines (with vertical label staggering for dense x-markers) */}
-                  {guideLines.map((gl, idx) => {
-                    const stroke = gl.color ?? '#94A3B8';
-                    if (gl.axis === 'y') {
-                      const py = mapY(gl.value);
-                      return (
-                        <g key={`guide-y-${idx}`}>
-                          <line
-                            x1={margin.left}
-                            y1={py}
-                            x2={margin.left + plotW}
-                            y2={py}
-                            stroke={stroke}
-                            strokeWidth={1}
-                            strokeDasharray={gl.dashed === false ? undefined : '4 3'}
-                          />
-                          {gl.label && (
-                            <text
-                              x={margin.left + plotW - 6}
-                              y={py - 4}
-                              textAnchor="end"
-                              fontSize={10}
-                              className="tick-label"
-                              fill={stroke}
-                            >
-                              {gl.label}
-                            </text>
-                          )}
-                        </g>
-                      );
-                    }
-                    const px = mapX(gl.value);
-                    const flipAnchor = px > margin.left + plotW - 64;
-                    const estW = gl.label ? Math.max(44, gl.label.length * 6.2) : 0;
-                    const candX0 = flipAnchor ? px - 4 - estW : px + 4;
-                    const candX1 = flipAnchor ? px - 4 : px + 4 + estW;
-                    let labelY = margin.top + 14;
-                    if (gl.label) {
-                      for (let row = 0; row < 4; row++) {
-                        const candY = margin.top + 14 + row * 15;
-                        const hits = placedXLabels.some(
-                          (p) =>
-                            candX1 > p.x0 &&
-                            candX0 < p.x1 &&
-                            Math.abs(p.y - candY) < 13
-                        );
-                        if (!hits) {
-                          labelY = candY;
-                          break;
-                        }
-                      }
-                      placedXLabels.push({ x0: candX0 - 3, x1: candX1 + 3, y: labelY });
-                    }
-                    return (
-                      <g key={`guide-x-${idx}`}>
-                        <line
-                          x1={px}
-                          y1={margin.top}
-                          x2={px}
-                          y2={margin.top + plotH}
-                          stroke={stroke}
-                          strokeWidth={1}
-                          strokeDasharray={gl.dashed === false ? undefined : '4 3'}
-                        />
-                        {gl.label && (
-                          <text
-                            x={flipAnchor ? px - 4 : px + 4}
-                            y={labelY}
-                            textAnchor={flipAnchor ? 'end' : 'start'}
-                            fontSize={10}
-                            className="tick-label"
-                            fill={stroke}
-                            stroke="#FFFFFF"
-                            strokeWidth={3}
-                            strokeLinejoin="round"
-                            style={{ paintOrder: 'stroke' }}
-                          >
-                            {gl.label}
-                          </text>
-                        )}
-                      </g>
-                    );
-                  })}
-                </>
+                <g data-export-ignore="true">
+                  <rect
+                    x={rectX}
+                    y={margin.top}
+                    width={rectW}
+                    height={plotH}
+                    fill="#18181B"
+                    fillOpacity={0.09}
+                  />
+                  <line
+                    x1={rectX}
+                    y1={margin.top}
+                    x2={rectX}
+                    y2={margin.top + plotH}
+                    stroke="#18181B"
+                    strokeWidth={1.25}
+                  />
+                  <line
+                    x1={rectX + rectW}
+                    y1={margin.top}
+                    x2={rectX + rectW}
+                    y2={margin.top + plotH}
+                    stroke="#18181B"
+                    strokeWidth={1.25}
+                  />
+                </g>
               );
             })()}
+
+            {/* Reference guide lines (collision-free vertical labels via labelLayout.ts) */}
+            {guideLines.map((gl, idx) => {
+              const stroke = gl.color ?? '#94A3B8';
+              if (gl.axis === 'y') {
+                const py = mapY(gl.value);
+                return (
+                  <g key={`guide-y-${idx}`}>
+                    <line
+                      x1={margin.left}
+                      y1={py}
+                      x2={margin.left + plotW}
+                      y2={py}
+                      stroke={stroke}
+                      strokeWidth={1}
+                      strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                    />
+                    {gl.label && (
+                      <text
+                        data-plot-annotation="true"
+                        data-font="mono"
+                        x={margin.left + plotW - 6}
+                        y={py - 4}
+                        textAnchor="end"
+                        fontSize={10}
+                        className="tick-label"
+                        fill={stroke}
+                      >
+                        {gl.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              }
+              const px = mapX(gl.value);
+              const placed = annotationLayouts.verticalGuideById.get(`guide-x-${idx}`);
+              return (
+                <g key={`guide-x-${idx}`}>
+                  <line
+                    x1={px}
+                    y1={margin.top}
+                    x2={px}
+                    y2={margin.top + plotH}
+                    stroke={stroke}
+                    strokeWidth={1}
+                    strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                  />
+                  {placed && !placed.hidden && (
+                    <text
+                      data-plot-annotation="true"
+                      data-font="mono"
+                      x={placed.labelX}
+                      y={placed.labelY}
+                      textAnchor={placed.textAnchor}
+                      fontSize={10}
+                      className="tick-label"
+                      fill={placed.color}
+                      stroke="#FFFFFF"
+                      strokeWidth={3}
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
+                    >
+                      {placed.label}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
 
             {/* Data Series (curves & scatter in main panel; sticks rendered in dedicated sub-band below) */}
             {series.map((s) => {
@@ -1363,95 +1899,159 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   {showMarkers &&
                     s.points.map((pt, idx) => {
                       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+                      const cx = mapX(pt.x);
+                      const cy = mapY(pt.y);
                       return (
-                        <circle
-                          key={`${s.id}-pt-${idx}`}
-                          cx={mapX(pt.x)}
-                          cy={mapY(pt.y)}
-                          r={r}
-                          fill={s.hollowMarkers ? '#FFFFFF' : s.color}
-                          stroke={s.color}
-                          strokeWidth={1.5}
-                        />
+                        <g key={`${s.id}-pt-${idx}`}>
+                          {s.markerRing && !s.hollowMarkers && (
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={r + 1.4}
+                              fill="#FFFFFF"
+                              stroke={s.color}
+                              strokeWidth={1}
+                            />
+                          )}
+                          <circle
+                            cx={cx}
+                            cy={cy}
+                            r={r}
+                            fill={s.hollowMarkers ? '#FFFFFF' : s.color}
+                            stroke={s.markerRing && !s.hollowMarkers ? '#FFFFFF' : s.color}
+                            strokeWidth={s.markerRing && !s.hollowMarkers ? 0.9 : 1.5}
+                          />
+                        </g>
                       );
                     })}
                 </g>
               );
             })}
 
-            {/* Callout Annotations (e.g. peak apex, FTIR trough, or Eg intercept dot) */}
-            {annotations.map((ann, idx) => {
-              const ax = mapX(ann.x);
-              const ay = mapY(ann.y);
-              const color = ann.color ?? '#C81E1E';
-              const nearTop = ay < margin.top + 42;
-              const nearBottom = ay > margin.top + plotH - 22;
-
-              let labelX: number;
-              let labelY: number;
-              let textAnchor: 'start' | 'middle' | 'end';
-
-              if (ann.placement === 'below') {
-                if (ay + 15 <= margin.top + plotH - 4) {
-                  labelX = Math.max(margin.left + 32, Math.min(margin.left + plotW - 32, ax));
-                  labelY = ay + 14;
-                  textAnchor = 'middle';
-                } else {
-                  const anchorRight = ax > margin.left + plotW * 0.68;
-                  labelX = anchorRight ? ax - 10 : ax + 10;
-                  labelY = ay - 4;
-                  textAnchor = anchorRight ? 'end' : 'start';
-                }
-              } else if (ann.placement === 'above') {
-                labelX = Math.max(margin.left + 32, Math.min(margin.left + plotW - 32, ax));
-                labelY = Math.max(margin.top + 16, ay - 10);
-                textAnchor = 'middle';
-              } else if (ann.placement === 'below-right') {
-                labelX = ax + 9;
-                labelY = Math.min(margin.top + plotH - 5, ay + 14);
-                textAnchor = 'start';
-              } else if (ann.placement === 'above-right') {
-                labelX = ax + 9;
-                labelY = Math.max(margin.top + 16, ay - 10);
-                textAnchor = 'start';
-              } else {
-                const anchorRight = ax > margin.left + plotW * 0.68;
-                labelX = anchorRight ? ax - 9 : ax + 9;
-                labelY = nearTop
-                  ? Math.max(margin.top + 30, ay + 4)
-                  : nearBottom
-                  ? ay - 12
-                  : ay - 8;
-                textAnchor = anchorRight ? 'end' : 'start';
-              }
-
-              return (
-                <g key={`ann-${idx}`}>
-                  <circle cx={ax} cy={ay} r={4} fill={color} stroke="#FFFFFF" strokeWidth={1.5} />
-                  <text
-                    x={labelX}
-                    y={labelY}
-                    textAnchor={textAnchor}
-                    fontSize={10.5}
-                    fontWeight={600}
-                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                    fill={color}
-                    stroke="#FFFFFF"
-                    strokeWidth={3.5}
-                    strokeLinejoin="round"
-                    style={{ paintOrder: 'stroke' }}
-                  >
-                    {ann.label}
-                  </text>
-                </g>
-              );
-            })}
+            {/* Collision-Free Callout Annotations (with 0.75px leader lines when staggered) */}
+            {annotationLayouts.placedAnnotations.map((pa) => (
+              <g key={pa.id}>
+                {pa.needsLeader && (
+                  <line
+                    x1={pa.anchorX}
+                    y1={pa.anchorY}
+                    x2={pa.leaderEndX}
+                    y2={pa.leaderEndY}
+                    stroke="#A1A19A"
+                    strokeWidth={0.75}
+                  />
+                )}
+                <circle cx={pa.anchorX} cy={pa.anchorY} r={4} fill={pa.color} stroke="#FFFFFF" strokeWidth={1.5} />
+                <text
+                  data-plot-annotation="true"
+                  data-font="mono"
+                  x={pa.labelX}
+                  y={pa.labelY}
+                  textAnchor={pa.textAnchor}
+                  fontSize={10.5}
+                  fontWeight={600}
+                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                  fill={pa.color}
+                  stroke="#FFFFFF"
+                  strokeWidth={3.5}
+                  strokeLinejoin="round"
+                  style={{ paintOrder: 'stroke' }}
+                >
+                  {pa.label}
+                </text>
+              </g>
+            ))}
           </g>
+
+          {/* Dedicated Lower Residual Sub-Axis (e.g. Raman I_obs − I_fit) */}
+          {hasResidualSubBand && residualSeries && (
+            <g data-testid="residual-subaxis">
+              {/* Horizontal 1px spine separating main plot from residual track */}
+              <line
+                x1={margin.left}
+                y1={residualTop}
+                x2={margin.left + plotW}
+                y2={residualTop}
+                stroke="#141413"
+                strokeWidth={1}
+              />
+              {/* Faint dashed 0 baseline */}
+              <line
+                x1={margin.left}
+                y1={mapResidualY(0)}
+                x2={margin.left + plotW}
+                y2={mapResidualY(0)}
+                stroke="#A1A19A"
+                strokeWidth={0.9}
+                strokeDasharray="3 3"
+              />
+              {/* Symmetric Y ticks (+max, 0, -max) */}
+              {[residualDomain.maxAbs, 0, -residualDomain.maxAbs].map((val, idx) => {
+                const ty = mapResidualY(val);
+                return (
+                  <g key={`resid-tick-${idx}`}>
+                    <line
+                      x1={margin.left}
+                      y1={ty}
+                      x2={margin.left + 4}
+                      y2={ty}
+                      stroke="#141413"
+                      strokeWidth={0.9}
+                    />
+                    <line
+                      x1={margin.left + plotW}
+                      y1={ty}
+                      x2={margin.left + plotW - 4}
+                      y2={ty}
+                      stroke="#141413"
+                      strokeWidth={0.9}
+                    />
+                    <text
+                      x={margin.left - 8}
+                      y={ty + 3}
+                      textAnchor="end"
+                      className="tick-label"
+                      data-font="mono"
+                      fontSize={9}
+                      fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                      fill="#575753"
+                    >
+                      {val === 0 ? '0' : `${val > 0 ? '+' : ''}${formatTickValue(val)}`}
+                    </text>
+                  </g>
+                );
+              })}
+              {/* Sub-axis title */}
+              <text
+                x={16}
+                y={residualTop + residualBandH / 2}
+                textAnchor="middle"
+                transform={`rotate(-90 16 ${residualTop + residualBandH / 2})`}
+                className="axis-title"
+                fontSize={10}
+                fontWeight={600}
+                fill="#575753"
+              >
+                {residualSeries.label ?? 'Resid.'}
+              </text>
+              {/* Clipped residual trace */}
+              <g clipPath={`url(#${clipId}-residual)`}>
+                <path
+                  d={buildPath(residualSeries.points, mapResidualY)}
+                  fill="none"
+                  stroke={residualSeries.color ?? '#575753'}
+                  strokeWidth={1.15}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              </g>
+            </g>
+          )}
 
           {/* Dedicated Lower Reference Stick Sub-Band */}
           {hasStickSubBand && (
             <g>
-              {/* Horizontal divider separating diffraction curves from reference sticks */}
+              {/* Horizontal divider separating upper panels from reference sticks */}
               <line
                 x1={margin.left}
                 y1={stickTop}
@@ -1473,60 +2073,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
               <g clipPath={`url(#${clipId}-sticks)`}>
                 {(() => {
-                  const maxStickPx = Math.max(18, stickBandH - 24);
-                  // Global 2D (x, y) label de-collision across all stick overlays.
-                  // Prioritize later (user-loaded COD/CIF) overlays first, then higher intensity.
-                  const placedLabels: Array<{ x: number; y: number }> = [];
-                  const allowedBySeries = new Map<string, Set<number>>();
-                  const candidates: Array<{
-                    seriesId: string;
-                    seriesOrder: number;
-                    idx: number;
-                    x: number;
-                    labelY: number;
-                    intensity: number;
-                  }> = [];
-
-                  stickSeriesList.forEach((s, sOrder) => {
-                    allowedBySeries.set(s.id, new Set<number>());
-                    const scale = s.stickScale ?? 1;
-                    s.points.forEach((pt, idx) => {
-                      if (pt.y < 0.08) return;
-                      const sx = mapX(pt.x);
-                      if (sx < margin.left + 12 || sx > margin.left + plotW - 12) return;
-                      const topY = stickBottom - Math.max(5, pt.y * scale * maxStickPx);
-                      const labelY = Math.max(stickTop + 10, topY - 4);
-                      candidates.push({
-                        seriesId: s.id,
-                        seriesOrder: sOrder,
-                        idx,
-                        x: sx,
-                        labelY,
-                        intensity: pt.y,
-                      });
-                    });
-                  });
-
-                  // Later series (COD/CIF overlays) take precedence over background preset sticks,
-                  // and within each tier strongest reflections win.
-                  candidates.sort((a, b) => {
-                    if (b.seriesOrder !== a.seriesOrder) return b.seriesOrder - a.seriesOrder;
-                    return b.intensity - a.intensity;
-                  });
-
-                  for (const c of candidates) {
-                    const collides = placedLabels.some(
-                      (p) => Math.abs(p.x - c.x) < 28 && Math.abs(p.y - c.labelY) < 11,
-                    );
-                    if (!collides) {
-                      placedLabels.push({ x: c.x, y: c.labelY });
-                      allowedBySeries.get(c.seriesId)?.add(c.idx);
-                    }
-                  }
-
+                  const maxStickPx = Math.max(18, stickBandH - 22);
                   return stickSeriesList.map((s) => {
                     const scale = s.stickScale ?? 1;
-                    const labelAllowed = allowedBySeries.get(s.id) ?? new Set<number>();
 
                     return (
                       <g key={s.id} opacity={s.opacity ?? 0.92}>
@@ -1534,7 +2083,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                           const sx = mapX(pt.x);
                           if (sx < margin.left - 2 || sx > margin.left + plotW + 2) return null;
                           const topY = stickBottom - Math.max(5, pt.y * scale * maxStickPx);
-                          const lbl = s.stickLabels?.[idx];
+                          const placedLbl = annotationLayouts.stickLabelsByKey.get(`${s.id}::${idx}`);
                           const isHovered =
                             hoverInfo?.hoveredStick?.seriesId === s.id &&
                             hoverInfo?.hoveredStick?.index === idx;
@@ -1558,20 +2107,34 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                                   strokeWidth={1.2}
                                 />
                               )}
-                              {lbl && labelAllowed.has(idx) && (
-                                <text
-                                  x={sx}
-                                  y={Math.max(stickTop + 10, topY - 4)}
-                                  textAnchor="middle"
-                                  fontSize={8.5}
-                                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                                  fill={s.color}
-                                  stroke="#FAFAF8"
-                                  strokeWidth={2.5}
-                                  style={{ paintOrder: 'stroke' }}
-                                >
-                                  {lbl}
-                                </text>
+                              {placedLbl && (
+                                <>
+                                  {placedLbl.needsLeader && (
+                                    <line
+                                      x1={sx}
+                                      y1={topY}
+                                      x2={placedLbl.labelX}
+                                      y2={placedLbl.labelY + 1}
+                                      stroke="#A1A19A"
+                                      strokeWidth={0.75}
+                                    />
+                                  )}
+                                  <text
+                                    data-plot-annotation="true"
+                                    data-font="mono"
+                                    x={placedLbl.labelX}
+                                    y={placedLbl.labelY}
+                                    textAnchor="middle"
+                                    fontSize={8.5}
+                                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                                    fill={s.color}
+                                    stroke="#FAFAF8"
+                                    strokeWidth={2.5}
+                                    style={{ paintOrder: 'stroke' }}
+                                  >
+                                    {placedLbl.label}
+                                  </text>
+                                </>
                               )}
                             </g>
                           );
@@ -1595,54 +2158,35 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             strokeWidth={1.15}
           />
 
-          {/* Narrow Highlight Window Badge anchored cleanly above top spine (zero peak label collision) */}
-          {highlightRange && highlightRange.max > highlightRange.min && highlightRange.label && (() => {
-            const xA = mapX(highlightRange.min);
-            const xB = mapX(highlightRange.max);
-            const rectX = Math.min(xA, xB);
-            const rectW = Math.max(0, Math.abs(xB - xA));
-            const overlapsShaded = shadedBands.some(
-              (b) => b.max > highlightRange.min && b.min < highlightRange.max
-            );
-            if (rectW >= 95 && !overlapsShaded) return null;
-            // Skip if completely outside visible plot X range
-            if (rectX + rectW < margin.left || rectX > margin.left + plotW) return null;
-            const hlColor = highlightRange.color ?? '#1E3A5F';
-            const badgeW = Math.round(highlightRange.label.length * 5.45 + 12);
-            const badgeH = 15;
-            const centerX = rectX + rectW / 2;
-            const badgeX = Math.max(
-              margin.left,
-              Math.min(margin.left + plotW - badgeW, centerX - badgeW / 2)
-            );
-            const badgeY = Math.max(2, margin.top - badgeH - 4);
-            return (
-              <g data-testid="narrow-window-badge">
-                <rect
-                  x={badgeX}
-                  y={badgeY}
-                  width={badgeW}
-                  height={badgeH}
-                  rx={2}
-                  fill="#FFFFFF"
-                  stroke={hlColor}
-                  strokeOpacity={0.35}
-                  strokeWidth={0.75}
-                />
-                <text
-                  x={badgeX + badgeW / 2}
-                  y={badgeY + 10.5}
-                  textAnchor="middle"
-                  fontSize={9}
-                  fontWeight={600}
-                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                  fill={hlColor}
-                >
-                  {highlightRange.label}
-                </text>
-              </g>
-            );
-          })()}
+          {/* Window Badge anchored cleanly above top spine when inner corners are crowded or narrow */}
+          {annotationLayouts.windowBadge && annotationLayouts.windowBadge.anchoredAboveSpine && highlightRange?.label && (
+            <g data-testid="narrow-window-badge">
+              <rect
+                x={annotationLayouts.windowBadge.badgeX}
+                y={annotationLayouts.windowBadge.badgeY}
+                width={annotationLayouts.windowBadge.badgeW}
+                height={annotationLayouts.windowBadge.badgeH}
+                rx={2}
+                fill="#FFFFFF"
+                stroke={hlColor}
+                strokeOpacity={0.35}
+                strokeWidth={0.75}
+              />
+              <text
+                data-plot-annotation="true"
+                data-font="mono"
+                x={annotationLayouts.windowBadge.badgeX + annotationLayouts.windowBadge.badgeW / 2}
+                y={annotationLayouts.windowBadge.badgeY + 10.5}
+                textAnchor="middle"
+                fontSize={9}
+                fontWeight={600}
+                fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                fill={hlColor}
+              >
+                {highlightRange.label}
+              </text>
+            </g>
+          )}
 
           {/* Optional Visible Light Spectrum Strip (380-750 nm) beneath X-axis */}
           {visibleSpectrumBar && (() => {
@@ -1704,6 +2248,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     textAnchor="middle"
                     stroke="none"
                     className="tick-label"
+                    data-font="mono"
                     fontSize={10.5}
                     fontFamily="IBM Plex Mono, ui-monospace, monospace"
                     fill="#575753"
@@ -1734,6 +2279,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     textAnchor="end"
                     stroke="none"
                     className="tick-label"
+                    data-font="mono"
                     fontSize={10.5}
                     fontFamily="IBM Plex Mono, ui-monospace, monospace"
                     fill="#575753"
@@ -1771,33 +2317,43 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             {yLabel}
           </text>
 
-          {/* Interactive Crosshair & Stick Hover Overlay (ignored on SVG export) */}
-          {hoverInfo && !isPanning && (
+          {/* Interactive Crosshair, Keyboard Cursor & Stick Hover Overlay (ignored on SVG export) */}
+          {activeCrosshair && (
             <g data-export-ignore="true" pointerEvents="none">
               <line
-                x1={hoverInfo.hoveredStick ? hoverInfo.hoveredStick.sx : hoverInfo.svgX}
+                x1={activeCrosshair.hoveredStick ? activeCrosshair.hoveredStick.sx : activeCrosshair.svgX}
                 y1={margin.top}
-                x2={hoverInfo.hoveredStick ? hoverInfo.hoveredStick.sx : hoverInfo.svgX}
+                x2={activeCrosshair.hoveredStick ? activeCrosshair.hoveredStick.sx : activeCrosshair.svgX}
                 y2={stickBottom}
-                stroke={hoverInfo.hoveredStick ? hoverInfo.hoveredStick.color : '#5A6070'}
-                strokeWidth={hoverInfo.hoveredStick ? 1.1 : 0.9}
+                stroke={activeCrosshair.hoveredStick ? activeCrosshair.hoveredStick.color : '#5A6070'}
+                strokeWidth={activeCrosshair.hoveredStick ? 1.1 : 0.9}
                 strokeDasharray="2 2"
               />
-              {!hoverInfo.hoveredStick && hoverInfo.svgY <= margin.top + plotH && (
+              {!activeCrosshair.hoveredStick && activeCrosshair.svgY <= margin.top + plotH && (
                 <line
                   x1={margin.left}
-                  y1={hoverInfo.svgY}
+                  y1={activeCrosshair.svgY}
                   x2={margin.left + plotW}
-                  y2={hoverInfo.svgY}
+                  y2={activeCrosshair.svgY}
                   stroke="#5A6070"
                   strokeWidth={0.9}
                   strokeDasharray="2 2"
                 />
               )}
+              {activeCrosshair.isKeyboard && (
+                <circle
+                  cx={activeCrosshair.svgX}
+                  cy={activeCrosshair.svgY}
+                  r={4.5}
+                  fill="#1E3A5F"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.75}
+                />
+              )}
 
-              {hoverInfo.hoveredStick ? (
+              {activeCrosshair.hoveredStick ? (
                 (() => {
-                  const st = hoverInfo.hoveredStick;
+                  const st = activeCrosshair.hoveredStick;
                   const boxW = 216;
                   const boxH = 62;
                   const flipLeft = st.sx + boxW + 14 > margin.left + plotW;
@@ -1851,44 +2407,54 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 })()
               ) : (
                 (() => {
-                  let line1 = `x: ${formatTickValue(hoverInfo.dataX)} · y: ${formatTickValue(hoverInfo.dataY)}`;
+                  let line1 = `x: ${formatTickValue(activeCrosshair.dataX)} · y: ${formatTickValue(activeCrosshair.dataY)}`;
                   let line2: string | null =
-                    hoverInfo.snappedY !== null
-                      ? `curve y: ${formatTickValue(hoverInfo.snappedY)}`
+                    activeCrosshair.snappedY !== null
+                      ? `curve y: ${formatTickValue(activeCrosshair.snappedY)}`
                       : null;
 
                   if (formatCrosshairX && formatCrosshairY) {
-                    const yForFmt = hoverInfo.snappedY ?? hoverInfo.dataY;
-                    line1 = `${formatCrosshairX(hoverInfo.dataX)} · ${formatCrosshairY(yForFmt)}`;
+                    const yForFmt = activeCrosshair.snappedY ?? activeCrosshair.dataY;
+                    line1 = `${formatCrosshairX(activeCrosshair.dataX)} · ${formatCrosshairY(yForFmt)}`;
                     line2 = null;
                   } else if (formatCrosshairX) {
-                    line1 = formatCrosshairX(hoverInfo.dataX);
+                    line1 = formatCrosshairX(activeCrosshair.dataX);
                     line2 =
-                      hoverInfo.snappedY !== null
-                        ? `curve y: ${formatTickValue(hoverInfo.snappedY)}`
-                        : `y: ${formatTickValue(hoverInfo.dataY)}`;
+                      activeCrosshair.snappedY !== null
+                        ? `curve y: ${formatTickValue(activeCrosshair.snappedY)}`
+                        : `y: ${formatTickValue(activeCrosshair.dataY)}`;
                   } else if (formatCrosshairY) {
-                    line1 = `x: ${formatTickValue(hoverInfo.dataX)} · ${formatCrosshairY(hoverInfo.dataY)}`;
+                    line1 = `x: ${formatTickValue(activeCrosshair.dataX)} · ${formatCrosshairY(activeCrosshair.dataY)}`;
                     line2 =
-                      hoverInfo.snappedY !== null
-                        ? `curve: ${formatCrosshairY(hoverInfo.snappedY)}`
+                      activeCrosshair.snappedY !== null
+                        ? `curve: ${formatCrosshairY(activeCrosshair.snappedY)}`
                         : null;
                   }
 
-                  const maxChars = Math.max(line1.length, line2 ? line2.length : 0);
-                  const boxW = Math.max(158, Math.ceil(maxChars * 6.35) + 18);
-                  const boxH = line2 ? 42 : 26;
-                  const flipLeft = hoverInfo.svgX + boxW + 14 > margin.left + plotW;
+                  const nearLine = activeCrosshair.nearestPeakLabel
+                    ? `Near: ${activeCrosshair.nearestPeakLabel}`
+                    : null;
+
+                  const lines: Array<{ text: string; fill: string }> = [
+                    { text: line1, fill: '#FFFFFF' },
+                  ];
+                  if (line2) lines.push({ text: line2, fill: '#D4D4CE' });
+                  if (nearLine) lines.push({ text: nearLine, fill: '#93C5FD' });
+
+                  const maxChars = Math.max(...lines.map((l) => l.text.length));
+                  const boxW = Math.max(162, Math.ceil(maxChars * 6.35) + 18);
+                  const boxH = 12 + lines.length * 16;
+                  const flipLeft = activeCrosshair.svgX + boxW + 14 > margin.left + plotW;
                   const bx = Math.max(
                     margin.left + 4,
                     Math.min(
                       margin.left + plotW - boxW - 4,
-                      flipLeft ? hoverInfo.svgX - boxW - 10 : hoverInfo.svgX + 10
+                      flipLeft ? activeCrosshair.svgX - boxW - 10 : activeCrosshair.svgX + 10
                     )
                   );
                   const by = Math.min(
                     margin.top + plotH - boxH - 6,
-                    Math.max(margin.top + 6, hoverInfo.svgY - boxH - 8)
+                    Math.max(margin.top + 6, activeCrosshair.svgY - boxH - 8)
                   );
                   return (
                     <g data-testid="crosshair-tooltip">
@@ -1901,26 +2467,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                         fill="#18181B"
                         fillOpacity={0.94}
                       />
-                      <text
-                        x={bx + 8}
-                        y={by + 16}
-                        fontSize={10}
-                        fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                        fill="#FFFFFF"
-                      >
-                        {line1}
-                      </text>
-                      {line2 && (
+                      {lines.map((ln, idx) => (
                         <text
+                          key={idx}
                           x={bx + 8}
-                          y={by + 33}
+                          y={by + 16 + idx * 16}
                           fontSize={10}
                           fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                          fill="#D4D4CE"
+                          fill={ln.fill}
                         >
-                          {line2}
+                          {ln.text}
                         </text>
-                      )}
+                      ))}
                     </g>
                   );
                 })()

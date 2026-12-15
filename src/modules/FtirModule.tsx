@@ -93,7 +93,7 @@ export const FtirModule: React.FC = () => {
     display,
   } = derived.ftir;
 
-  // Functional-group shaded vertical bands
+  // Functional-group top-margin architectural range brackets
   const activeShadedBands = useMemo<PlotShadedBand[]>(() => {
     const selected = new Set(activeGroupIds);
     return FTIR_FUNCTIONAL_GROUPS.filter((g) => selected.has(g.id)).map((g) => ({
@@ -102,7 +102,7 @@ export const FtirModule: React.FC = () => {
       max: g.maxCm,
       label: g.shortLabel,
       color: g.color,
-      opacity: 0.09,
+      style: 'top-bracket' as const,
     }));
   }, [activeGroupIds]);
 
@@ -449,29 +449,39 @@ export const FtirModule: React.FC = () => {
       <InspectorAccordion title="Scale, Axis & Preprocessing" defaultOpen>
         <div className="space-y-2.5">
           <div>
-            <span className="block text-[11px] text-[#575753] mb-1">Display Mode</span>
-            <SegmentedControl
-              ariaLabel="FTIR display mode"
-              value={displayMode}
-              onChange={setDisplayMode}
-              options={[
-                { value: 'transmittance', label: 'Transmittance (%T)' },
-                { value: 'absorbance', label: 'Absorbance (A)' },
-              ]}
-            />
-          </div>
-
-          <div>
-            <span className="block text-[11px] text-[#575753] mb-1">Source Data Format</span>
+            <span className="block text-[11px] text-[#575753] mb-1">Input file is:</span>
             <SegmentedControl
               ariaLabel="FTIR source input format"
               value={primarySlot.inputMode}
               onChange={handleSetPrimaryInputMode}
               options={[
-                { value: 'transmittance', label: 'Input: %T' },
-                { value: 'absorbance', label: 'Input: Abs' },
+                { value: 'transmittance', label: '%T' },
+                { value: 'absorbance', label: 'Abs' },
               ]}
             />
+          </div>
+
+          <div>
+            <span className="block text-[11px] text-[#575753] mb-1">Display plot as:</span>
+            <SegmentedControl
+              ariaLabel="FTIR display mode"
+              value={displayMode}
+              onChange={setDisplayMode}
+              options={[
+                { value: 'transmittance', label: '%T' },
+                { value: 'absorbance', label: 'Abs' },
+              ]}
+            />
+            {primarySlot.inputMode !== displayMode && (
+              <p
+                data-testid="ftir-conversion-note"
+                className="mt-1 font-mono text-[10.5px] text-[var(--ink-muted)] leading-snug"
+              >
+                {displayMode === 'absorbance'
+                  ? 'Converted via A = −log₁₀(%T/100)'
+                  : 'Converted via %T = 100·10^(−A)'}
+              </p>
+            )}
           </div>
 
           <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
@@ -951,6 +961,10 @@ export const FtirModule: React.FC = () => {
               }}
               rangeSelectLabel="Select Band Window"
               formatCrosshairX={(wn) => `ν̃ = ${Math.round(wn)} cm⁻¹`}
+              snapPeaks={detectedBands.map((b) => ({
+                x: b.wavenumber,
+                label: `${b.wavenumber.toFixed(0)} cm⁻¹ (${b.suggestedGroup.split(' ')[0]})`,
+              }))}
               annotations={
                 bandAnalysis
                   ? [

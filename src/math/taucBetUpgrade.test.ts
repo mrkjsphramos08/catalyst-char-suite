@@ -151,11 +151,62 @@ test('BET 4-criterion ISO-9277 Rouquerol + Auto-Find window + IUPAC classificati
   const carbonIupac = classifyIupacIsotherm(carbon.adsorption, carbon.desorption, carbonBet.betConstantC);
   assert.match(carbonIupac.badge, /Type I.*H4/i);
 
-  // 4. Commercial SiO2 Support (~250-300 m^2/g)
+  // 4. Commercial SiO2 Support (~250-300 m^2/g, strict IUPAC 2015 Type II · H3 Interparticle)
   const sio2 = BET_PRESETS[3];
   const sio2Bet = analyzeBetIsotherm(sio2.adsorption, sio2.defaultRange[0], sio2.defaultRange[1]);
   assert.equal(sio2Bet.rouquerol.passedCriteriaCount, 4);
   assert.ok(sio2Bet.surfaceAreaM2g !== null && sio2Bet.surfaceAreaM2g > 240 && sio2Bet.surfaceAreaM2g < 305, `Commercial SiO2 S_BET=${sio2Bet.surfaceAreaM2g}`);
+  const sio2Iupac = classifyIupacIsotherm(sio2.adsorption, sio2.desorption, sio2Bet.betConstantC);
+  assert.equal(sio2Iupac.typeLabel, 'Type II');
+  assert.equal(sio2Iupac.hysteresisLabel, 'H3');
+  assert.doesNotMatch(sio2Iupac.badge, /Type II–IV/);
+});
+
+test('IUPAC 2015 classifier covers Type I(b), Type IV(b), Type IV(a)+H2(a), and Type V isotherms', () => {
+  const pGrid = [
+    0.01, 0.03, 0.05, 0.08, 0.12, 0.18, 0.25, 0.35, 0.45, 0.52,
+    0.58, 0.64, 0.70, 0.76, 0.82, 0.88, 0.94, 0.98,
+  ];
+
+  // Type I(b): broader micropores filling between P/P0 0.05 and 0.20, reversible
+  const typeIbAds = pGrid.map((p) => ({
+    x: p,
+    y: 260 * (1 - Math.exp(-p / 0.06)) + 15 * p,
+  }));
+  const resIb = classifyIupacIsotherm(typeIbAds, [], 180);
+  assert.equal(resIb.typeLabel, 'Type I(b)');
+  assert.equal(resIb.hysteresisLabel, 'Reversible (no hysteresis)');
+
+  // Type IV(b): reversible mesopore capillary step without hysteresis
+  const typeIvbAds = pGrid.map((p) => ({
+    x: p,
+    y: 35 * (p / (0.04 + p)) + 150 / (1 + Math.exp(-(p - 0.56) / 0.03)),
+  }));
+  const resIvb = classifyIupacIsotherm(typeIvbAds, typeIvbAds.slice().reverse(), 90);
+  assert.equal(resIvb.typeLabel, 'Type IV(b)');
+  assert.equal(resIvb.hysteresisLabel, 'Reversible (no hysteresis)');
+
+  // Type IV(a) + H2(a): gradual adsorption branch + steep cavitation desorption branch
+  const h2aAds = pGrid.map((p) => ({
+    x: p,
+    y: 40 * (p / (0.04 + p)) + 180 / (1 + Math.exp(-(p - 0.70) / 0.075)),
+  }));
+  const h2aDes = pGrid
+    .map((p, idx) => ({
+      x: p,
+      y: Math.max(
+        h2aAds[idx].y,
+        40 * (p / (0.04 + p)) + 180 / (1 + Math.exp(-(p - 0.52) / 0.012))
+      ),
+    }))
+    .reverse();
+  const resH2a = classifyIupacIsotherm(h2aAds, h2aDes, 85);
+  assert.equal(resH2a.typeLabel, 'Type IV(a)');
+  assert.equal(resH2a.hysteresisLabel, 'H2(a)');
+
+  // Type V: weak affinity (C < 20) + mesopore capillary step
+  const resV = classifyIupacIsotherm(h2aAds, h2aDes, 11);
+  assert.equal(resV.typeLabel, 'Type V');
 });
 
 test('Harkins-Jura t-Plot separates micropore volume on Activated Carbon vs negligible micropores on Commercial SiO2', () => {

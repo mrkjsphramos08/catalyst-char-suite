@@ -199,17 +199,48 @@ export const BetModule: React.FC = () => {
   };
 
   const isothermSeries = useMemo<PlotSeries[]>(() => {
+    const sortedAds = [...adsorptionPts].sort((a, b) => a.x - b.x);
+    const inWindowAds = sortedAds.filter(
+      (p) => p.x >= pMin - 1e-6 && p.x <= pMax + 1e-6
+    );
+    const outWindowAds = sortedAds.filter(
+      (p) => p.x < pMin - 1e-6 || p.x > pMax + 1e-6
+    );
+
     const list: PlotSeries[] = [
       {
         id: 'bet-ads-primary',
-        label: `${activeName} (Ads.)`,
-        points: [...adsorptionPts].sort((a, b) => a.x - b.x),
+        label: `${activeName} (Ads. Curve)`,
+        points: sortedAds,
         color: '#1E3A5F',
-        type: 'line-scatter',
+        type: 'line',
         strokeWidth: 1.75,
-        markerRadius: 3,
+        showInLegend: false,
+      },
+      {
+        id: 'bet-ads-window',
+        label: `${activeName} Ads. (BET Window)`,
+        points: inWindowAds,
+        color: '#1E3A5F',
+        type: 'scatter',
+        markerRadius: 4.1,
+        markerRing: true,
+        hollowMarkers: false,
+        includeInAutoScale: false,
       },
     ];
+    if (outWindowAds.length > 0) {
+      list.push({
+        id: 'bet-ads-outside',
+        label: `${activeName} Ads. (Outside)`,
+        points: outWindowAds,
+        color: '#64748B',
+        type: 'scatter',
+        markerRadius: 2.8,
+        hollowMarkers: true,
+        includeInAutoScale: false,
+      });
+    }
     if (showDesorption && desorptionPts.length > 0) {
       list.push({
         id: 'bet-des-primary',
@@ -252,24 +283,44 @@ export const BetModule: React.FC = () => {
       }
     }
     return list;
-  }, [activeName, adsorptionPts, desorptionPts, showDesorption, comparisons]);
+  }, [activeName, adsorptionPts, desorptionPts, showDesorption, comparisons, pMin, pMax]);
 
   const betPlotSeries = useMemo<PlotSeries[]>(() => {
     const maxDisplayP = Math.max(0.38, Math.min(0.58, pMax + 0.1));
     const visiblePts = analysis.transformPoints
       .filter((p) => p.pRel <= maxDisplayP)
       .map((p) => ({ x: p.pRel, y: p.betY }));
+    const inWindowPts = visiblePts.filter(
+      (p) => p.x >= pMin - 1e-6 && p.x <= pMax + 1e-6
+    );
+    const outWindowPts = visiblePts.filter(
+      (p) => p.x < pMin - 1e-6 || p.x > pMax + 1e-6
+    );
 
     const list: PlotSeries[] = [
       {
         id: 'bet-transform-pts',
-        label: 'BET Transform',
-        points: visiblePts,
+        label: 'BET Window Pts',
+        points: inWindowPts,
         color: '#1E3A5F',
         type: 'scatter',
-        markerRadius: 3.5,
+        markerRadius: 4.2,
+        markerRing: true,
+        hollowMarkers: false,
       },
     ];
+
+    if (outWindowPts.length > 0) {
+      list.push({
+        id: 'bet-transform-excluded',
+        label: 'Excluded Pts',
+        points: outWindowPts,
+        color: '#64748B',
+        type: 'scatter',
+        markerRadius: 3.0,
+        hollowMarkers: true,
+      });
+    }
 
     if (analysis.valid && analysis.fitLine.length === 2) {
       list.push({
@@ -283,7 +334,7 @@ export const BetModule: React.FC = () => {
       });
     }
     return list;
-  }, [analysis, pMax, display.rSquared]);
+  }, [analysis, pMin, pMax, display.rSquared]);
 
   const tPlotSeries = useMemo<PlotSeries[]>(() => {
     const list: PlotSeries[] = [
@@ -956,6 +1007,11 @@ export const BetModule: React.FC = () => {
                   ]
                 : []
             }
+            snapPeaks={
+              bjh.valid && bjh.peakDiameterNm !== null
+                ? [{ x: bjh.peakDiameterNm, label: `D_peak ${display.bjhPeakDiameter} nm` }]
+                : []
+            }
             formatCrosshairX={(x) => `D_p = ${x.toFixed(1)} nm`}
             svgFilename={`phaselab_bjh_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
             testId="bet-bjh-plot"
@@ -1161,6 +1217,26 @@ export const BetModule: React.FC = () => {
               rangeSelectDecimals={3}
               formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
               formatCrosshairY={(y) => `V = ${y.toFixed(1)} cm³/g`}
+              snapPeaks={[
+                ...(analysis.valid &&
+                analysis.rouquerol.pAtVmObs !== null &&
+                analysis.monolayerVm !== null
+                  ? [
+                      {
+                        x: analysis.rouquerol.pAtVmObs,
+                        label: `Vm ${analysis.monolayerVm.toFixed(1)} cm³/g`,
+                      },
+                    ]
+                  : []),
+                ...(analysis.poreVolumeRefPRel !== null && analysis.totalPoreVolumeCm3g !== null
+                  ? [
+                      {
+                        x: analysis.poreVolumeRefPRel,
+                        label: `Vp ${analysis.totalPoreVolumeCm3g.toFixed(3)} cm³/g`,
+                      },
+                    ]
+                  : []),
+              ]}
               headerRight={
                 <span
                   data-testid="iupac-badge"

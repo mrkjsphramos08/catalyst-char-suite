@@ -20,6 +20,7 @@ import type { Point2D } from '../math/regression';
 import { formatFixed, formatR2 } from '../utils/formatters';
 import {
   ScientificPlot,
+  type PlotLegendToggle,
   type PlotSeries,
   type StickMetadata,
 } from '../components/ScientificPlot';
@@ -181,6 +182,7 @@ export const XrdModule: React.FC = () => {
       strokeWidth: 1.4,
       opacity: 0.8,
       includeInAutoScale: false,
+      showInLegend: false,
     };
   }, [showRefSticks, primaryPreset, activeLambda, dataBounds]);
 
@@ -205,10 +207,34 @@ export const XrdModule: React.FC = () => {
         strokeWidth: 1.75,
         opacity: 0.92,
         includeInAutoScale: false,
+        showInLegend: false,
       });
     }
     return out;
   }, [projectedCodPhases]);
+
+  const legendToggleSeries = useMemo<PlotLegendToggle[]>(() => {
+    const toggles: PlotLegendToggle[] = [];
+    if (primaryPreset) {
+      toggles.push({
+        id: 'ref-sticks',
+        label: `${primaryPreset.shortName} Ref.`,
+        color: '#5A6070',
+        visible: showRefSticks,
+        onToggle: () => setShowRefSticks(!showRefSticks),
+      });
+    }
+    for (const phase of loadedRefPhases) {
+      toggles.push({
+        id: phase.id,
+        label: phase.codId ? `${phase.formula} (COD ${phase.codId})` : `${phase.formula} (CIF)`,
+        color: phase.color,
+        visible: phase.visible,
+        onToggle: () => handleToggleCodPhase(phase.id),
+      });
+    }
+    return toggles;
+  }, [primaryPreset, showRefSticks, loadedRefPhases]);
 
   // Build SVG plot series
   const plotSeries = useMemo<PlotSeries[]>(() => {
@@ -1708,6 +1734,7 @@ export const XrdModule: React.FC = () => {
               xLabel={`2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`}
               yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
               series={plotSeries}
+              legendToggleSeries={legendToggleSeries}
               height={425}
               defaultYDomain={primaryYDomain}
               highlightRange={
@@ -1724,6 +1751,13 @@ export const XrdModule: React.FC = () => {
                 const d = computeDSpacing(twoTheta, activeLambda);
                 return `2θ = ${twoTheta.toFixed(2)}° · d = ${d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'} Å`;
               }}
+              snapPeaks={detectedPeaks.map((pk) => {
+                const hkl = matchNearestHkl(pk.twoTheta, 0.3);
+                return {
+                  x: pk.twoTheta,
+                  label: hkl ? `${hkl} ${pk.twoTheta.toFixed(2)}°` : `${pk.twoTheta.toFixed(2)}°`,
+                };
+              })}
               guideLines={
                 deconvPeakCount > 1 && deconvolution?.valid
                   ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
