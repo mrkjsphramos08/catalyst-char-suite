@@ -4,7 +4,7 @@ import {
   type LatticeRefinementResult,
   type WhPeakEntry,
 } from '../math/xrd';
-import { formatNum } from '../math/regression';
+import { formatFixed, formatSignedDelta, formatUncertainty } from '../utils/formatters';
 import { InlineEmptyBar } from './WorkbenchLayout';
 
 const CRYSTAL_SYSTEM_OPTIONS: { value: CrystalSystem; label: string }[] = [
@@ -31,11 +31,7 @@ const CRYSTAL_SYSTEM_FORMULAS: Record<CrystalSystem, string> = {
 };
 
 function formatParamWithError(val: number | null, sigma: number | null): string {
-  if (val === null || !Number.isFinite(val)) return '—';
-  if (sigma !== null && Number.isFinite(sigma)) {
-    return `${val.toFixed(4)} ± ${sigma.toFixed(4)}`;
-  }
-  return val.toFixed(4);
+  return formatUncertainty(val, sigma, 4);
 }
 
 export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
@@ -142,7 +138,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                   Volume V (Å³)
                 </div>
                 <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
-                  {formatNum(refinement.volume, 2)}
+                  {formatFixed(refinement.volume, 2)}
                 </div>
               </div>
 
@@ -152,7 +148,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                     c / a Ratio
                   </div>
                   <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
-                    {formatNum(refinement.cOverA, 4)}
+                    {formatFixed(refinement.cOverA, 4)}
                   </div>
                 </div>
               )}
@@ -162,7 +158,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                   Overall RMSE
                 </div>
                 <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
-                  {formatNum(refinement.rmseDeg, 4)}°
+                  {formatFixed(refinement.rmseDeg, 4)}°
                 </div>
                 <div className="font-mono text-[10px] text-[#8A8A84]">
                   n = {refinement.usedPeakCount} indexed
@@ -191,20 +187,19 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                       ({r.h} {r.k} {r.l})
                     </td>
                     <td className="py-1.5 px-2 text-right text-[#141413]">
-                      {r.twoThetaObs.toFixed(3)}
+                      {formatFixed(r.twoThetaObs, 3)}
                     </td>
                     <td className="py-1.5 px-2 text-right text-[#141413]">
-                      {r.twoThetaCalc.toFixed(3)}
+                      {formatFixed(r.twoThetaCalc, 3)}
                     </td>
                     <td className="py-1.5 px-2 text-right font-medium text-[#141413]">
-                      {r.deltaTwoTheta >= 0 ? '+' : ''}
-                      {r.deltaTwoTheta.toFixed(4)}
+                      {formatSignedDelta(r.deltaTwoTheta, 4)}
                     </td>
                     <td className="py-1.5 px-2 text-right text-[#575753]">
-                      {r.dObs.toFixed(4)}
+                      {formatFixed(r.dObs, 4)}
                     </td>
                     <td className="py-1.5 pl-2 pr-3 text-right text-[#575753]">
-                      {r.dCalc.toFixed(4)}
+                      {formatFixed(r.dCalc, 4)}
                     </td>
                   </tr>
                 ))}

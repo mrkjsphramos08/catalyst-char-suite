@@ -3,6 +3,19 @@ import { applySavitzkyGolaySmoothing, type SavitzkyGolayWindow } from './xrd';
 
 export type FtirScaleMode = 'transmittance' | 'absorbance';
 export type FtirBaselineMode = 'none' | 'linear';
+export type FtirMaterialFamily = 'auto' | 'silica' | 'oxides' | 'carbon' | 'carbonates';
+
+export const FTIR_MATERIAL_FAMILIES: Array<{
+  value: FtirMaterialFamily;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'auto', label: 'Auto / General', shortLabel: 'Auto' },
+  { value: 'silica', label: 'Silica / Silicates', shortLabel: 'Silica' },
+  { value: 'oxides', label: 'Transition-Metal Oxides', shortLabel: 'Oxides' },
+  { value: 'carbon', label: 'Carbon / Organics', shortLabel: 'Carbon' },
+  { value: 'carbonates', label: 'Carbonates / Hydroxides', shortLabel: 'Carbonates' },
+];
 
 export interface FtirFunctionalGroup {
   id: string;
@@ -19,6 +32,7 @@ export interface FtirPreset {
   name: string;
   subtitle: string;
   inputMode: FtirScaleMode;
+  defaultMaterialFamily: FtirMaterialFamily;
   defaultWindow: [number, number];
   defaultActiveGroups: string[];
   points: Point2D[];
@@ -124,7 +138,60 @@ export const FTIR_FUNCTIONAL_GROUPS: FtirFunctionalGroup[] = [
   },
 ];
 
-export function suggestFtirFunctionalGroup(wavenumberCm: number): string {
+interface FamilyBandRule {
+  minCm: number;
+  maxCm: number;
+  label: string;
+  color: string;
+}
+
+const FAMILY_BAND_RULES: Record<Exclude<FtirMaterialFamily, 'auto'>, FamilyBandRule[]> = {
+  silica: [
+    { minCm: 3200, maxCm: 3650, label: 'O–H stretch (silanol / H₂O)', color: '#2563EB' },
+    { minCm: 1600, maxCm: 1660, label: 'H–O–H bend (adsorbed H₂O)', color: '#059669' },
+    { minCm: 1000, maxCm: 1250, label: 'Si–O–Si asym. stretch', color: '#DC2626' },
+    { minCm: 900, maxCm: 985, label: 'Si–OH stretch', color: '#0D9488' },
+    { minCm: 780, maxCm: 830, label: 'Si–O–Si sym. stretch', color: '#D97706' },
+    { minCm: 760, maxCm: 860, label: 'Si–O–Si sym. stretch', color: '#D97706' },
+    { minCm: 440, maxCm: 500, label: 'Si–O–Si rock / bend', color: '#4F46E5' },
+    { minCm: 400, maxCm: 560, label: 'Si–O–Si rock / bend', color: '#4F46E5' },
+  ],
+  oxides: [
+    { minCm: 3200, maxCm: 3650, label: 'O–H stretch (surface OH / H₂O)', color: '#2563EB' },
+    { minCm: 1580, maxCm: 1660, label: 'H–O–H bend (adsorbed H₂O)', color: '#059669' },
+    { minCm: 1350, maxCm: 1500, label: 'Surface CO₃²⁻', color: '#9333EA' },
+    { minCm: 400, maxCm: 750, label: 'M–O lattice stretch', color: '#4F46E5' },
+  ],
+  carbon: [
+    { minCm: 3200, maxCm: 3650, label: 'O–H stretch', color: '#2563EB' },
+    { minCm: 2850, maxCm: 3000, label: 'C–H stretch', color: '#0D9488' },
+    { minCm: 1680, maxCm: 1760, label: 'C=O stretch', color: '#D97706' },
+    { minCm: 1580, maxCm: 1660, label: 'Aromatic C=C', color: '#059669' },
+    { minCm: 1350, maxCm: 1500, label: 'C–OH / C–H deform.', color: '#9333EA' },
+    { minCm: 1000, maxCm: 1250, label: 'C–O (epoxy / alkoxy)', color: '#DC2626' },
+  ],
+  carbonates: [
+    { minCm: 3200, maxCm: 3650, label: 'O–H stretch (hydroxide)', color: '#2563EB' },
+    { minCm: 1580, maxCm: 1660, label: 'H–O–H bend', color: '#059669' },
+    { minCm: 1350, maxCm: 1500, label: 'CO₃²⁻ asym. stretch (ν₃)', color: '#9333EA' },
+    { minCm: 840, maxCm: 900, label: 'CO₃²⁻ out-of-plane bend (ν₂)', color: '#D97706' },
+    { minCm: 680, maxCm: 760, label: 'CO₃²⁻ in-plane bend (ν₄)', color: '#4F46E5' },
+    { minCm: 400, maxCm: 650, label: 'M–O / M–OH lattice', color: '#4F46E5' },
+  ],
+};
+
+export function suggestFtirFunctionalGroup(
+  wavenumberCm: number,
+  family: FtirMaterialFamily = 'auto'
+): string {
+  if (family !== 'auto') {
+    const rules = FAMILY_BAND_RULES[family];
+    for (const rule of rules) {
+      if (wavenumberCm >= rule.minCm && wavenumberCm <= rule.maxCm) {
+        return rule.label;
+      }
+    }
+  }
   for (const g of FTIR_FUNCTIONAL_GROUPS) {
     if (wavenumberCm >= g.minCm && wavenumberCm <= g.maxCm) {
       return g.shortLabel;
@@ -134,6 +201,17 @@ export function suggestFtirFunctionalGroup(wavenumberCm: number): string {
     return 'Si–O–Si sym.';
   }
   return 'Unassigned';
+}
+
+export function getFtirFunctionalGroupColor(groupLabel: string): string {
+  const general = FTIR_FUNCTIONAL_GROUPS.find((g) => g.shortLabel === groupLabel);
+  if (general) return general.color;
+  for (const rules of Object.values(FAMILY_BAND_RULES)) {
+    const found = rules.find((r) => r.label === groupLabel);
+    if (found) return found.color;
+  }
+  if (groupLabel.includes('Si–O–Si sym')) return '#D97706';
+  return '#8A8A84';
 }
 
 export function transmittanceToAbsorbance(transmittancePct: number): number {
@@ -197,6 +275,7 @@ export const FTIR_PRESETS: FtirPreset[] = [
     name: 'Hydroxylated Silica (SiO₂)',
     subtitle: 'O–H (3420), H₂O (1630), asym. Si–O–Si (1095), sym. Si–O–Si (805), Si–O bend (468 cm⁻¹)',
     inputMode: 'transmittance',
+    defaultMaterialFamily: 'silica',
     defaultWindow: [920, 1290],
     defaultActiveGroups: ['oh', 'cc-h2o', 'co-sio', 'mo-lattice'],
     points: generateFtirTransmittanceSpectrum(
@@ -218,6 +297,7 @@ export const FTIR_PRESETS: FtirPreset[] = [
     name: 'Co₃O₄ Spinel Oxide',
     subtitle: 'Co²⁺–O tetrahedral (662 cm⁻¹) & Co³⁺–O octahedral (570 cm⁻¹) lattice stretches',
     inputMode: 'transmittance',
+    defaultMaterialFamily: 'oxides',
     defaultWindow: [490, 740],
     defaultActiveGroups: ['oh', 'mo-lattice'],
     points: generateFtirTransmittanceSpectrum(
@@ -238,6 +318,7 @@ export const FTIR_PRESETS: FtirPreset[] = [
     name: 'Graphene Oxide (GO)',
     subtitle: 'O–H (3380), carboxyl C=O (1728), aromatic C=C (1620), epoxy/alkoxy C–O (1225, 1055 cm⁻¹)',
     inputMode: 'transmittance',
+    defaultMaterialFamily: 'carbon',
     defaultWindow: [1520, 1840],
     defaultActiveGroups: ['oh', 'co-double', 'cc-h2o', 'co-sio'],
     points: generateFtirTransmittanceSpectrum(
@@ -348,11 +429,18 @@ export function detectFtirBands(
     prominencePct?: number;
     minSeparationCm?: number;
     maxBands?: number;
+    materialFamily?: FtirMaterialFamily;
   }
 ): FtirDetectedBand[] {
   if (displayPts.length < 7) return [];
 
-  const { displayMode, prominencePct = 8, minSeparationCm = 45, maxBands = 14 } = options;
+  const {
+    displayMode,
+    prominencePct = 8,
+    minSeparationCm = 45,
+    maxBands = 14,
+    materialFamily = 'auto',
+  } = options;
 
   // Map both modes into an upward-pointing band strength signal
   const sig = displayPts.map((p) => (displayMode === 'transmittance' ? 100 - p.y : p.y));
@@ -466,7 +554,7 @@ export function detectFtirBands(
       fwhm,
       windowMin,
       windowMax,
-      suggestedGroup: suggestFtirFunctionalGroup(pt.x),
+      suggestedGroup: suggestFtirFunctionalGroup(pt.x, materialFamily),
     };
   });
 
@@ -482,6 +570,7 @@ export function analyzeFtirBandWindow(
     minCm: number;
     maxCm: number;
     displayMode: FtirScaleMode;
+    materialFamily?: FtirMaterialFamily;
   }
 ): FtirBandAnalysis | null {
   const lo = Math.min(options.minCm, options.maxCm);
@@ -583,7 +672,7 @@ export function analyzeFtirBandWindow(
     intensity: centerPt.y,
     fwhmCm,
     integratedAreaAbsCm,
-    suggestedGroup: suggestFtirFunctionalGroup(centerPt.x),
+    suggestedGroup: suggestFtirFunctionalGroup(centerPt.x, options.materialFamily ?? 'auto'),
     localBaselinePts,
     windowPts: winDisp,
   };

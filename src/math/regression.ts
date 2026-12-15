@@ -1,3 +1,5 @@
+import { formatFixed } from '../utils/formatters';
+
 export interface Point2D {
   x: number;
   y: number;
@@ -139,8 +141,5 @@ export function interpolateXAtY(points: Point2D[], targetY: number): number | nu
 }
 
 export function formatNum(value: number | null | undefined, digits = 3, fallback = '—'): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return value.toFixed(digits);
+  return formatFixed(value, digits, fallback);
 }

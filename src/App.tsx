@@ -16,6 +16,7 @@ import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
 import { ToastProvider, useToast } from './components/ToastProvider';
 import { FileImportProvider, useFileImport } from './context/FileImportContext';
 import { SampleDossierModal } from './components/SampleDossierModal';
+import { AppShell } from './components/ui';
 import { simulatePowderXrdFromCif } from './math/cifXrd';
 import { isJcampText, parseJcampDx } from './math/jcamp';
 import { isRruffText, parseRruffTxt } from './math/rruff';
@@ -425,8 +426,264 @@ const WorkbenchShell: React.FC = () => {
       ? 'Settings saved'
       : null;
 
-  return (
+  const dropOverlay = isCanvasDragActive ? (
     <div
+      data-testid="canvas-drop-overlay"
+      className="fixed inset-0 z-50 pointer-events-none bg-white/90 backdrop-blur-[1px] flex items-center justify-center p-6"
+    >
+      <div className="w-full max-w-md border-2 border-dashed border-[var(--cta-bg)] bg-[var(--bg-subtle)] rounded-[var(--radius-popover)] px-6 py-8 text-center shadow-lg space-y-2">
+        <div className="inline-flex items-center justify-center w-9 h-9 rounded-[var(--radius-control)] bg-[var(--bg-canvas)] border border-[var(--border-control)] mx-auto">
+          <Upload className="w-4 h-4 text-[var(--ink-primary)]" aria-hidden="true" />
+        </div>
+        <div className="text-sm font-semibold text-[var(--ink-primary)]">
+          Drop file to load into {activeModuleMeta.label}
+        </div>
+        <p className="text-[11px] font-mono text-[var(--ink-secondary)]">
+          .xy · .csv · .tsv · .ras · .txt · .cif (XRD) · .jdx (FTIR) · .phaselab.json
+        </p>
+      </div>
+    </div>
+  ) : null;
+
+  const headerContent = (
+    <>
+      {/* Left: Brand Title / Inline-Editable Sample Name + Muted Saved Indicator */}
+      <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)] whitespace-nowrap shrink-0">
+          PhaseLab
+        </span>
+        <span className="text-[var(--border-control)] select-none hidden sm:inline" aria-hidden="true">
+          /
+        </span>
+
+        {isEditingName ? (
+          <input
+            ref={nameInputRef}
+            type="text"
+            aria-label="Edit Sample Name"
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            onBlur={commitEditName}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitEditName();
+              if (e.key === 'Escape') setIsEditingName(false);
+            }}
+            className="w-32 sm:w-40 h-7 px-1.5 text-xs font-mono font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--cta-bg)] rounded-[var(--radius-control)] focus:outline-none"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={startEditName}
+            aria-label={`Sample name: ${sampleMetadata.sampleName}. Click to rename`}
+            title="Click to rename sample"
+            className="group inline-flex items-center gap-1.5 max-w-[140px] sm:max-w-[175px] px-1.5 py-0.5 text-xs font-mono font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-control)] transition-colors whitespace-nowrap"
+          >
+            <span className="truncate">{sampleMetadata.sampleName}</span>
+            <Pencil
+              className="w-3 h-3 text-[var(--ink-muted)] group-hover:text-[var(--ink-primary)] shrink-0"
+              aria-hidden="true"
+            />
+          </button>
+        )}
+
+        {statusText && (
+          <span
+            data-testid="storage-status"
+            className="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-mono text-[var(--ink-muted)] ml-1 whitespace-nowrap"
+          >
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: 'var(--status-pass)' }}
+              aria-hidden="true"
+            />
+            <span>{statusText}</span>
+          </span>
+        )}
+      </div>
+
+      {/* Center: Full-Height Module Tabs with Sharp 2px Active Indicator */}
+      <nav
+        role="tablist"
+        aria-label="Characterization Modules"
+        className="flex items-center h-full gap-1 sm:gap-2 overflow-x-auto"
+      >
+        {MODULES.map((mod) => {
+          const isActive = activeModule === mod.id;
+          return (
+            <button
+              key={mod.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              title={`${mod.label} (Shortcut: ${mod.keyNum})`}
+              onClick={() => setActiveModule(mod.id)}
+              className={`relative h-full px-2 sm:px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center ${
+                isActive
+                  ? 'text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <span className="hidden md:inline">{mod.label}</span>
+              <span className="md:hidden">{mod.shortLabel}</span>
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--ink-primary)]"
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Right: Minimal Ghost Buttons + ? Shortcuts + 1px Divider + Primary CTA Sample Dossier */}
+      <div className="flex items-center gap-0.5 shrink-0">
+        <button
+          type="button"
+          onClick={handleSaveSession}
+          title="Save workspace session (.phaselab.json)"
+          className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Save</span>
+        </button>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,.phaselab.json,application/json"
+          aria-label="Load .phaselab.json session file"
+          className="sr-only"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) handleLoadSessionFile(file);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          title="Load workspace session (.phaselab.json) or drop anywhere on canvas"
+          className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Load</span>
+        </button>
+
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutsOpen(false);
+              setResetConfirmOpen((v) => !v);
+            }}
+            aria-expanded={resetConfirmOpen}
+            title="Reset all 5 modules to default presets"
+            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--status-error)] hover:bg-[#FEF2F2] rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Reset</span>
+          </button>
+
+          {resetConfirmOpen && (
+            <div
+              role="dialog"
+              aria-label="Confirm workspace reset"
+              data-testid="reset-confirm-popover"
+              className="absolute right-0 mt-1.5 w-64 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg p-3 z-40 space-y-2.5"
+            >
+              <p className="text-xs text-[var(--ink-primary)] leading-snug">
+                Reset sample metadata and restore default presets across all 5 modules?
+              </p>
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setResetConfirmOpen(false)}
+                  className="h-7 px-2.5 text-xs font-medium text-[var(--ink-secondary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmReset}
+                  className="h-7 px-2.5 text-xs font-medium text-white bg-[var(--status-error)] hover:opacity-90 rounded-[var(--radius-control)]"
+                >
+                  Reset All
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Keyboard Shortcuts (?) Popover */}
+        <div ref={shortcutsRef} className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setResetConfirmOpen(false);
+              setShortcutsOpen((v) => !v);
+            }}
+            aria-label="Keyboard shortcuts"
+            aria-expanded={shortcutsOpen}
+            title="Keyboard shortcuts (?)"
+            className={`inline-flex items-center justify-center w-7 h-7 rounded-[var(--radius-control)] transition-colors shrink-0 ${
+              shortcutsOpen
+                ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+
+          {shortcutsOpen && (
+            <div
+              role="dialog"
+              aria-label="Keyboard shortcuts"
+              data-testid="shortcuts-popover"
+              className="absolute right-0 mt-1.5 w-80 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg z-40 overflow-hidden"
+            >
+              <div className="px-3 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)]">
+                  Keyboard &amp; Canvas Shortcuts
+                </span>
+              </div>
+              <div className="divide-y divide-[var(--border-hairline)] px-3 py-1">
+                {SHORTCUT_ITEMS.map((item) => (
+                  <div
+                    key={item.keys}
+                    className="py-1.5 flex items-center justify-between gap-3 text-[11px]"
+                  >
+                    <span className="text-[var(--ink-secondary)] leading-snug">{item.desc}</span>
+                    <kbd className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono font-medium text-[var(--ink-primary)] bg-[var(--bg-inspector)] border border-[var(--border-control)] rounded-[3px]">
+                      {item.keys}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <span className="h-4 w-px bg-[var(--border-hairline)] mx-1.5" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => {
+            setResetConfirmOpen(false);
+            setShortcutsOpen(false);
+            setDossierOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
+        >
+          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Sample Dossier</span>
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <AppShell
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
@@ -452,272 +709,16 @@ const WorkbenchShell: React.FC = () => {
         const file = e.dataTransfer.files?.[0];
         if (file) handleCanvasFileDrop(file);
       }}
-      className="relative h-screen w-screen overflow-hidden flex flex-col bg-white text-[#141413] print:h-auto print:w-auto print:overflow-visible"
+      overlay={dropOverlay}
+      header={headerContent}
+      modal={<SampleDossierModal open={dossierOpen} onClose={() => setDossierOpen(false)} />}
     >
-      {/* Full-Canvas Monochrome Drop Overlay */}
-      {isCanvasDragActive && (
-        <div
-          data-testid="canvas-drop-overlay"
-          className="fixed inset-0 z-50 pointer-events-none bg-white/90 backdrop-blur-[1px] flex items-center justify-center p-6"
-        >
-          <div className="w-full max-w-md border-2 border-dashed border-[#18181B] bg-[#FAFAF9] rounded-[6px] px-6 py-8 text-center shadow-lg space-y-2">
-            <div className="inline-flex items-center justify-center w-9 h-9 rounded bg-white border border-[#D4D4CE] mx-auto">
-              <Upload className="w-4 h-4 text-[#141413]" aria-hidden="true" />
-            </div>
-            <div className="text-sm font-semibold text-[#141413]">
-              Drop file to load into {activeModuleMeta.label}
-            </div>
-            <p className="text-[11px] font-mono text-[#575753]">
-              .xy · .csv · .tsv · .ras · .txt · .cif (XRD) · .jdx (FTIR) · .phaselab.json
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Compact 44px Pure White Top Bar */}
-      <header className="no-print h-11 shrink-0 border-b bg-white border-[#E4E4E0] px-4 flex items-center justify-between gap-4 z-30">
-        {/* Left: Brand Title / Inline-Editable Sample Name + Muted Saved Indicator */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
-          <span className="text-sm font-semibold tracking-tight text-[#141413] whitespace-nowrap shrink-0">
-            PhaseLab
-          </span>
-          <span className="text-[#D4D4CE] select-none hidden sm:inline" aria-hidden="true">
-            /
-          </span>
-
-          {isEditingName ? (
-            <input
-              ref={nameInputRef}
-              type="text"
-              aria-label="Edit Sample Name"
-              value={draftName}
-              onChange={(e) => setDraftName(e.target.value)}
-              onBlur={commitEditName}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitEditName();
-                if (e.key === 'Escape') setIsEditingName(false);
-              }}
-              className="w-32 sm:w-40 h-7 px-1.5 text-xs font-mono font-medium text-[#141413] bg-white border border-[#18181B] rounded focus:outline-none"
-            />
-          ) : (
-            <button
-              type="button"
-              onClick={startEditName}
-              aria-label={`Sample name: ${sampleMetadata.sampleName}. Click to rename`}
-              title="Click to rename sample"
-              className="group inline-flex items-center gap-1.5 max-w-[140px] sm:max-w-[175px] px-1.5 py-0.5 text-xs font-mono font-medium text-[#141413] hover:bg-[#EFEFEC] rounded transition-colors whitespace-nowrap"
-            >
-              <span className="truncate">{sampleMetadata.sampleName}</span>
-              <Pencil
-                className="w-3 h-3 text-[#8A8A84] group-hover:text-[#141413] shrink-0"
-                aria-hidden="true"
-              />
-            </button>
-          )}
-
-          {statusText && (
-            <span
-              data-testid="storage-status"
-              className="hidden xl:inline-flex items-center gap-1.5 text-[11px] font-mono text-[#8A8A84] ml-1 whitespace-nowrap"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0F766E]" aria-hidden="true" />
-              <span>{statusText}</span>
-            </span>
-          )}
-        </div>
-
-        {/* Center: Full-Height Module Tabs with Sharp 2px Obsidian Active Indicator */}
-        <nav
-          role="tablist"
-          aria-label="Characterization Modules"
-          className="flex items-center h-full gap-1 sm:gap-2 overflow-x-auto"
-        >
-          {MODULES.map((mod) => {
-            const isActive = activeModule === mod.id;
-            return (
-              <button
-                key={mod.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                title={`${mod.label} (Shortcut: ${mod.keyNum})`}
-                onClick={() => setActiveModule(mod.id)}
-                className={`relative h-full px-2 sm:px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center ${
-                  isActive
-                    ? 'text-[#141413]'
-                    : 'text-[#575753] hover:text-[#141413]'
-                }`}
-              >
-                <span className="hidden md:inline">{mod.label}</span>
-                <span className="md:hidden">{mod.shortLabel}</span>
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#141413]"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Right: Minimal Ghost Buttons + ? Shortcuts + 1px Divider + Solid Obsidian Sample Dossier Button */}
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleSaveSession}
-            title="Save workspace session (.phaselab.json)"
-            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Save</span>
-          </button>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.phaselab.json,application/json"
-            aria-label="Load .phaselab.json session file"
-            className="sr-only"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleLoadSessionFile(file);
-              if (fileInputRef.current) fileInputRef.current.value = '';
-            }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Load workspace session (.phaselab.json) or drop anywhere on canvas"
-            className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Load</span>
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setShortcutsOpen(false);
-                setResetConfirmOpen((v) => !v);
-              }}
-              aria-expanded={resetConfirmOpen}
-              title="Reset all 5 modules to default presets"
-              className="inline-flex items-center gap-1 h-7 px-2 text-xs font-medium text-[#575753] hover:text-[#C81E1E] hover:bg-[#FEF2F2] rounded transition-colors whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden lg:inline">Reset</span>
-            </button>
-
-            {resetConfirmOpen && (
-              <div
-                role="dialog"
-                aria-label="Confirm workspace reset"
-                data-testid="reset-confirm-popover"
-                className="absolute right-0 mt-1.5 w-64 bg-white border border-[#D4D4CE] rounded shadow-md p-3 z-40 space-y-2.5"
-              >
-                <p className="text-xs text-[#141413] leading-snug">
-                  Reset sample metadata and restore default presets across all 5 modules?
-                </p>
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setResetConfirmOpen(false)}
-                    className="h-7 px-2.5 text-xs font-medium text-[#575753] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirmReset}
-                    className="h-7 px-2.5 text-xs font-medium text-white bg-[#C81E1E] hover:bg-[#991B1B] rounded"
-                  >
-                    Reset All
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Keyboard Shortcuts (?) Popover */}
-          <div ref={shortcutsRef} className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setResetConfirmOpen(false);
-                setShortcutsOpen((v) => !v);
-              }}
-              aria-label="Keyboard shortcuts"
-              aria-expanded={shortcutsOpen}
-              title="Keyboard shortcuts (?)"
-              className={`inline-flex items-center justify-center w-7 h-7 rounded transition-colors shrink-0 ${
-                shortcutsOpen
-                  ? 'bg-[#EFEFEC] text-[#141413]'
-                  : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
-              }`}
-            >
-              <HelpCircle className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-
-            {shortcutsOpen && (
-              <div
-                role="dialog"
-                aria-label="Keyboard shortcuts"
-                data-testid="shortcuts-popover"
-                className="absolute right-0 mt-1.5 w-80 bg-white border border-[#D4D4CE] rounded-[4px] shadow-lg z-40 overflow-hidden"
-              >
-                <div className="px-3 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
-                  <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753]">
-                    Keyboard &amp; Canvas Shortcuts
-                  </span>
-                </div>
-                <div className="divide-y divide-[#E4E4E0] px-3 py-1">
-                  {SHORTCUT_ITEMS.map((item) => (
-                    <div
-                      key={item.keys}
-                      className="py-1.5 flex items-center justify-between gap-3 text-[11px]"
-                    >
-                      <span className="text-[#575753] leading-snug">{item.desc}</span>
-                      <kbd className="shrink-0 px-1.5 py-0.5 text-[10px] font-mono font-medium text-[#141413] bg-[#F7F7F5] border border-[#D4D4CE] rounded-[3px]">
-                        {item.keys}
-                      </kbd>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <span className="h-4 w-px bg-[#E4E4E0] mx-1.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={() => {
-              setResetConfirmOpen(false);
-              setShortcutsOpen(false);
-              setDossierOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] rounded transition-colors whitespace-nowrap shrink-0"
-          >
-            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Sample Dossier</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Full-Bleed Docked Two-Column Workspace */}
-      <main className="no-print flex-1 flex min-h-0 overflow-hidden">
-        {activeModule === 'xrd' && <XrdModule />}
-        {activeModule === 'raman' && <RamanModule />}
-        {activeModule === 'ftir' && <FtirModule />}
-        {activeModule === 'tauc' && <TaucModule />}
-        {activeModule === 'bet' && <BetModule />}
-      </main>
-
-      {/* Unified Sample Dossier Summary Modal */}
-      <SampleDossierModal open={dossierOpen} onClose={() => setDossierOpen(false)} />
-    </div>
+      {activeModule === 'xrd' && <XrdModule />}
+      {activeModule === 'raman' && <RamanModule />}
+      {activeModule === 'ftir' && <FtirModule />}
+      {activeModule === 'tauc' && <TaucModule />}
+      {activeModule === 'bet' && <BetModule />}
+    </AppShell>
   );
 };
 

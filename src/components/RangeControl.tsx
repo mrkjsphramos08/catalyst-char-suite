@@ -85,7 +85,7 @@ export const RangeControl: React.FC<RangeControlProps> = ({
               style={{ backgroundColor: accentColor }}
             />
           )}
-          <span className="text-[11px] font-medium text-[#575753] truncate">{label}</span>
+          <span className="text-[11px] font-medium text-[var(--ink-secondary)] truncate">{label}</span>
           {rightSlot}
         </div>
         <div className="flex items-center gap-1 shrink-0 font-mono tabular-nums">
@@ -107,9 +107,9 @@ export const RangeControl: React.FC<RangeControlProps> = ({
                 setMinDraft(clampedMin.toFixed(decimals));
               }
             }}
-            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[#141413] bg-white border border-[#D4D4CE] rounded-[3px] focus:outline-none focus:border-[#141413]"
+            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[3px] focus:outline-none focus:border-[var(--cta-bg)]"
           />
-          <span className="text-[11px] text-[#8E8E88] select-none">–</span>
+          <span className="text-[11px] text-[var(--ink-muted)] select-none">–</span>
           <input
             type="text"
             inputMode="decimal"
@@ -128,23 +128,23 @@ export const RangeControl: React.FC<RangeControlProps> = ({
                 setMaxDraft(clampedMax.toFixed(decimals));
               }
             }}
-            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[#141413] bg-white border border-[#D4D4CE] rounded-[3px] focus:outline-none focus:border-[#141413]"
+            className="w-[54px] h-[22px] px-1 text-[11px] text-right text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[3px] focus:outline-none focus:border-[var(--cta-bg)]"
           />
-          {unit && <span className="text-[10px] text-[#8E8E88] ml-0.5">{unit}</span>}
+          {unit && <span className="text-[10px] text-[var(--ink-muted)] ml-0.5">{unit}</span>}
         </div>
       </div>
 
       {/* Dual-Thumb Vernier Range Slider */}
       <div className="relative h-5 flex items-center select-none">
         {/* Base rail */}
-        <div className="absolute left-0 right-0 h-[2px] bg-[#D4D4CE] rounded-full" />
+        <div className="absolute left-0 right-0 h-[2px] bg-[var(--border-control)] rounded-full" />
         {/* Active range segment */}
         <div
           className="absolute h-[3px] rounded-full pointer-events-none"
           style={{
             left: `${leftPct}%`,
             width: `${Math.max(0.5, rightPct - leftPct)}%`,
-            backgroundColor: accentColor ?? '#18181B',
+            backgroundColor: accentColor ?? 'var(--cta-bg)',
           }}
         />
         {/* Min thumb input */}

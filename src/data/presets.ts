@@ -342,7 +342,7 @@ export const TAUC_PRESETS: TaucPreset[] = [
     defaultTransition: 'indirect-allowed',
     defaultWindowEv: [3.32, 3.74],
     defaultBaselineWindowEv: [2.40, 2.95],
-    defaultUrbachWindowEv: [2.94, 3.18],
+    defaultUrbachWindowEv: [2.87, 3.11],
     points: synthesizeTiO2(),
   },
   {
@@ -353,7 +353,7 @@ export const TAUC_PRESETS: TaucPreset[] = [
     defaultTransition: 'direct-allowed',
     defaultWindowEv: [3.68, 4.14],
     defaultBaselineWindowEv: [2.60, 3.25],
-    defaultUrbachWindowEv: [3.32, 3.58],
+    defaultUrbachWindowEv: [3.30, 3.55],
     points: synthesizeNiOOptical(),
   },
   {
@@ -379,7 +379,7 @@ export const TAUC_PRESETS: TaucPreset[] = [
     defaultTransition: 'indirect-allowed',
     defaultWindowEv: [2.82, 3.24],
     defaultBaselineWindowEv: [1.95, 2.45],
-    defaultUrbachWindowEv: [2.42, 2.68],
+    defaultUrbachWindowEv: [2.37, 2.62],
     points: synthesizeGC3N4(),
   },
   {
@@ -390,7 +390,7 @@ export const TAUC_PRESETS: TaucPreset[] = [
     defaultTransition: 'direct-allowed',
     defaultWindowEv: [3.38, 3.82],
     defaultBaselineWindowEv: [2.35, 2.95],
-    defaultUrbachWindowEv: [3.06, 3.28],
+    defaultUrbachWindowEv: [3.00, 3.25],
     points: synthesizeZnOOptical(),
   },
 ];

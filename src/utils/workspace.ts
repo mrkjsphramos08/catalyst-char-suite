@@ -1,61 +1,34 @@
 import { XRD_PRESETS, TAUC_PRESETS, BET_PRESETS } from '../data/presets';
-import {
-  RADIATION_WAVELENGTHS,
-  analyzePeakWindow,
-  applySavitzkyGolaySmoothing,
-  computeCrystallinityIndex,
-  computeWilliamsonHall,
-  convertPatternWavelength,
-  normalizePattern,
-  refineLatticeParameters,
-  stripKAlpha2Rachinger,
-  subtractPiecewiseLinearBaseline,
-  type BaselineMode,
-  type BroadeningCorrectionMode,
-  type CrystalSystem,
-  type PeakProfileModel,
-  type RadiationSource,
-  type SavitzkyGolayWindow,
-  type WhPeakEntry,
+import type {
+  BaselineMode,
+  BroadeningCorrectionMode,
+  CrystalSystem,
+  PeakProfileModel,
+  RadiationSource,
+  SavitzkyGolayWindow,
+  WhPeakEntry,
 } from '../math/xrd';
 import {
   RAMAN_PRESETS,
-  computeRamanBandRatio,
-  deconvolveRamanWindow,
-  detectRamanPeaks,
-  isCarbonDBand,
-  isCarbonGBand,
-  preprocessRamanSpectrum,
   type ModPolyDegree,
   type RamanBaselineMode,
 } from '../math/raman';
 import { RRUFF_BUILTIN_LIBRARY, type RruffReferencePhase } from '../data/rruffLibrary';
 import { scoreRruffPhaseMatch } from '../math/rruff';
 import {
+  FTIR_MATERIAL_FAMILIES,
   FTIR_PRESETS,
-  analyzeFtirBandWindow,
-  detectFtirBands,
-  preprocessFtirSpectrum,
   type FtirBaselineMode,
+  type FtirMaterialFamily,
   type FtirScaleMode,
 } from '../math/ftir';
-import {
-  TAUC_TRANSITIONS,
-  analyzeTaucPlot,
-  analyzeUrbachTail,
-  type ExtrapolationMode,
-  type OpticalInputMode,
-  type TaucSmoothWindow,
-  type TaucTransitionType,
+import type {
+  ExtrapolationMode,
+  OpticalInputMode,
+  TaucSmoothWindow,
+  TaucTransitionType,
 } from '../math/tauc';
-import {
-  analyzeBetIsotherm,
-  analyzeTPlot,
-  classifyIupacIsotherm,
-  computeBjhDistribution,
-  type BjhBranch,
-  type BjhYAxisMode,
-} from '../math/bet';
+import type { BjhBranch, BjhYAxisMode } from '../math/bet';
 import type { Point2D } from '../math/regression';
 import type { UploadedDataset } from '../components/DataUploader';
 import type { LoadedReferencePhase } from '../components/CodReferencePanel';
@@ -63,6 +36,15 @@ import type {
   LoadedRamanReference,
   RamanRefDisplayStyle,
 } from '../components/RruffReferencePanel';
+import {
+  deriveAllWorkspaceResults,
+  deriveBetResults,
+  deriveFtirResults,
+  deriveRamanResults,
+  deriveTaucResults,
+  deriveXrdResults,
+} from './derivedResults';
+import { formatFixed, formatR2 } from './formatters';
 
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
@@ -165,6 +147,7 @@ export interface FtirWorkspaceState {
   baselineMode: FtirBaselineMode;
   sgWindow: SavitzkyGolayWindow;
   verticalOffset: number;
+  materialFamily: FtirMaterialFamily;
   activeGroupIds: string[];
   prominencePct: number;
   winMin: number;
@@ -247,6 +230,9 @@ export interface XrdKpis {
   radiationSource: string;
   primaryTwoThetaDeg: number | null;
   dSpacingAngstrom: number | null;
+  fwhmObsDeg: number | null;
+  fwhmCorrDeg: number | null;
+  fitRSquared: number | null;
   scherrerSizeNm: number | null;
   whCrystalliteSizeNm: number | null;
   whMicrostrainPct: number | null;
@@ -266,6 +252,7 @@ export interface RamanKpis {
   laserNm: number;
   dominantShiftCm: number | null;
   dominantFwhmCm: number | null;
+  fitRSquared: number | null;
   bandRatioLabel: string;
   bandRatioHeight: number | null;
   bandRatioArea: number | null;
@@ -277,8 +264,11 @@ export interface FtirKpis {
   datasetName: string;
   sourceType: DataSourceOrigin;
   displayMode: FtirScaleMode;
+  materialFamily: FtirMaterialFamily;
   topBands: Array<{ wavenumber: number; group: string }>;
   activeBandCenterCm: number | null;
+  activeBandIntensity: number | null;
+  activeBandFwhmCm: number | null;
   activeBandGroup: string | null;
   integratedAreaAbsCm: number | null;
 }
@@ -292,6 +282,8 @@ export interface TaucKpis {
   rSquared: number | null;
   absorptionOnsetNm: number | null;
   urbachEnergyMev: number | null;
+  urbachRSquared: number | null;
+  urbachExceedsBandGap: boolean;
 }
 
 export interface BetKpis {
@@ -300,8 +292,10 @@ export interface BetKpis {
   iupacClassification: string;
   betSurfaceAreaM2g: number | null;
   betConstantC: number | null;
+  rSquared: number | null;
   externalAreaM2g: number | null;
   microporeAreaM2g: number | null;
+  isMicroporeNegligible: boolean;
   totalPoreVolumeCm3g: number | null;
   microporeVolumeCm3g: number | null;
   avgPoreDiameterNm: number | null;
@@ -445,6 +439,7 @@ export function createDefaultFtirState(): FtirWorkspaceState {
     baselineMode: 'none',
     sgWindow: 0,
     verticalOffset: 0,
+    materialFamily: initialPreset.defaultMaterialFamily,
     activeGroupIds: [...initialPreset.defaultActiveGroups],
     prominencePct: 8,
     winMin: initialPreset.defaultWindow[0],
@@ -506,60 +501,11 @@ export function createDefaultModulesState(): WorkspaceModulesState {
 }
 
 // ---------------------------------------------------------------------------
-// Pure KPI Calculators (ensure all 5 modules have live KPIs even before visited)
+// Pure KPI Calculators (thin delegations to single-source-of-truth selectors)
 // ---------------------------------------------------------------------------
 
 export function computeXrdKpisFromState(s: XrdWorkspaceState): XrdKpis {
-  const primarySlot = s.datasets[0];
-  const activeRadSource = s.convertWavelength ? s.targetRad : s.sourceRad;
-  const sourceLambda = RADIATION_WAVELENGTHS[s.sourceRad].lambdaAngstrom;
-  const activeLambda = RADIATION_WAVELENGTHS[activeRadSource].lambdaAngstrom;
-  const radInfo = RADIATION_WAVELENGTHS[activeRadSource];
-
-  let pts = primarySlot?.points ?? [];
-  if (s.convertWavelength && s.sourceRad !== s.targetRad) {
-    pts = convertPatternWavelength(pts, sourceLambda, activeLambda);
-  }
-  if (s.sgWindow !== 0) pts = applySavitzkyGolaySmoothing(pts, s.sgWindow);
-  if (s.stripKAlpha2) pts = stripKAlpha2Rachinger(pts, activeRadSource);
-  if (s.baselineMode === 'piecewise-linear') pts = subtractPiecewiseLinearBaseline(pts);
-  if (s.normalize) pts = normalizePattern(pts);
-
-  const peak = analyzePeakWindow({
-    points: pts,
-    minTwoTheta: s.peakMin,
-    maxTwoTheta: s.peakMax,
-    lambdaAngstrom: activeLambda,
-    betaInstDeg: s.betaInst,
-    correctionMode: s.corrMode,
-    shapeFactorK: s.shapeFactorK,
-    model: s.profileModel,
-    eta: s.eta,
-  });
-  const ci = computeCrystallinityIndex(pts);
-  const wh = computeWilliamsonHall(s.whPeaks, activeLambda, s.shapeFactorK);
-  const lat = refineLatticeParameters(s.whPeaks, s.crystalSystem, activeLambda);
-
-  return {
-    datasetName: primarySlot?.label ?? 'Untitled XRD',
-    sourceType: primarySlot?.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
-    radiationSource: radInfo.symbol,
-    primaryTwoThetaDeg: peak.valid ? peak.twoTheta0 : null,
-    dSpacingAngstrom: peak.valid ? peak.dSpacing : null,
-    scherrerSizeNm: peak.valid ? peak.scherrerSizeNm : null,
-    whCrystalliteSizeNm: wh.valid ? wh.crystalliteSizeNm : null,
-    whMicrostrainPct: wh.valid && wh.microstrain !== null ? wh.microstrain * 100 : null,
-    latticeSystem: s.crystalSystem,
-    latticeA: lat.valid ? lat.a : null,
-    latticeB: lat.valid ? lat.b : null,
-    latticeC: lat.valid ? lat.c : null,
-    cellVolumeA3: lat.valid ? lat.volume : null,
-    cOverA: lat.valid ? lat.cOverA : null,
-    crystallinityIndexPct: ci.valid ? ci.ciPct : null,
-    activeCodReferences: s.loadedRefPhases
-      .filter((p) => p.visible)
-      .map((p) => (p.codId ? `${p.formula} (COD ${p.codId})` : p.name || p.formula)),
-  };
+  return deriveXrdResults(s).kpis;
 }
 
 export function findTopRruffMatchLabel(
@@ -590,190 +536,26 @@ export function computeRamanKpisFromState(
   s: RamanWorkspaceState,
   customLibrary: RruffReferencePhase[] = []
 ): RamanKpis {
-  const primarySlot = s.datasets[0];
-  const primaryPreset = RAMAN_PRESETS.find((p) => p.id === primarySlot?.presetId) ?? null;
-  const activeLaserNm = s.laserMode === 'custom' ? s.customLaserNm : Number(s.laserMode);
-  const pre = preprocessRamanSpectrum(primarySlot?.points ?? [], {
-    sgWindow: s.sgWindow,
-    baselineMode: s.baselineMode,
-    modPolyDegree: s.modPolyDegree,
-    normalize: s.normalize,
-  });
-  const detected = detectRamanPeaks({
-    points: pre.processed,
-    prominencePct: s.prominencePct,
-    referenceModes: primaryPreset?.referenceModes ?? [],
-  });
-  const deconv = deconvolveRamanWindow({
-    points: pre.processed,
-    minShift: s.winMin,
-    maxShift: s.winMax,
-    peakCount: s.deconvCount,
-    model: s.profileModel,
-    initialEta: s.eta,
-  });
-  const primaryComp =
-    deconv.valid && deconv.components.length > 0
-      ? deconv.components.reduce((best, c) => (c.amplitude > best.amplitude ? c : best))
-      : null;
-
-  const validIds = new Set(detected.map((p) => p.id));
-  const dBand = detected.find((p) => isCarbonDBand(p.shiftCm));
-  const gBand = detected.find((p) => isCarbonGBand(p.shiftCm));
-  const byHeight = [...detected].sort((a, b) => b.amplitude - a.amplitude);
-  const idA = s.bandAId && validIds.has(s.bandAId) ? s.bandAId : dBand?.id ?? byHeight[0]?.id ?? '';
-  const idB =
-    s.bandBId && validIds.has(s.bandBId)
-      ? s.bandBId
-      : gBand?.id ?? byHeight[1]?.id ?? byHeight[0]?.id ?? '';
-  const pkA = detected.find((p) => p.id === idA) ?? null;
-  const pkB = detected.find((p) => p.id === idB) ?? null;
-  const ratio = computeRamanBandRatio(pkA, pkB, activeLaserNm);
-
-  const topRruff = findTopRruffMatchLabel(
-    detected.map((p) => p.shiftCm),
-    customLibrary
-  );
-
-  return {
-    datasetName: primarySlot?.label ?? 'Untitled Raman',
-    sourceType: primarySlot?.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
-    laserNm: activeLaserNm,
-    dominantShiftCm: primaryComp ? primaryComp.shift0 : null,
-    dominantFwhmCm: primaryComp ? primaryComp.fwhm : null,
-    bandRatioLabel: ratio.isCarbonDGRatio ? 'I_D / I_G' : 'I_A / I_B',
-    bandRatioHeight: ratio.valid
-      ? ratio.isCarbonDGRatio
-        ? ratio.idOverIgHeight
-        : ratio.heightRatio
-      : null,
-    bandRatioArea: ratio.valid
-      ? ratio.isCarbonDGRatio
-        ? ratio.idOverIgArea
-        : ratio.areaRatio
-      : null,
-    carbonLaNm: ratio.isCarbonDGRatio ? ratio.laNm : null,
-    topRruffMatch: topRruff,
-  };
+  return deriveRamanResults(s, customLibrary).kpis;
 }
 
 export function computeFtirKpisFromState(s: FtirWorkspaceState): FtirKpis {
-  const primarySlot = s.datasets[0];
-  const pre = preprocessFtirSpectrum(primarySlot?.points ?? [], {
-    inputMode: primarySlot?.inputMode ?? 'transmittance',
-    displayMode: s.displayMode,
-    baselineMode: s.baselineMode,
-    sgWindow: s.sgWindow,
-  });
-  const bands = detectFtirBands(pre.displayPts, {
-    displayMode: s.displayMode,
-    prominencePct: s.prominencePct,
-    minSeparationCm: 45,
-  });
-  const activeBand = analyzeFtirBandWindow(pre.displayPts, pre.absorbancePts, {
-    minCm: s.winMin,
-    maxCm: s.winMax,
-    displayMode: s.displayMode,
-  });
-
-  const sortedByStrength = [...bands].sort((a, b) => b.prominence - a.prominence).slice(0, 4);
-
-  return {
-    datasetName: primarySlot?.label ?? 'Untitled FTIR',
-    sourceType: primarySlot?.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
-    displayMode: s.displayMode,
-    topBands: sortedByStrength.map((b) => ({
-      wavenumber: Math.round(b.wavenumber),
-      group: b.suggestedGroup,
-    })),
-    activeBandCenterCm: activeBand ? activeBand.centerCm : null,
-    activeBandGroup: activeBand ? activeBand.suggestedGroup : null,
-    integratedAreaAbsCm: activeBand ? activeBand.integratedAreaAbsCm : null,
-  };
+  return deriveFtirResults(s).kpis;
 }
 
 export function computeTaucKpisFromState(s: TaucWorkspaceState): TaucKpis {
-  const activePreset = TAUC_PRESETS.find((p) => p.id === s.presetId) ?? TAUC_PRESETS[0];
-  const rawPoints = s.uploaded ? s.uploaded.points : activePreset.points;
-  const datasetName = s.uploaded
-    ? s.uploaded.fileName.replace(/\.[^.]+$/, '')
-    : activePreset.shortName;
-
-  const analysis = analyzeTaucPlot(rawPoints, s.inputMode, s.transition, s.hvMin, s.hvMax, {
-    smoothWindow: s.smoothWindow,
-    extrapolationMode: s.extrapolationMode,
-    baselineWindowEv: [s.baseMin, s.baseMax],
-  });
-  const urbach = analyzeUrbachTail(analysis.points, s.urbachMin, s.urbachMax);
-  const tMeta = TAUC_TRANSITIONS[s.transition];
-
-  return {
-    datasetName,
-    sourceType: s.presetId && !s.uploaded ? 'preset' : 'uploaded',
-    transitionLabel: `${tMeta.shortLabel} (n = ${tMeta.formulaLabel})`,
-    extrapolationMethod:
-      s.extrapolationMode === 'makula' ? 'Makuła (2-Tangent)' : 'Standard (y = 0)',
-    bandGapEv: analysis.valid ? analysis.bandGapEv : null,
-    rSquared: analysis.valid ? analysis.rSquared : null,
-    absorptionOnsetNm: analysis.valid ? analysis.edgeWavelengthNm : null,
-    urbachEnergyMev: urbach.valid ? urbach.urbachEnergyMev : null,
-  };
+  return deriveTaucResults(s).kpis;
 }
 
 export function computeBetKpisFromState(s: BetWorkspaceState): BetKpis {
-  const activePreset = BET_PRESETS.find((p) => p.id === s.presetId) ?? BET_PRESETS[0];
-  const ads = s.uploadedPrimary ? s.uploadedPrimary.adsorption : activePreset.adsorption;
-  const des = s.uploadedDesOverride
-    ? [...s.uploadedDesOverride.points].sort((a, b) => b.x - a.x)
-    : s.uploadedPrimary
-    ? s.uploadedPrimary.desorption
-    : activePreset.desorption;
-  const datasetName = s.uploadedPrimary
-    ? s.uploadedPrimary.dataset.fileName.replace(/\.[^.]+$/, '')
-    : activePreset.shortName;
-
-  const analysis = analyzeBetIsotherm(ads, s.pMin, s.pMax, s.crossSection);
-  const iupac = classifyIupacIsotherm(ads, des, analysis.betConstantC);
-  const tPlot = analyzeTPlot(ads, s.tMin, s.tMax, analysis.surfaceAreaM2g);
-  const bjh = computeBjhDistribution(
-    ads,
-    des,
-    s.bjhBranch,
-    analysis.surfaceAreaM2g,
-    analysis.totalPoreVolumeCm3g
-  );
-
-  const rouqLabel =
-    analysis.rouquerol.status === 'pass'
-      ? `Pass (${analysis.rouquerol.passedCriteriaCount}/4)`
-      : analysis.rouquerol.status === 'warn'
-      ? `Caution (${analysis.rouquerol.passedCriteriaCount}/4)`
-      : `Fail (${analysis.rouquerol.passedCriteriaCount}/4)`;
-
-  return {
-    datasetName,
-    sourceType: s.presetId && !s.uploadedPrimary ? 'preset' : 'uploaded',
-    iupacClassification: iupac.badge,
-    betSurfaceAreaM2g: analysis.surfaceAreaM2g,
-    betConstantC: analysis.betConstantC,
-    externalAreaM2g: tPlot.externalAreaM2g,
-    microporeAreaM2g: tPlot.microporeAreaM2g,
-    totalPoreVolumeCm3g: analysis.totalPoreVolumeCm3g,
-    microporeVolumeCm3g: tPlot.microporeVolumeCm3g,
-    avgPoreDiameterNm: analysis.avgPoreDiameterNm,
-    bjhPeakDiameterNm: bjh.peakDiameterNm,
-    rouquerolStatus: rouqLabel,
-  };
+  return deriveBetResults(s).kpis;
 }
 
-export function computeAllWorkspaceKpis(modules: WorkspaceModulesState): WorkspaceKpis {
-  return {
-    xrd: computeXrdKpisFromState(modules.xrd),
-    raman: computeRamanKpisFromState(modules.raman),
-    ftir: computeFtirKpisFromState(modules.ftir),
-    tauc: computeTaucKpisFromState(modules.tauc),
-    bet: computeBetKpisFromState(modules.bet),
-  };
+export function computeAllWorkspaceKpis(
+  modules: WorkspaceModulesState,
+  customRamanLibrary: RruffReferencePhase[] = []
+): WorkspaceKpis {
+  return deriveAllWorkspaceResults(modules, customRamanLibrary).kpis;
 }
 
 // ---------------------------------------------------------------------------
@@ -840,10 +622,8 @@ export function hydrateModulesState(
   // FTIR
   const ftirRaw = raw.ftir;
   const ftir: FtirWorkspaceState = ftirRaw
-    ? {
-        ...defaults.ftir,
-        ...ftirRaw,
-        datasets:
+    ? (() => {
+        const hydratedDatasets =
           Array.isArray(ftirRaw.datasets) && ftirRaw.datasets.length > 0
             ? ftirRaw.datasets.map((slot) => {
                 if (slot.points && slot.points.length > 0) return slot;
@@ -857,11 +637,23 @@ export function hydrateModulesState(
                   points: preset.points,
                 };
               })
-            : defaults.ftir.datasets,
-        activeGroupIds: Array.isArray(ftirRaw.activeGroupIds)
-          ? ftirRaw.activeGroupIds
-          : defaults.ftir.activeGroupIds,
-      }
+            : defaults.ftir.datasets;
+        const primaryPreset = FTIR_PRESETS.find((p) => p.id === hydratedDatasets[0]?.presetId);
+        const validFamilies = new Set(FTIR_MATERIAL_FAMILIES.map((f) => f.value));
+        const inferredFamily: FtirMaterialFamily =
+          ftirRaw.materialFamily && validFamilies.has(ftirRaw.materialFamily)
+            ? ftirRaw.materialFamily
+            : primaryPreset?.defaultMaterialFamily ?? 'auto';
+        return {
+          ...defaults.ftir,
+          ...ftirRaw,
+          datasets: hydratedDatasets,
+          materialFamily: inferredFamily,
+          activeGroupIds: Array.isArray(ftirRaw.activeGroupIds)
+            ? ftirRaw.activeGroupIds
+            : defaults.ftir.activeGroupIds,
+        };
+      })()
     : defaults.ftir;
 
   // Tauc
@@ -1188,11 +980,6 @@ export interface DossierRow {
   source: DataSourceOrigin;
 }
 
-function fmt(val: number | null | undefined, digits: number): string {
-  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
-  return val.toFixed(digits);
-}
-
 export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
   const rows: DossierRow[] = [];
 
@@ -1200,12 +987,17 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
   const x = kpis.xrd;
   const xSec = '1. Crystal Structure — XRD';
   const latticeParts: string[] = [];
-  if (x.latticeA !== null) latticeParts.push(`a = ${x.latticeA.toFixed(4)}`);
+  if (x.latticeA !== null) latticeParts.push(`a = ${formatFixed(x.latticeA, 4)}`);
   if (x.latticeB !== null && x.latticeSystem === 'orthorhombic') {
-    latticeParts.push(`b = ${x.latticeB.toFixed(4)}`);
+    latticeParts.push(`b = ${formatFixed(x.latticeB, 4)}`);
   }
-  if (x.latticeC !== null && (x.latticeSystem === 'tetragonal' || x.latticeSystem === 'hexagonal' || x.latticeSystem === 'orthorhombic')) {
-    latticeParts.push(`c = ${x.latticeC.toFixed(4)}`);
+  if (
+    x.latticeC !== null &&
+    (x.latticeSystem === 'tetragonal' ||
+      x.latticeSystem === 'hexagonal' ||
+      x.latticeSystem === 'orthorhombic')
+  ) {
+    latticeParts.push(`c = ${formatFixed(x.latticeC, 4)}`);
   }
 
   rows.push(
@@ -1224,7 +1016,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: xSec,
       moduleShort: 'XRD',
       parameter: 'Primary Peak Position (2θ₀)',
-      value: fmt(x.primaryTwoThetaDeg, 2),
+      value: formatFixed(x.primaryTwoThetaDeg, 2),
       unit: '°',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1234,7 +1026,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: xSec,
       moduleShort: 'XRD',
       parameter: 'Interplanar Spacing (d)',
-      value: fmt(x.dSpacingAngstrom, 4),
+      value: formatFixed(x.dSpacingAngstrom, 4),
       unit: 'Å',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1243,13 +1035,41 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       moduleId: 'xrd',
       sectionTitle: xSec,
       moduleShort: 'XRD',
-      parameter: 'Crystallite Size (W-H / Scherrer)',
+      parameter: 'Fit FWHM (β_obs / β_corr)',
       value:
-        x.whCrystalliteSizeNm !== null
-          ? `${x.whCrystalliteSizeNm.toFixed(1)} (W-H)`
-          : x.scherrerSizeNm !== null
-          ? `${x.scherrerSizeNm.toFixed(1)} (Scherrer)`
+        x.fwhmObsDeg !== null
+          ? `${formatFixed(x.fwhmObsDeg, 3)} / ${formatFixed(x.fwhmCorrDeg, 3)}`
           : '—',
+      unit: '°',
+      dataset: x.datasetName,
+      source: x.sourceType,
+    },
+    {
+      moduleId: 'xrd',
+      sectionTitle: xSec,
+      moduleShort: 'XRD',
+      parameter: 'Profile Fit Quality (R²)',
+      value: formatR2(x.fitRSquared),
+      unit: '—',
+      dataset: x.datasetName,
+      source: x.sourceType,
+    },
+    {
+      moduleId: 'xrd',
+      sectionTitle: xSec,
+      moduleShort: 'XRD',
+      parameter: 'Crystallite Size (Scherrer D)',
+      value: formatFixed(x.scherrerSizeNm, 1),
+      unit: 'nm',
+      dataset: x.datasetName,
+      source: x.sourceType,
+    },
+    {
+      moduleId: 'xrd',
+      sectionTitle: xSec,
+      moduleShort: 'XRD',
+      parameter: 'Williamson-Hall Crystallite Size (D_W-H)',
+      value: formatFixed(x.whCrystalliteSizeNm, 1),
       unit: 'nm',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1259,7 +1079,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: xSec,
       moduleShort: 'XRD',
       parameter: 'W-H Lattice Microstrain (ε)',
-      value: fmt(x.whMicrostrainPct, 3),
+      value: formatFixed(x.whMicrostrainPct, 3),
       unit: '%',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1271,7 +1091,9 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       parameter: `Refined Lattice Parameters (${x.latticeSystem})`,
       value:
         latticeParts.length > 0
-          ? `${latticeParts.join(', ')}${x.cOverA !== null ? ` · c/a = ${x.cOverA.toFixed(3)}` : ''}`
+          ? `${latticeParts.join(', ')}${
+              x.cOverA !== null ? ` · c/a = ${formatFixed(x.cOverA, 4)}` : ''
+            }`
           : '—',
       unit: 'Å',
       dataset: x.datasetName,
@@ -1282,7 +1104,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: xSec,
       moduleShort: 'XRD',
       parameter: 'Unit Cell Volume (V)',
-      value: fmt(x.cellVolumeA3, 2),
+      value: formatFixed(x.cellVolumeA3, 2),
       unit: 'Å³',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1292,7 +1114,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: xSec,
       moduleShort: 'XRD',
       parameter: 'Crystallinity Index (CI)',
-      value: fmt(x.crystallinityIndexPct, 1),
+      value: formatFixed(x.crystallinityIndexPct, 1),
       unit: '%',
       dataset: x.datasetName,
       source: x.sourceType,
@@ -1318,7 +1140,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: rSec,
       moduleShort: 'Raman',
       parameter: 'Excitation Laser (λ_L)',
-      value: fmt(r.laserNm, r.laserNm % 1 === 0 ? 0 : 1),
+      value: formatFixed(r.laserNm, r.laserNm % 1 === 0 ? 0 : 1),
       unit: 'nm',
       dataset: r.datasetName,
       source: r.sourceType,
@@ -1328,8 +1150,28 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: rSec,
       moduleShort: 'Raman',
       parameter: 'Dominant Peak Shift',
-      value: fmt(r.dominantShiftCm, 1),
+      value: formatFixed(r.dominantShiftCm, 1),
       unit: 'cm⁻¹',
+      dataset: r.datasetName,
+      source: r.sourceType,
+    },
+    {
+      moduleId: 'raman',
+      sectionTitle: rSec,
+      moduleShort: 'Raman',
+      parameter: 'Dominant Peak FWHM',
+      value: formatFixed(r.dominantFwhmCm, 1),
+      unit: 'cm⁻¹',
+      dataset: r.datasetName,
+      source: r.sourceType,
+    },
+    {
+      moduleId: 'raman',
+      sectionTitle: rSec,
+      moduleShort: 'Raman',
+      parameter: 'Deconvolution Fit Quality (R²)',
+      value: formatR2(r.fitRSquared),
+      unit: '—',
       dataset: r.datasetName,
       source: r.sourceType,
     },
@@ -1340,8 +1182,8 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       parameter: `Band Ratio (${r.bandRatioLabel})`,
       value:
         r.bandRatioHeight !== null
-          ? `${r.bandRatioHeight.toFixed(3)}${
-              r.bandRatioArea !== null ? ` (Area: ${r.bandRatioArea.toFixed(3)})` : ''
+          ? `${formatFixed(r.bandRatioHeight, 3)}${
+              r.bandRatioArea !== null ? ` (Area: ${formatFixed(r.bandRatioArea, 3)})` : ''
             }`
           : '—',
       unit: 'ratio',
@@ -1353,7 +1195,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: rSec,
       moduleShort: 'Raman',
       parameter: 'Carbon Crystallite Size (La, Cançado)',
-      value: fmt(r.carbonLaNm, 1),
+      value: formatFixed(r.carbonLaNm, 1),
       unit: 'nm',
       dataset: r.datasetName,
       source: r.sourceType,
@@ -1373,6 +1215,9 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
   // 3. FTIR
   const f = kpis.ftir;
   const fSec = '3. Surface Functional Groups — FTIR';
+  const fFamilyLabel =
+    FTIR_MATERIAL_FAMILIES.find((item) => item.value === (f.materialFamily ?? 'auto'))?.label ??
+    'Auto (General Organic / Inorganic)';
   rows.push(
     {
       moduleId: 'ftir',
@@ -1380,6 +1225,16 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       moduleShort: 'FTIR',
       parameter: 'Display Scale Mode',
       value: f.displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)',
+      unit: '—',
+      dataset: f.datasetName,
+      source: f.sourceType,
+    },
+    {
+      moduleId: 'ftir',
+      sectionTitle: fSec,
+      moduleShort: 'FTIR',
+      parameter: 'Material Family Context',
+      value: fFamilyLabel,
       unit: '—',
       dataset: f.datasetName,
       source: f.sourceType,
@@ -1401,12 +1256,22 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       moduleId: 'ftir',
       sectionTitle: fSec,
       moduleShort: 'FTIR',
+      parameter: 'Active Band Assignment',
+      value: f.activeBandGroup ?? '—',
+      unit: '—',
+      dataset: f.datasetName,
+      source: f.sourceType,
+    },
+    {
+      moduleId: 'ftir',
+      sectionTitle: fSec,
+      moduleShort: 'FTIR',
       parameter: 'Active Integrated Band Area',
       value:
         f.integratedAreaAbsCm !== null
-          ? `${f.integratedAreaAbsCm.toFixed(1)}${
+          ? `${formatFixed(f.integratedAreaAbsCm, 1)}${
               f.activeBandCenterCm !== null
-                ? ` @ ${f.activeBandCenterCm.toFixed(0)} cm⁻¹`
+                ? ` @ ${formatFixed(f.activeBandCenterCm, 0)} cm⁻¹`
                 : ''
             }`
           : '—',
@@ -1435,7 +1300,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: tSec,
       moduleShort: 'UV-Vis / Tauc',
       parameter: 'Optical Band Gap (Eg)',
-      value: fmt(t.bandGapEv, 2),
+      value: formatFixed(t.bandGapEv, 2),
       unit: 'eV',
       dataset: t.datasetName,
       source: t.sourceType,
@@ -1445,7 +1310,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: tSec,
       moduleShort: 'UV-Vis / Tauc',
       parameter: 'Tauc Edge Fit Quality (R²)',
-      value: fmt(t.rSquared, 4),
+      value: formatR2(t.rSquared),
       unit: '—',
       dataset: t.datasetName,
       source: t.sourceType,
@@ -1455,7 +1320,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: tSec,
       moduleShort: 'UV-Vis / Tauc',
       parameter: 'Absorption Onset Wavelength (λ_onset)',
-      value: fmt(t.absorptionOnsetNm, 1),
+      value: formatFixed(t.absorptionOnsetNm, 1),
       unit: 'nm',
       dataset: t.datasetName,
       source: t.sourceType,
@@ -1465,7 +1330,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: tSec,
       moduleShort: 'UV-Vis / Tauc',
       parameter: 'Urbach Tail Energy (Eu)',
-      value: fmt(t.urbachEnergyMev, 1),
+      value: formatFixed(t.urbachEnergyMev, 1),
       unit: 'meV',
       dataset: t.datasetName,
       source: t.sourceType,
@@ -1475,6 +1340,13 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
   // 5. BET Physisorption
   const b = kpis.bet;
   const bSec = '5. Textural & Pore Properties — BET Physisorption';
+  const microAreaStr =
+    b.microporeAreaM2g === null
+      ? '—'
+      : b.isMicroporeNegligible
+      ? '0 (negligible)'
+      : formatFixed(b.microporeAreaM2g, 1);
+
   rows.push(
     {
       moduleId: 'bet',
@@ -1491,7 +1363,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: bSec,
       moduleShort: 'BET',
       parameter: 'BET Specific Surface Area (S_BET)',
-      value: fmt(b.betSurfaceAreaM2g, 1),
+      value: formatFixed(b.betSurfaceAreaM2g, 1),
       unit: 'm²/g',
       dataset: b.datasetName,
       source: b.sourceType,
@@ -1501,7 +1373,17 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: bSec,
       moduleShort: 'BET',
       parameter: 'BET C-Constant',
-      value: fmt(b.betConstantC, 1),
+      value: formatFixed(b.betConstantC, 1),
+      unit: '—',
+      dataset: b.datasetName,
+      source: b.sourceType,
+    },
+    {
+      moduleId: 'bet',
+      sectionTitle: bSec,
+      moduleShort: 'BET',
+      parameter: 'BET Linearity (R²)',
+      value: formatR2(b.rSquared),
       unit: '—',
       dataset: b.datasetName,
       source: b.sourceType,
@@ -1511,7 +1393,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: bSec,
       moduleShort: 'BET',
       parameter: 'External / Micropore Area (S_ext / S_micro)',
-      value: `${fmt(b.externalAreaM2g, 1)} / ${fmt(b.microporeAreaM2g, 1)}`,
+      value: `${formatFixed(b.externalAreaM2g, 1)} / ${microAreaStr}`,
       unit: 'm²/g',
       dataset: b.datasetName,
       source: b.sourceType,
@@ -1521,7 +1403,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: bSec,
       moduleShort: 'BET',
       parameter: 'Total / Micropore Volume (V_total / V_micro)',
-      value: `${fmt(b.totalPoreVolumeCm3g, 3)} / ${fmt(b.microporeVolumeCm3g, 3)}`,
+      value: `${formatFixed(b.totalPoreVolumeCm3g, 3)} / ${formatFixed(b.microporeVolumeCm3g, 3)}`,
       unit: 'cm³/g',
       dataset: b.datasetName,
       source: b.sourceType,
@@ -1531,7 +1413,7 @@ export function buildDossierRows(kpis: WorkspaceKpis): DossierRow[] {
       sectionTitle: bSec,
       moduleShort: 'BET',
       parameter: 'Average / BJH Peak Pore Diameter (D_avg / D_peak)',
-      value: `${fmt(b.avgPoreDiameterNm, 2)} / ${fmt(b.bjhPeakDiameterNm, 2)}`,
+      value: `${formatFixed(b.avgPoreDiameterNm, 2)} / ${formatFixed(b.bjhPeakDiameterNm, 2)}`,
       unit: 'nm',
       dataset: b.datasetName,
       source: b.sourceType,

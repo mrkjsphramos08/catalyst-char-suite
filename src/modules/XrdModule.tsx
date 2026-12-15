@@ -3,34 +3,21 @@ import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { XRD_PRESETS } from '../data/presets';
 import {
   RADIATION_WAVELENGTHS,
-  analyzePeakWindow,
-  applySavitzkyGolaySmoothing,
-  computeCrystallinityIndex,
   computeDSpacing,
-  computePeakIntensityRatio,
-  computePhaseMatchScore,
-  computeWilliamsonHall,
-  convertPatternWavelength,
   convertTwoThetaWavelength,
   createWhPeakEntry,
-  deconvolvePeakWindow,
-  detectXrdPeaks,
-  normalizePattern,
   parseHklString,
-  refineLatticeParameters,
-  stripKAlpha2Rachinger,
-  subtractPiecewiseLinearBaseline,
   type BaselineMode,
   type BroadeningCorrectionMode,
   type CrystalSystem,
   type PeakProfileModel,
-  type PhaseMatchScore,
   type RadiationSource,
   type SavitzkyGolayWindow,
   type WhPeakEntry,
 } from '../math/xrd';
-import { FORM_FACTOR_B_EFF, projectSticksToWavelength } from '../math/cifXrd';
-import { formatNum, type Point2D } from '../math/regression';
+import { FORM_FACTOR_B_EFF } from '../math/cifXrd';
+import type { Point2D } from '../math/regression';
+import { formatFixed, formatR2 } from '../utils/formatters';
 import {
   ScientificPlot,
   type PlotSeries,
@@ -59,6 +46,7 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
+import { DataTable, SplitPane } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../components/ToastProvider';
 import { useFileImport } from '../context/FileImportContext';
@@ -73,7 +61,7 @@ function defaultCrystalSystemForPreset(presetId: string | null): CrystalSystem {
 }
 
 export const XrdModule: React.FC = () => {
-  const { modules, setXrdState, publishXrdKpis } = useWorkspace();
+  const { modules, derived, setXrdState } = useWorkspace();
   const [dockTab, setDockTab] = useState<'fit' | 'wh' | 'lattice' | 'equations'>('fit');
   const xrdState = modules.xrd;
   const {
@@ -138,161 +126,28 @@ export const XrdModule: React.FC = () => {
       loadedRefPhases: typeof u === 'function' ? u(prev.loadedRefPhases) : u,
     }));
 
-  const activeRadSource: RadiationSource = convertWavelength ? targetRad : sourceRad;
-  const activeLambda = RADIATION_WAVELENGTHS[activeRadSource].lambdaAngstrom;
-  const sourceLambda = RADIATION_WAVELENGTHS[sourceRad].lambdaAngstrom;
-  const activeRadLabel = RADIATION_WAVELENGTHS[activeRadSource].symbol;
-
-  const primarySlot = datasets[0];
-  const primaryPreset = XRD_PRESETS.find((p) => p.id === primarySlot.presetId) ?? null;
-
-  // Preprocess all datasets:
-  // Wavelength conversion -> Savitzky-Golay smoothing -> Rachinger K-alpha2 stripping -> Baseline -> Normalize
-  const processedSlots = useMemo(() => {
-    const rawProcessed = datasets.map((slot) => {
-      let pts = slot.points;
-      if (convertWavelength && sourceRad !== targetRad) {
-        pts = convertPatternWavelength(pts, sourceLambda, activeLambda);
-      }
-      if (sgWindow !== 0) {
-        pts = applySavitzkyGolaySmoothing(pts, sgWindow);
-      }
-      if (stripKAlpha2) {
-        pts = stripKAlpha2Rachinger(pts, activeRadSource);
-      }
-      if (baselineMode === 'piecewise-linear') {
-        pts = subtractPiecewiseLinearBaseline(pts);
-      }
-      if (normalize) {
-        pts = normalizePattern(pts);
-      }
-      return { slot, pts };
-    });
-
-    const primaryYs = rawProcessed[0]?.pts.map((p) => p.y) ?? [0, 1];
-    const spanY = Math.max(1e-6, Math.max(...primaryYs) - Math.min(...primaryYs));
-    const offsetUnit = normalize ? 1.0 : spanY;
-
-    return rawProcessed.map((item, idx) => {
-      const shift = idx * (verticalOffset / 100) * offsetUnit;
-      return {
-        ...item,
-        displayPts:
-          shift === 0
-            ? item.pts
-            : item.pts.map((p) => ({ x: p.x, y: p.y + shift })),
-        shift,
-      };
-    });
-  }, [
-    datasets,
-    convertWavelength,
-    sourceRad,
-    targetRad,
-    sourceLambda,
+  const {
     activeLambda,
-    activeRadSource,
-    sgWindow,
-    stripKAlpha2,
-    baselineMode,
-    normalize,
-    verticalOffset,
-  ]);
-
-  const primaryPts = processedSlots[0]?.pts ?? [];
-
-  // Peak bounds for sliders
-  const dataBounds = useMemo(() => {
-    if (primaryPts.length === 0) return { minX: 5, maxX: 90 };
-    const xs = primaryPts.map((p) => p.x);
-    return {
-      minX: Math.floor(Math.min(...xs)),
-      maxX: Math.ceil(Math.max(...xs)),
-    };
-  }, [primaryPts]);
-
-  // Crystallinity Index over active pattern
-  const crystallinity = useMemo(() => computeCrystallinityIndex(primaryPts), [primaryPts]);
-
-  // Auto-detect experimental peaks on preprocessed primary pattern
-  const detectedPeaks = useMemo(
-    () =>
-      detectXrdPeaks({
-        points: primaryPts,
-        prominencePct,
-        lambdaAngstrom: activeLambda,
-        betaInstDeg: betaInst,
-        correctionMode: corrMode,
-        shapeFactorK,
-        model: profileModel,
-        eta,
-      }),
-    [
-      primaryPts,
-      prominencePct,
-      activeLambda,
-      betaInst,
-      corrMode,
-      shapeFactorK,
-      profileModel,
-      eta,
-    ]
-  );
-
-  // Run single-peak analysis (always available for KPI cards & Scherrer)
-  const peakAnalysis = useMemo(
-    () =>
-      analyzePeakWindow({
-        points: primaryPts,
-        minTwoTheta: peakMin,
-        maxTwoTheta: peakMax,
-        lambdaAngstrom: activeLambda,
-        betaInstDeg: betaInst,
-        correctionMode: corrMode,
-        shapeFactorK,
-        model: profileModel,
-        eta,
-      }),
-    [
-      primaryPts,
-      peakMin,
-      peakMax,
-      activeLambda,
-      betaInst,
-      corrMode,
-      shapeFactorK,
-      profileModel,
-      eta,
-    ]
-  );
-
-  // Multi-peak deconvolution when 2 Peaks or 3 Peaks is selected
-  const deconvolution = useMemo(() => {
-    if (deconvPeakCount === 1) return null;
-    return deconvolvePeakWindow({
-      points: primaryPts,
-      minTwoTheta: peakMin,
-      maxTwoTheta: peakMax,
-      peakCount: deconvPeakCount,
-      lambdaAngstrom: activeLambda,
-      model: profileModel,
-      initialEta: eta,
-      betaInstDeg: betaInst,
-      correctionMode: corrMode,
-      shapeFactorK,
-    });
-  }, [
-    deconvPeakCount,
+    activeRadLabel,
+    primarySlot,
+    primaryPreset,
+    processedSlots,
     primaryPts,
-    peakMin,
-    peakMax,
-    activeLambda,
-    profileModel,
-    eta,
-    betaInst,
-    corrMode,
-    shapeFactorK,
-  ]);
+    dataBounds,
+    crystallinity,
+    detectedPeaks,
+    peakAnalysis,
+    deconvolution,
+    projectedCodPhases,
+    phaseMatchScores,
+    matchNearestHkl,
+    whResult,
+    latticeRefinement,
+    ratioPeakOptions,
+    resolvedRatioIds,
+    peakRatioResult,
+    display,
+  } = derived.xrd;
 
   // Build built-in preset reference sticks converted to active display wavelength
   const refStickSeries = useMemo<PlotSeries | null>(() => {
@@ -329,72 +184,6 @@ export const XrdModule: React.FC = () => {
     };
   }, [showRefSticks, primaryPreset, activeLambda, dataBounds]);
 
-  // Project loaded COD/CIF reference phases onto the active radiation wavelength via Bragg's law
-  const projectedCodPhases = useMemo(() => {
-    return loadedRefPhases.map((phase) => ({
-      phase,
-      projected: projectSticksToWavelength(
-        phase.peaks,
-        activeLambda,
-        Math.max(1, dataBounds.minX),
-        Math.min(175, dataBounds.maxX)
-      ),
-    }));
-  }, [loadedRefPhases, activeLambda, dataBounds]);
-
-  // Compute Peak Match Score (%) for every loaded COD/CIF reference phase against detected experimental peaks
-  const phaseMatchScores = useMemo<Record<string, PhaseMatchScore>>(() => {
-    const expTwoThetas = detectedPeaks.map((p) => p.twoTheta);
-    const scores: Record<string, PhaseMatchScore> = {};
-    for (const { phase, projected } of projectedCodPhases) {
-      scores[phase.id] = computePhaseMatchScore(
-        projected.map((s) => ({ twoTheta: s.twoTheta, intensity: s.intensity })),
-        expTwoThetas,
-        0.25
-      );
-    }
-    return scores;
-  }, [projectedCodPhases, detectedPeaks]);
-
-  // Helper: find nearest reference (hkl) from loaded COD phases (priority) or built-in preset sticks within ±0.30°
-  const matchNearestHkl = useMemo(() => {
-    const allSticks: Array<{ twoTheta: number; hkl: string; priority: number }> = [];
-    for (const { phase, projected } of projectedCodPhases) {
-      if (!phase.visible) continue;
-      for (const st of projected) {
-        if (st.intensity >= 5) {
-          allSticks.push({ twoTheta: st.twoTheta, hkl: st.hkl, priority: 2 });
-        }
-      }
-    }
-    if (primaryPreset) {
-      const cuLambda = RADIATION_WAVELENGTHS.Cu.lambdaAngstrom;
-      for (const st of primaryPreset.referenceSticks) {
-        const pos = convertTwoThetaWavelength(st.twoThetaCu, cuLambda, activeLambda);
-        if (pos !== null) {
-          allSticks.push({ twoTheta: pos, hkl: st.hkl, priority: 1 });
-        }
-      }
-    }
-
-    return (twoTheta: number, tolerance = 0.3): string | null => {
-      let bestHkl: string | null = null;
-      let bestScore = Infinity;
-      for (const st of allSticks) {
-        const diff = Math.abs(st.twoTheta - twoTheta);
-        if (diff <= tolerance) {
-          // Slightly prefer user-loaded COD sticks if similarly close
-          const weighted = diff - (st.priority === 2 ? 0.03 : 0);
-          if (weighted < bestScore) {
-            bestScore = weighted;
-            bestHkl = st.hkl;
-          }
-        }
-      }
-      return bestHkl;
-    };
-  }, [projectedCodPhases, primaryPreset, activeLambda]);
-
   const codStickSeriesList = useMemo<PlotSeries[]>(() => {
     const out: PlotSeries[] = [];
     for (const { phase, projected } of projectedCodPhases) {
@@ -420,66 +209,6 @@ export const XrdModule: React.FC = () => {
     }
     return out;
   }, [projectedCodPhases]);
-
-  // Williamson-Hall analysis
-  const whResult = useMemo(
-    () => computeWilliamsonHall(whPeaks, activeLambda, shapeFactorK),
-    [whPeaks, activeLambda, shapeFactorK]
-  );
-
-  // Lattice Parameter Refinement using indexed peaks from W-H / Fitted Peaks table
-  const latticeRefinement = useMemo(
-    () => refineLatticeParameters(whPeaks, crystalSystem, activeLambda),
-    [whPeaks, crystalSystem, activeLambda]
-  );
-
-  // Peak Ratio & Texture candidate list (detected peaks labeled by 2theta and matched (hkl))
-  const ratioPeakOptions = useMemo(() => {
-    return detectedPeaks.map((pk, idx) => {
-      const hkl = matchNearestHkl(pk.twoTheta, 0.3);
-      return {
-        id: pk.id,
-        label: hkl ? `${pk.twoTheta.toFixed(2)}° ${hkl}` : `${pk.twoTheta.toFixed(2)}° (#${idx + 1})`,
-        hklLabel: hkl ?? undefined,
-        twoTheta: pk.twoTheta,
-        amplitude: pk.amplitude,
-        area: pk.area,
-        relIntensityPct: pk.relIntensityPct,
-      };
-    });
-  }, [detectedPeaks, matchNearestHkl]);
-
-  // Smart default selections for Peak A & Peak B (prefer (003)/(104) if present, else top-2 strongest)
-  const resolvedRatioIds = useMemo(() => {
-    if (ratioPeakOptions.length === 0) return { idA: '', idB: '' };
-    const validIds = new Set(ratioPeakOptions.map((o) => o.id));
-
-    const p003 = ratioPeakOptions.find((o) => {
-      const p = parseHklString(o.hklLabel);
-      return p && p.h === 0 && p.k === 0 && p.l === 3;
-    });
-    const p104 = ratioPeakOptions.find((o) => {
-      const p = parseHklString(o.hklLabel);
-      return p && p.h === 1 && p.k === 0 && p.l === 4;
-    });
-    const byStrength = [...ratioPeakOptions].sort((a, b) => b.amplitude - a.amplitude);
-
-    const defaultA = p003?.id ?? byStrength[0]?.id ?? '';
-    const defaultB = p104?.id ?? byStrength[1]?.id ?? byStrength[0]?.id ?? '';
-
-    const idA = ratioPeakAId && validIds.has(ratioPeakAId) ? ratioPeakAId : defaultA;
-    const idB = ratioPeakBId && validIds.has(ratioPeakBId) ? ratioPeakBId : defaultB;
-    return { idA, idB };
-  }, [ratioPeakOptions, ratioPeakAId, ratioPeakBId]);
-
-  const peakRatioResult = useMemo(() => {
-    const pkA = ratioPeakOptions.find((o) => o.id === resolvedRatioIds.idA) ?? null;
-    const pkB = ratioPeakOptions.find((o) => o.id === resolvedRatioIds.idB) ?? null;
-    return computePeakIntensityRatio(
-      pkA ? { amplitude: pkA.amplitude, area: pkA.area, label: pkA.hklLabel, twoTheta: pkA.twoTheta } : null,
-      pkB ? { amplitude: pkB.amplitude, area: pkB.area, label: pkB.hklLabel, twoTheta: pkB.twoTheta } : null
-    );
-  }, [ratioPeakOptions, resolvedRatioIds]);
 
   // Build SVG plot series
   const plotSeries = useMemo<PlotSeries[]>(() => {
@@ -903,85 +632,44 @@ export const XrdModule: React.FC = () => {
     );
   };
 
-  // Publish latest XRD summary KPIs to shared WorkspaceContext
-  useEffect(() => {
-    publishXrdKpis({
-      datasetName: primarySlot.label,
-      sourceType: primarySlot.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
-      radiationSource: activeRadLabel,
-      primaryTwoThetaDeg: peakAnalysis.valid ? peakAnalysis.twoTheta0 : null,
-      dSpacingAngstrom: peakAnalysis.valid ? peakAnalysis.dSpacing : null,
-      scherrerSizeNm: peakAnalysis.valid ? peakAnalysis.scherrerSizeNm : null,
-      whCrystalliteSizeNm: whResult.valid ? whResult.crystalliteSizeNm : null,
-      whMicrostrainPct:
-        whResult.valid && whResult.microstrain !== null ? whResult.microstrain * 100 : null,
-      latticeSystem: crystalSystem,
-      latticeA: latticeRefinement.valid ? latticeRefinement.a : null,
-      latticeB: latticeRefinement.valid ? latticeRefinement.b : null,
-      latticeC: latticeRefinement.valid ? latticeRefinement.c : null,
-      cellVolumeA3: latticeRefinement.valid ? latticeRefinement.volume : null,
-      cOverA: latticeRefinement.valid ? latticeRefinement.cOverA : null,
-      crystallinityIndexPct: crystallinity.valid ? crystallinity.ciPct : null,
-      activeCodReferences: loadedRefPhases
-        .filter((p) => p.visible)
-        .map((p) => (p.codId ? `${p.formula} (COD ${p.codId})` : p.name || p.formula)),
-    });
-  }, [
-    publishXrdKpis,
-    primarySlot.label,
-    primarySlot.presetId,
-    primarySlot.uploaded,
-    activeRadLabel,
-    activeLambda,
-    peakAnalysis,
-    whResult,
-    crystalSystem,
-    latticeRefinement,
-    crystallinity,
-    loadedRefPhases,
-  ]);
-
   const kpiItems: KpiItem[] = [
     {
       label: 'Peak Center (2θ₀)',
-      value: peakAnalysis.valid ? formatNum(peakAnalysis.twoTheta0, 2) : '—',
+      value: display.twoTheta0,
       unit: '°',
       detail:
         deconvPeakCount > 1 && deconvolution?.valid
-          ? `${deconvPeakCount}-Pk R² = ${formatNum(deconvolution.fitRSquared, 4)}`
+          ? `${deconvPeakCount}-Pk R² = ${display.deconvR2}`
           : peakAnalysis.valid
-          ? `Fit R² = ${formatNum(peakAnalysis.fitRSquared, 4)}`
+          ? `Fit R² = ${display.fitR2}`
           : undefined,
       tone: 'accent',
     },
     {
       label: 'd-Spacing',
-      value: peakAnalysis.valid ? formatNum(peakAnalysis.dSpacing, 4) : '—',
+      value: display.dSpacing,
       unit: 'Å',
-      detail: `λ = ${activeLambda.toFixed(4)} Å`,
+      detail: `λ = ${formatFixed(activeLambda, 4)} Å`,
     },
     {
-      label: 'Observed FWHM (β_obs)',
-      value: peakAnalysis.valid ? formatNum(peakAnalysis.fwhmObs, 3) : '—',
+      label: 'Fit FWHM (β_obs)',
+      value: display.fwhmObs,
       unit: '°',
       detail:
         peakAnalysis.fwhmCorr !== null
-          ? `β_corr = ${formatNum(peakAnalysis.fwhmCorr, 3)}°`
-          : `β_inst = ${betaInst.toFixed(2)}°`,
+          ? `β_corr = ${display.fwhmCorr}°`
+          : `β_inst = ${formatFixed(betaInst, 2)}°`,
     },
     {
       label: 'Scherrer Size (D)',
-      value:
-        peakAnalysis.scherrerSizeNm !== null
-          ? formatNum(peakAnalysis.scherrerSizeNm, 1)
-          : '—',
+      value: display.scherrerSize,
       unit: 'nm',
-      detail: `K = ${shapeFactorK.toFixed(2)} · ${corrMode === 'gaussian' ? 'Gauss' : 'Linear'}`,
+      detail: `K = ${formatFixed(shapeFactorK, 2)} · ${corrMode === 'gaussian' ? 'Gauss' : 'Linear'}`,
       tone: peakAnalysis.scherrerSizeNm !== null ? 'good' : 'warn',
     },
     {
       label: 'Crystallinity Index',
-      value: crystallinity.valid ? formatNum(crystallinity.ciPct, 1) : '—',
+      value: display.crystallinityIndex,
       unit: '%',
       detail: 'A_cryst / A_total',
       tone: crystallinity.ciPct >= 65 ? 'good' : 'default',
@@ -1226,7 +914,7 @@ export const XrdModule: React.FC = () => {
             setDockTab('wh');
           }}
           disabled={!peakAnalysis.valid || peakAnalysis.fwhmCorr === null}
-          className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors"
+          className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors"
         >
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Add Fitted Peak to W-H Table</span>
@@ -1427,24 +1115,24 @@ export const XrdModule: React.FC = () => {
       label: 'Peak Fit & Ratios',
       flush: true,
       content: (
-        <div className="divide-y divide-[#E4E4E0]">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden divide-y divide-[var(--border-hairline)]">
           {deconvPeakCount > 1 && deconvolution?.valid && (
-            <section data-testid="xrd-deconv-table">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
+            <section data-testid="xrd-deconv-table" className="shrink-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
                 <div>
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                     Multi-Peak Deconvolution ({deconvPeakCount} Components)
                   </h3>
-                  <p className="text-[11px] font-mono text-[#575753]">
+                  <p className="text-[11px] font-mono text-[var(--ink-secondary)]">
                     Levenberg-Marquardt decomposition · [{peakMin.toFixed(2)}°, {peakMax.toFixed(2)}°]
                   </p>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#575753]">
+                <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
                   <span>
-                    R² = <strong className="text-[#141413]">{deconvolution.fitRSquared.toFixed(5)}</strong>
+                    R² = <strong className="text-[var(--ink-primary)]">{display.deconvR2}</strong>
                   </span>
                   <span>
-                    RMSE = <strong className="text-[#141413]">{deconvolution.rmseIntensity.toFixed(2)}</strong>
+                    RMSE = <strong className="text-[var(--ink-primary)]">{formatFixed(deconvolution.rmseIntensity, 2)}</strong>
                   </span>
                 </div>
               </div>
@@ -1452,7 +1140,7 @@ export const XrdModule: React.FC = () => {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753] bg-white">
+                    <tr className="border-b border-[var(--border-hairline)] text-[10.5px] tracking-[0.02em] text-[var(--ink-secondary)] bg-[var(--bg-canvas)]">
                       <th className="py-1.5 pl-4 pr-2 font-medium">Component</th>
                       <th className="py-1.5 px-2 font-medium text-right">2θ₀ (°)</th>
                       <th className="py-1.5 px-2 font-medium text-right">d (Å)</th>
@@ -1462,9 +1150,9 @@ export const XrdModule: React.FC = () => {
                       <th className="py-1.5 pl-2 pr-4 font-medium text-right">% Area</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums text-[#141413]">
+                  <tbody className="divide-y divide-[var(--border-hairline)] font-mono text-xs tabular-nums text-[var(--ink-primary)]">
                     {deconvolution.components.map((comp, idx) => (
-                      <tr key={comp.index} className="hover:bg-[#FAFAF9]">
+                      <tr key={comp.index} className="hover:bg-[var(--bg-subtle)]">
                         <td className="py-1.5 pl-4 pr-2 font-sans font-medium flex items-center gap-2">
                           <span
                             className="w-2.5 h-2.5 rounded-xs shrink-0"
@@ -1478,7 +1166,7 @@ export const XrdModule: React.FC = () => {
                         <td className="py-1.5 px-2 text-right">{comp.twoTheta0.toFixed(3)}</td>
                         <td className="py-1.5 px-2 text-right">{comp.dSpacing.toFixed(4)}</td>
                         <td className="py-1.5 px-2 text-right">{comp.fwhmObs.toFixed(3)}</td>
-                        <td className="py-1.5 px-2 text-right text-[#575753]">
+                        <td className="py-1.5 px-2 text-right text-[var(--ink-secondary)]">
                           {comp.eta.toFixed(2)}
                         </td>
                         <td className="py-1.5 px-2 text-right">{comp.area.toFixed(1)}</td>
@@ -1493,15 +1181,15 @@ export const XrdModule: React.FC = () => {
             </section>
           )}
 
-          <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0]">
+          <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-hairline)] overflow-hidden">
             {/* Detected Peaks Quick-Snap Table */}
-            <div className="xl:col-span-7 min-w-0">
-              <div className="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#FAFAF9] border-b border-[#E4E4E0]">
-                <div>
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+            <div className="xl:col-span-7 min-w-0 flex flex-col min-h-0 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-4 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                     Detected Reflections ({detectedPeaks.length})
                   </h3>
-                  <p className="text-[11px] text-[#575753]">
+                  <p className="text-[11px] text-[var(--ink-secondary)] truncate">
                     Click any row to snap the peak fit window · Prominence ≥ {prominencePct}%
                   </p>
                 </div>
@@ -1509,7 +1197,7 @@ export const XrdModule: React.FC = () => {
                   type="button"
                   onClick={handleSendAllDetectedToWh}
                   disabled={detectedPeaks.length === 0}
-                  className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
                 >
                   <ListPlus className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Send All to W-H</span>
@@ -1523,77 +1211,94 @@ export const XrdModule: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="max-h-56 overflow-y-auto" data-testid="detected-peaks-table">
-                  <table className="w-full text-left border-collapse">
-                    <thead className="sticky top-0 bg-white border-b border-[#E4E4E0] text-[10.5px] tracking-[0.02em] text-[#575753]">
-                      <tr>
-                        <th className="py-1.5 pl-4 pr-2 font-medium">2θ (°)</th>
-                        <th className="py-1.5 px-2 font-medium text-right">d (Å)</th>
-                        <th className="py-1.5 px-2 font-medium text-right">Rel. I</th>
-                        <th className="py-1.5 px-2 font-medium text-right">FWHM (°)</th>
-                        <th className="py-1.5 pl-2 pr-4 font-medium text-right">Ref. Match</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums">
-                      {detectedPeaks.map((pk) => {
-                        const isActive =
-                          Math.abs(pk.windowMin - peakMin) < 0.08 &&
-                          Math.abs(pk.windowMax - peakMax) < 0.08;
-                        const matchedHkl = matchNearestHkl(pk.twoTheta, 0.3);
-                        return (
-                          <tr
-                            key={pk.id}
-                            onClick={() => {
-                              setPeakMin(pk.windowMin);
-                              setPeakMax(pk.windowMax);
-                            }}
-                            className={`cursor-pointer transition-colors ${
-                              isActive
-                                ? 'bg-[#EFEFEC] text-[#141413] font-semibold'
-                                : 'hover:bg-[#FAFAF9] text-[#141413]'
-                            }`}
-                            title={`Snap Peak Fit Window to [${pk.windowMin.toFixed(2)}°, ${pk.windowMax.toFixed(2)}°]`}
-                          >
-                            <td className="py-1.5 pl-4 pr-2">{pk.twoTheta.toFixed(2)}</td>
-                            <td className="py-1.5 px-2 text-right text-[#575753]">
-                              {Number.isFinite(pk.dSpacing) ? pk.dSpacing.toFixed(4) : '—'}
-                            </td>
-                            <td className="py-1.5 px-2 text-right">
-                              {pk.relIntensityPct.toFixed(0)}%
-                            </td>
-                            <td className="py-1.5 px-2 text-right">
-                              {Number.isFinite(pk.fwhmObs) ? pk.fwhmObs.toFixed(3) : '—'}
-                            </td>
-                            <td className="py-1.5 pl-2 pr-4 text-right text-[#575753]">
-                              {matchedHkl ?? '—'}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  testId="detected-peaks-table"
+                  rows={detectedPeaks}
+                  rowKey={(pk) => pk.id}
+                  isRowActive={(pk) =>
+                    Math.abs(pk.windowMin - peakMin) < 0.08 &&
+                    Math.abs(pk.windowMax - peakMax) < 0.08
+                  }
+                  onRowClick={(pk) => {
+                    setPeakMin(pk.windowMin);
+                    setPeakMax(pk.windowMax);
+                  }}
+                  columns={[
+                    {
+                      key: 'twoTheta',
+                      header: '2θ (°)',
+                      mono: true,
+                      render: (pk) => (
+                        <span
+                          title={`Snap Peak Fit Window to [${pk.windowMin.toFixed(2)}°, ${pk.windowMax.toFixed(2)}°]`}
+                          className="text-[var(--ink-primary)]"
+                        >
+                          {pk.twoTheta.toFixed(2)}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'dSpacing',
+                      header: 'd (Å)',
+                      align: 'right',
+                      mono: true,
+                      render: (pk) => (
+                        <span className="text-[var(--ink-secondary)]">
+                          {Number.isFinite(pk.dSpacing) ? pk.dSpacing.toFixed(4) : '—'}
+                        </span>
+                      ),
+                    },
+                    {
+                      key: 'relI',
+                      header: 'Rel. I',
+                      align: 'right',
+                      mono: true,
+                      render: (pk) => `${pk.relIntensityPct.toFixed(0)}%`,
+                    },
+                    {
+                      key: 'fwhm',
+                      header: 'Est. FWHM (°)',
+                      headerTitle:
+                        'Quick adaptive-window half-maximum estimate for peak detection; click a row to snap the active Peak Fit window for exact profile FWHM & Scherrer D.',
+                      align: 'right',
+                      mono: true,
+                      render: (pk) =>
+                        Number.isFinite(pk.fwhmObs) ? pk.fwhmObs.toFixed(3) : '—',
+                    },
+                    {
+                      key: 'refMatch',
+                      header: 'Ref. Match',
+                      align: 'right',
+                      mono: true,
+                      render: (pk) => (
+                        <span className="text-[var(--ink-secondary)]">
+                          {matchNearestHkl(pk.twoTheta, 0.3) ?? '—'}
+                        </span>
+                      ),
+                    },
+                  ]}
+                />
               )}
             </div>
 
             {/* Peak Ratio & Texture Pane (seamless edge-to-edge) */}
             <div
-              className="xl:col-span-5 p-4 space-y-3 bg-white"
+              className="xl:col-span-5 min-h-0 overflow-y-auto p-4 space-y-3 bg-[var(--bg-canvas)]"
               data-testid="peak-ratio-widget"
             >
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                 Peak Ratio &amp; Texture (I_A / I_B)
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="block">
-                  <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
+                  <span className="block text-[10px] uppercase tracking-wider text-[var(--ink-muted)] mb-1">
                     Peak A
                   </span>
                   <select
                     aria-label="Peak A for intensity ratio"
                     value={resolvedRatioIds.idA}
                     onChange={(e) => setRatioPeakAId(e.target.value)}
-                    className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+                    className="w-full h-7 px-2 text-xs font-mono bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
                   >
                     {ratioPeakOptions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1603,14 +1308,14 @@ export const XrdModule: React.FC = () => {
                   </select>
                 </label>
                 <label className="block">
-                  <span className="block text-[10px] uppercase tracking-wider text-[#8A8A84] mb-1">
+                  <span className="block text-[10px] uppercase tracking-wider text-[var(--ink-muted)] mb-1">
                     Peak B
                   </span>
                   <select
                     aria-label="Peak B for intensity ratio"
                     value={resolvedRatioIds.idB}
                     onChange={(e) => setRatioPeakBId(e.target.value)}
-                    className="w-full h-7 px-2 text-xs font-mono bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+                    className="w-full h-7 px-2 text-xs font-mono bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
                   >
                     {ratioPeakOptions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1622,28 +1327,28 @@ export const XrdModule: React.FC = () => {
               </div>
 
               {peakRatioResult.valid && (
-                <div className="grid grid-cols-2 divide-x divide-[#E4E4E0] border-y border-[#E4E4E0] py-2.5 font-mono tabular-nums">
+                <div className="grid grid-cols-2 divide-x divide-[var(--border-hairline)] border-y border-[var(--border-hairline)] py-2.5 font-mono tabular-nums">
                   <div className="pr-3">
-                    <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
+                    <div className="text-[10px] font-sans uppercase tracking-wider text-[var(--ink-muted)]">
                       Height I_A / I_B
                     </div>
-                    <div className="text-base font-semibold text-[#141413] mt-0.5">
-                      {formatNum(peakRatioResult.heightRatio, 3)}
+                    <div className="text-base font-semibold text-[var(--ink-primary)] mt-0.5">
+                      {formatFixed(peakRatioResult.heightRatio, 3)}
                     </div>
                   </div>
                   <div className="pl-3">
-                    <div className="text-[10px] font-sans uppercase tracking-wider text-[#8A8A84]">
+                    <div className="text-[10px] font-sans uppercase tracking-wider text-[var(--ink-muted)]">
                       Area A_A / A_B
                     </div>
-                    <div className="text-base font-semibold text-[#141413] mt-0.5">
-                      {formatNum(peakRatioResult.areaRatio, 3)}
+                    <div className="text-base font-semibold text-[var(--ink-primary)] mt-0.5">
+                      {formatFixed(peakRatioResult.areaRatio, 3)}
                     </div>
                   </div>
                 </div>
               )}
 
               {peakRatioResult.isLayered003To104 && (
-                <p className="text-[11px] leading-snug text-[#575753]">
+                <p className="text-[11px] leading-snug text-[var(--ink-secondary)]">
                   I(003)/I(104) &gt; 1.2 indicates low cation mixing in layered R-3m oxides.
                 </p>
               )}
@@ -1775,11 +1480,11 @@ export const XrdModule: React.FC = () => {
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                           {whResult.microstrainPercent !== null
-                            ? `${whResult.microstrainPercent.toFixed(3)}%`
+                            ? `${display.whMicrostrain}%`
                             : '—'}
                         </div>
                         <div className="font-mono text-[10px] text-[#8A8A84]">
-                          slope = {formatNum(whResult.microstrain, 5)}
+                          slope = {formatFixed(whResult.microstrain, 5)}
                         </div>
                       </div>
                       <div className="px-3 py-2">
@@ -1788,11 +1493,11 @@ export const XrdModule: React.FC = () => {
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                           {whResult.crystalliteSizeNm !== null
-                            ? `${whResult.crystalliteSizeNm.toFixed(1)} nm`
+                            ? `${display.whCrystalliteSize} nm`
                             : 'Intercept ≤ 0'}
                         </div>
                         <div className="font-mono text-[10px] text-[#8A8A84]">
-                          int = {formatNum(whResult.intercept, 5)}
+                          int = {formatFixed(whResult.intercept, 5)}
                         </div>
                       </div>
                       <div className="px-3 py-2">
@@ -1800,7 +1505,7 @@ export const XrdModule: React.FC = () => {
                           Linearity (R²)
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
-                          {formatNum(whResult.rSquared, 4)}
+                          {formatR2(whResult.rSquared)}
                         </div>
                         <div className="font-mono text-[10px] text-[#8A8A84]">
                           n = {whPeaks.length} reflections
@@ -1973,78 +1678,85 @@ export const XrdModule: React.FC = () => {
     >
       <KpiStrip items={kpiItems} />
 
-      {((!peakAnalysis.valid && peakAnalysis.error) ||
-        (peakAnalysis.valid && peakAnalysis.warning && deconvPeakCount === 1) ||
-        (deconvPeakCount > 1 && deconvolution && !deconvolution.valid && deconvolution.error)) && (
-        <div className="px-4 pt-2.5 space-y-1.5">
-          {!peakAnalysis.valid && peakAnalysis.error && (
-            <InlineNotice tone="error" title="Peak Window" message={peakAnalysis.error} />
-          )}
-          {peakAnalysis.valid && peakAnalysis.warning && deconvPeakCount === 1 && (
-            <InlineNotice tone="warning" title="Resolution Limit" message={peakAnalysis.warning} />
-          )}
-          {deconvPeakCount > 1 && deconvolution && !deconvolution.valid && deconvolution.error && (
-            <InlineNotice tone="warning" title="Deconvolution" message={deconvolution.error} />
-          )}
-        </div>
-      )}
+      <SplitPane
+        storageKey="xrd"
+        top={
+          <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+            {((!peakAnalysis.valid && peakAnalysis.error) ||
+              (peakAnalysis.valid && peakAnalysis.warning && deconvPeakCount === 1) ||
+              (deconvPeakCount > 1 && deconvolution && !deconvolution.valid && deconvolution.error)) && (
+              <div className="px-4 pt-2 space-y-1.5 shrink-0">
+                {!peakAnalysis.valid && peakAnalysis.error && (
+                  <InlineNotice tone="error" title="Peak Window" message={peakAnalysis.error} />
+                )}
+                {peakAnalysis.valid && peakAnalysis.warning && deconvPeakCount === 1 && (
+                  <InlineNotice tone="warning" title="Resolution Limit" message={peakAnalysis.warning} />
+                )}
+                {deconvPeakCount > 1 && deconvolution && !deconvolution.valid && deconvolution.error && (
+                  <InlineNotice tone="warning" title="Deconvolution" message={deconvolution.error} />
+                )}
+              </div>
+            )}
 
-      <div className="bg-white">
-        <ScientificPlot
-          frameless
-          title="Powder X-Ray Diffraction Pattern"
-          subtitle={`${primarySlot.label} · ${activeRadLabel}${
-            sgWindow > 0 ? ` · SG ${sgWindow}-pt` : ''
-          }${stripKAlpha2 ? ' · Kα₂ stripped' : ''}`}
-          xLabel={`2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`}
-          yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
-          series={plotSeries}
-          height={425}
-          defaultYDomain={primaryYDomain}
-          highlightRange={
-            peakMax > peakMin
-              ? { min: peakMin, max: peakMax, label: 'Peak Fit Window' }
-              : undefined
-          }
-          onRangeSelect={(lo, hi) => {
-            setPeakMin(Math.max(dataBounds.minX, lo));
-            setPeakMax(Math.min(dataBounds.maxX, hi));
-          }}
-          rangeSelectLabel="Select Fit Window"
-          formatCrosshairX={(twoTheta) => {
-            const d = computeDSpacing(twoTheta, activeLambda);
-            return `2θ = ${twoTheta.toFixed(2)}° · d = ${d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'} Å`;
-          }}
-          guideLines={
-            deconvPeakCount > 1 && deconvolution?.valid
-              ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
-              : []
-          }
-          annotations={
-            deconvPeakCount === 1 && peakAnalysis.valid
-              ? [
-                  {
-                    x: peakAnalysis.twoTheta0,
-                    y:
-                      (peakAnalysis.baselineLeft.y + peakAnalysis.baselineRight.y) / 2 +
-                      peakAnalysis.amplitude,
-                    label: `2θ₀ = ${peakAnalysis.twoTheta0.toFixed(2)}°`,
-                    color: '#C81E1E',
-                  },
-                ]
-              : []
-          }
-          svgFilename={`phaselab_xrd_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
-          csvExport={csvExport}
-          testId="xrd-primary-plot"
-        />
-      </div>
-
-      <AnalysisDock
-        tabs={dockTabs}
-        activeTabId={dockTab}
-        onChangeTab={(id) => setDockTab(id as 'fit' | 'wh' | 'lattice' | 'equations')}
-        ariaLabel="XRD secondary analysis views"
+            <ScientificPlot
+              frameless
+              fillHeight
+              title="Powder X-Ray Diffraction Pattern"
+              subtitle={`${primarySlot.label} · ${activeRadLabel}${
+                sgWindow > 0 ? ` · SG ${sgWindow}-pt` : ''
+              }${stripKAlpha2 ? ' · Kα₂ stripped' : ''}`}
+              xLabel={`2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`}
+              yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
+              series={plotSeries}
+              height={425}
+              defaultYDomain={primaryYDomain}
+              highlightRange={
+                peakMax > peakMin
+                  ? { min: peakMin, max: peakMax, label: 'Peak Fit Window' }
+                  : undefined
+              }
+              onRangeSelect={(lo, hi) => {
+                setPeakMin(Math.max(dataBounds.minX, lo));
+                setPeakMax(Math.min(dataBounds.maxX, hi));
+              }}
+              rangeSelectLabel="Select Fit Window"
+              formatCrosshairX={(twoTheta) => {
+                const d = computeDSpacing(twoTheta, activeLambda);
+                return `2θ = ${twoTheta.toFixed(2)}° · d = ${d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'} Å`;
+              }}
+              guideLines={
+                deconvPeakCount > 1 && deconvolution?.valid
+                  ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
+                  : []
+              }
+              annotations={
+                deconvPeakCount === 1 && peakAnalysis.valid
+                  ? [
+                      {
+                        x: peakAnalysis.twoTheta0,
+                        y:
+                          (peakAnalysis.baselineLeft.y + peakAnalysis.baselineRight.y) / 2 +
+                          peakAnalysis.amplitude,
+                        label: `2θ₀ = ${peakAnalysis.twoTheta0.toFixed(2)}°`,
+                        color: '#C81E1E',
+                      },
+                    ]
+                  : []
+              }
+              svgFilename={`phaselab_xrd_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+              csvExport={csvExport}
+              testId="xrd-primary-plot"
+            />
+          </div>
+        }
+        bottom={
+          <AnalysisDock
+            tabs={dockTabs}
+            activeTabId={dockTab}
+            onChangeTab={(id) => setDockTab(id as 'fit' | 'wh' | 'lattice' | 'equations')}
+            ariaLabel="XRD secondary analysis views"
+          />
+        }
       />
     </ModuleWorkbench>
   );

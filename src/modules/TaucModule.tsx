@@ -4,7 +4,6 @@ import { TAUC_PRESETS } from '../data/presets';
 import {
   TAUC_TRANSITIONS,
   analyzeTaucPlot,
-  analyzeUrbachTail,
   autoDetectTaucEdge,
   suggestUrbachWindow,
   type ExtrapolationMode,
@@ -12,7 +11,8 @@ import {
   type TaucSmoothWindow,
   type TaucTransitionType,
 } from '../math/tauc';
-import { formatNum, type Point2D } from '../math/regression';
+import type { Point2D } from '../math/regression';
+import { formatFixed, formatR2, formatSignedDelta } from '../utils/formatters';
 import {
   ScientificPlot,
   type PlotAnnotation,
@@ -34,6 +34,7 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
+import { DataTable, NumberField, SplitPane } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonOpticalSample, OpticalViewMode } from '../utils/workspace';
@@ -54,8 +55,7 @@ function inputModeLabel(mode: OpticalInputMode): string {
 }
 
 export const TaucModule: React.FC = () => {
-  const initial = TAUC_PRESETS[0];
-  const { modules, setTaucState, publishTaucKpis } = useWorkspace();
+  const { modules, derived, setTaucState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const taucState = modules.tauc;
   const {
@@ -105,59 +105,18 @@ export const TaucModule: React.FC = () => {
     }));
   const setComparePresetPick = (v: string) => setTaucState((p) => ({ ...p, comparePresetPick: v }));
 
-  const activePreset = TAUC_PRESETS.find((p) => p.id === presetId) ?? null;
-  const rawPoints = uploaded ? uploaded.points : activePreset?.points ?? initial.points;
-  const activeName = uploaded
-    ? uploaded.fileName.replace(/\.[^.]+$/, '')
-    : activePreset?.shortName ?? initial.shortName;
-  const activeFullName = uploaded
-    ? uploaded.fileName.replace(/\.[^.]+$/, '')
-    : activePreset?.name ?? initial.name;
-
-  const analysis = useMemo(
-    () =>
-      analyzeTaucPlot(rawPoints, inputMode, transition, hvMin, hvMax, {
-        smoothWindow,
-        extrapolationMode,
-        baselineWindowEv: [baseMin, baseMax],
-      }),
-    [rawPoints, inputMode, transition, hvMin, hvMax, smoothWindow, extrapolationMode, baseMin, baseMax]
-  );
-
-  const urbach = useMemo(
-    () => analyzeUrbachTail(analysis.points, urbachMin, urbachMax),
-    [analysis.points, urbachMin, urbachMax]
-  );
-
-  const energyBounds = useMemo(() => {
-    if (analysis.points.length < 2) return { min: 1.0, max: 5.5 };
-    const hvs = analysis.points.map((p) => p.hv);
-    return {
-      min: Number((Math.floor(Math.min(...hvs) * 10) / 10).toFixed(2)),
-      max: Number((Math.ceil(Math.max(...hvs) * 10) / 10).toFixed(2)),
-    };
-  }, [analysis.points]);
-
-  // Analyze each comparison sample
-  const comparisonAnalyses = useMemo(
-    () =>
-      comparisons.map((sample) => {
-        const res = analyzeTaucPlot(
-          sample.points,
-          sample.inputMode,
-          sample.transition,
-          sample.windowEv[0],
-          sample.windowEv[1],
-          {
-            smoothWindow,
-            extrapolationMode,
-            baselineWindowEv: sample.baselineWindowEv,
-          }
-        );
-        return { sample, res };
-      }),
-    [comparisons, smoothWindow, extrapolationMode]
-  );
+  const {
+    activePreset,
+    rawPoints,
+    activeName,
+    activeFullName,
+    analysis,
+    urbach,
+    energyBounds,
+    comparisonAnalyses,
+    opticalLogLabel,
+    display,
+  } = derived.tauc;
 
   const syncUrbachToDataset = (
     pts: Point2D[],
@@ -406,10 +365,7 @@ export const TaucModule: React.FC = () => {
     const list: PlotSeries[] = [
       {
         id: 'urbach-data',
-        label:
-          inputMode === 'absorbance' || inputMode === 'transmittance-pct'
-            ? 'ln(A)'
-            : 'ln(F(R))',
+        label: opticalLogLabel,
         points: urbach.points.map((p) => ({ x: p.hv, y: p.lnAlpha })),
         color: '#1E3A5F',
         type: 'line',
@@ -419,7 +375,7 @@ export const TaucModule: React.FC = () => {
     if (urbach.valid && urbach.fitLine.length === 2) {
       list.push({
         id: 'urbach-fit',
-        label: `Urbach Fit (Eu = ${urbach.urbachEnergyMev!.toFixed(1)} meV)`,
+        label: `Urbach Fit (Eu = ${display.urbachEnergyMev} meV)`,
         points: urbach.fitLine,
         color: '#C81E1E',
         type: 'line',
@@ -428,7 +384,7 @@ export const TaucModule: React.FC = () => {
       });
     }
     return list;
-  }, [urbach, inputMode]);
+  }, [urbach, opticalLogLabel, display.urbachEnergyMev]);
 
   const taucShadedBands = useMemo<PlotShadedBand[]>(() => {
     if (extrapolationMode !== 'makula' || baseMax <= baseMin) return [];
@@ -474,42 +430,17 @@ export const TaucModule: React.FC = () => {
     return [-maxY * 0.09, maxY * 1.12];
   }, [analysis.points, comparisonAnalyses]);
 
-  // Publish latest UV-Vis / Tauc summary KPIs to shared WorkspaceContext
-  useEffect(() => {
-    const tMeta = TAUC_TRANSITIONS[transition];
-    publishTaucKpis({
-      datasetName: activeName,
-      sourceType: presetId && !uploaded ? 'preset' : 'uploaded',
-      transitionLabel: `${tMeta.shortLabel} (n = ${tMeta.formulaLabel})`,
-      extrapolationMethod:
-        extrapolationMode === 'makula' ? 'Makuła (2-Tangent)' : 'Standard (y = 0)',
-      bandGapEv: analysis.valid ? analysis.bandGapEv : null,
-      rSquared: analysis.valid ? analysis.rSquared : null,
-      absorptionOnsetNm: analysis.valid ? analysis.edgeWavelengthNm : null,
-      urbachEnergyMev: urbach.valid ? urbach.urbachEnergyMev : null,
-    });
-  }, [
-    publishTaucKpis,
-    activeName,
-    presetId,
-    uploaded,
-    transition,
-    extrapolationMode,
-    analysis,
-    urbach,
-  ]);
-
   const kpiItems: KpiItem[] = [
     {
       label: 'Band Gap (Eg)',
-      value: analysis.valid ? formatNum(analysis.bandGapEv, 2) : '—',
+      value: display.bandGapEv,
       unit: 'eV',
       detail: `${TAUC_TRANSITIONS[transition].shortLabel} · n = ${TAUC_TRANSITIONS[transition].formulaLabel}`,
       tone: analysis.valid ? 'accent' : 'warn',
     },
     {
       label: 'Method / Fit R²',
-      value: analysis.rSquared !== null ? formatNum(analysis.rSquared, 4) : '—',
+      value: display.rSquared,
       detail:
         extrapolationMode === 'makula'
           ? `Makula 2-Tangent · ${analysis.fitCount}+${analysis.baselineFitCount} pts`
@@ -523,16 +454,24 @@ export const TaucModule: React.FC = () => {
     },
     {
       label: 'Absorption Onset',
-      value: analysis.valid ? formatNum(analysis.edgeWavelengthNm, 1) : '—',
+      value: display.absorptionOnsetNm,
       unit: 'nm',
       detail: 'λ = 1239.84 / Eg',
     },
     {
       label: 'Urbach Energy (Eu)',
-      value: urbach.valid ? formatNum(urbach.urbachEnergyMev, 1) : '—',
+      value: display.urbachEnergyMev,
       unit: 'meV',
-      detail: urbach.rSquared !== null ? `R² = ${urbach.rSquared.toFixed(4)}` : 'Sub-bandgap tail',
-      tone: urbach.valid && urbach.rSquared !== null && urbach.rSquared >= 0.96 ? 'good' : 'default',
+      detail: urbach.exceedsBandGap
+        ? 'Window ≥ Eg — adjust below Eg'
+        : urbach.rSquared !== null
+        ? `R² = ${display.urbachRSquared}`
+        : 'Sub-bandgap tail',
+      tone: urbach.exceedsBandGap
+        ? 'warn'
+        : urbach.valid && urbach.rSquared !== null && urbach.rSquared >= 0.96
+        ? 'good'
+        : 'default',
     },
   ];
 
@@ -850,54 +789,55 @@ export const TaucModule: React.FC = () => {
     {
       id: 'urbach',
       label: 'Urbach Tail',
+      flush: true,
       content: (
-        <div data-testid="urbach-card" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAFAF9] border border-[#E4E4E0] rounded px-3 py-2 text-xs">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-              <span className="text-[11px] font-semibold text-[#575753]">
+        <div
+          data-testid="urbach-card"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] px-4 py-1.5 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
                 Urbach Window (hν &lt; Eg)
               </span>
-              <label className="inline-flex items-center gap-1.5">
-                <span className="text-[#575753]">Min</span>
-                <input
-                  type="number"
-                  aria-label="Urbach min eV"
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[var(--ink-secondary)]">Min</span>
+                <NumberField
+                  ariaLabel="Urbach min eV"
                   step={0.02}
+                  unit="eV"
+                  widthClass="w-24"
                   value={Number(urbachMin.toFixed(2))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
+                  onChange={(v) => {
                     if (Number.isFinite(v)) setUrbachMin(v);
                   }}
-                  className="w-20 h-7 px-2 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 />
-                <span className="font-mono text-[#8A8A84]">eV</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5">
-                <span className="text-[#575753]">Max</span>
-                <input
-                  type="number"
-                  aria-label="Urbach max eV"
+              </div>
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[var(--ink-secondary)]">Max</span>
+                <NumberField
+                  ariaLabel="Urbach max eV"
                   step={0.02}
+                  unit="eV"
+                  widthClass="w-24"
+                  invalid={urbach.exceedsBandGap}
                   value={Number(urbachMax.toFixed(2))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
+                  onChange={(v) => {
                     if (Number.isFinite(v)) setUrbachMax(v);
                   }}
-                  className="w-20 h-7 px-2 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 />
-                <span className="font-mono text-[#8A8A84]">eV</span>
-              </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
-              <span className="text-[#141413] tabular-nums">
+              <span className="text-[var(--ink-primary)] tabular-nums">
                 Eu ={' '}
                 <strong>
-                  {urbach.valid ? `${urbach.urbachEnergyMev!.toFixed(1)} meV` : '—'}
+                  {urbach.valid ? `${display.urbachEnergyMev} meV` : '—'}
                 </strong>
               </span>
-              <span className="text-[#575753] tabular-nums">
-                R² = {urbach.rSquared !== null ? urbach.rSquared.toFixed(4) : '—'} ({urbach.fitCount} pts)
+              <span className="text-[var(--ink-secondary)] tabular-nums">
+                R² = {display.urbachRSquared} ({urbach.fitCount} pts)
               </span>
               <button
                 type="button"
@@ -906,26 +846,32 @@ export const TaucModule: React.FC = () => {
                   setUrbachMin(lo);
                   setUrbachMax(hi);
                 }}
-                className="h-7 px-2.5 text-xs font-sans font-medium bg-white hover:bg-[#EFEFEC] text-[#141413] border border-[#D4D4CE] rounded transition-colors"
+                className="h-7 px-2.5 text-xs font-sans font-medium bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--ink-primary)] border border-[var(--border-control)] rounded-[var(--radius-control)] transition-colors"
               >
                 Auto-Sync Below Eg
               </button>
             </div>
           </div>
 
-          {!urbach.valid && urbach.error && (
-            <InlineNotice tone="warning" title="Urbach Fit" message={urbach.error} />
+          {((!urbach.valid && urbach.error) ||
+            (urbach.valid && urbach.exceedsBandGap && urbach.warning)) && (
+            <div className="px-4 pt-2 space-y-1.5 shrink-0">
+              {!urbach.valid && urbach.error && (
+                <InlineNotice tone="warning" title="Urbach Fit" message={urbach.error} />
+              )}
+              {urbach.valid && urbach.exceedsBandGap && urbach.warning && (
+                <InlineNotice tone="warning" title="Urbach Window" message={urbach.warning} />
+              )}
+            </div>
           )}
 
           <ScientificPlot
+            frameless
+            fillHeight
             title="Urbach Sub-Bandgap Tail"
-            subtitle={`${activeName} · ln(α) vs. hν · Eu = (1 / slope) × 1000`}
+            subtitle={`${activeName} · ${opticalLogLabel} vs. hν · Eu = (1 / slope) × 1000`}
             xLabel="Photon Energy hν (eV)"
-            yLabel={
-              inputMode === 'absorbance' || inputMode === 'transmittance-pct'
-                ? 'ln(A)'
-                : 'ln(F(R))'
-            }
+            yLabel={opticalLogLabel}
             series={urbachSeries}
             height={270}
             highlightRange={
@@ -964,93 +910,120 @@ export const TaucModule: React.FC = () => {
     {
       id: 'compare',
       label: `Sample Comparison (${comparisons.length + 1})`,
+      flush: true,
       content:
         comparisons.length > 0 ? (
-          <div data-testid="tauc-comparison-table" className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#141413]">
+          <div
+            data-testid="tauc-comparison-table"
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] text-xs shrink-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                 Multi-Sample Band Gap Comparison
               </span>
-              <span className="text-[11px] font-mono text-[#575753]">
+              <span className="text-[11px] font-mono text-[var(--ink-secondary)]">
                 ΔEg relative to {activeName}
               </span>
             </div>
-            <div className="overflow-x-auto border border-[#E4E4E0] rounded">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#FAFAF9] border-b border-[#E4E4E0] text-[10.5px] font-semibold tracking-[0.02em] text-[#575753]">
-                    <th className="py-2 px-3">Sample</th>
-                    <th className="py-2 px-3">Transition</th>
-                    <th className="py-2 px-3 text-right">Band Gap Eg (eV)</th>
-                    <th className="py-2 px-3 text-right">ΔEg (eV)</th>
-                    <th className="py-2 px-3 text-right">Onset λ (nm)</th>
-                    <th className="py-2 px-3 text-right">Fit R²</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E4E0] tabular-nums">
-                  <tr className="bg-[#FAFAF9]">
-                    <td className="py-2 px-3 font-medium text-[#141413]">
-                      <span className="inline-flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-[#1E3A5F]" />
-                        {activeName} (Primary)
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 text-[#575753]">{TAUC_TRANSITIONS[transition].shortLabel}</td>
-                    <td className="py-2 px-3 text-right font-mono font-semibold text-[#141413]">
-                      {analysis.bandGapEv !== null ? analysis.bandGapEv.toFixed(3) : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#8A8A84]">Ref</td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {analysis.edgeWavelengthNm !== null ? analysis.edgeWavelengthNm.toFixed(1) : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {analysis.rSquared !== null ? analysis.rSquared.toFixed(4) : '—'}
-                    </td>
-                  </tr>
-                  {comparisonAnalyses.map(({ sample, res }) => {
-                    const delta =
-                      res.bandGapEv !== null && analysis.bandGapEv !== null
-                        ? res.bandGapEv - analysis.bandGapEv
-                        : null;
-                    return (
-                      <tr key={sample.id} className="hover:bg-[#FAFAF9]">
-                        <td className="py-2 px-3 font-medium text-[#141413]">
-                          <span className="inline-flex items-center gap-2">
-                            <span
-                              className="w-2 h-2 rounded-full"
-                              style={{ backgroundColor: sample.color }}
-                            />
-                            {sample.name}
-                          </span>
-                        </td>
-                        <td className="py-2 px-3 text-[#575753]">
-                          {TAUC_TRANSITIONS[sample.transition].shortLabel}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono font-semibold text-[#141413]">
-                          {res.bandGapEv !== null ? res.bandGapEv.toFixed(3) : '—'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                          {delta !== null ? `${delta >= 0 ? '+' : ''}${delta.toFixed(3)}` : '—'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                          {res.edgeWavelengthNm !== null ? res.edgeWavelengthNm.toFixed(1) : '—'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                          {res.rSquared !== null ? res.rSquared.toFixed(4) : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              rows={[
+                {
+                  id: '__primary__',
+                  isPrimary: true,
+                  color: '#1E3A5F',
+                  name: `${activeName} (Primary)`,
+                  transitionLabel: TAUC_TRANSITIONS[transition].shortLabel,
+                  eg: display.bandGapEv,
+                  delta: 'Ref',
+                  onset: display.absorptionOnsetNm,
+                  r2: display.rSquared,
+                },
+                ...comparisonAnalyses.map(({ sample, res }) => {
+                  const delta =
+                    res.bandGapEv !== null && analysis.bandGapEv !== null
+                      ? res.bandGapEv - analysis.bandGapEv
+                      : null;
+                  return {
+                    id: sample.id,
+                    isPrimary: false,
+                    color: sample.color,
+                    name: sample.name,
+                    transitionLabel: TAUC_TRANSITIONS[sample.transition].shortLabel,
+                    eg: formatFixed(res.bandGapEv, 2),
+                    delta: formatSignedDelta(delta, 2),
+                    onset: formatFixed(res.edgeWavelengthNm, 1),
+                    r2: formatR2(res.rSquared),
+                  };
+                }),
+              ]}
+              rowKey={(r) => r.id}
+              isRowActive={(r) => r.isPrimary}
+              columns={[
+                {
+                  key: 'sample',
+                  header: 'Sample',
+                  render: (r) => (
+                    <span className="inline-flex items-center gap-2 font-medium text-[var(--ink-primary)]">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: r.color }}
+                      />
+                      {r.name}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'transition',
+                  header: 'Transition',
+                  render: (r) => (
+                    <span className="text-[var(--ink-secondary)]">{r.transitionLabel}</span>
+                  ),
+                },
+                {
+                  key: 'eg',
+                  header: 'Band Gap Eg (eV)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => (
+                    <span className="font-semibold text-[var(--ink-primary)]">{r.eg}</span>
+                  ),
+                },
+                {
+                  key: 'delta',
+                  header: 'ΔEg (eV)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => (
+                    <span className={r.isPrimary ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'}>
+                      {r.delta}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'onset',
+                  header: 'Onset λ (nm)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.onset,
+                },
+                {
+                  key: 'r2',
+                  header: 'Fit R²',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.r2,
+                },
+              ]}
+            />
           </div>
         ) : (
-          <InlineEmptyBar
-            message="No comparison samples loaded. Add a preset or upload a spectrum from the Compare tab in the left inspector to overlay Tauc tangents and compute ΔEg shifts."
-            actionLabel="Add Sample Preset"
-            onAction={handleAddComparisonPreset}
-          />
+          <div className="p-4">
+            <InlineEmptyBar
+              message="No comparison samples loaded. Add a preset or upload a spectrum from the Library & Compare tab in the left inspector to overlay Tauc tangents and compute ΔEg shifts."
+              actionLabel="Add Sample Preset"
+              onAction={handleAddComparisonPreset}
+            />
+          </div>
         ),
     },
     {
@@ -1102,134 +1075,143 @@ export const TaucModule: React.FC = () => {
       datasetHeader={datasetHeader}
       analyzeTabContent={analyzeTabContent}
       libraryTabContent={libraryTabContent}
-      libraryTabLabel="Compare"
       libraryBadgeCount={comparisons.length}
     >
       <KpiStrip items={kpiItems} />
 
-      {/* Compact Optical View Mode Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E4E4E0] bg-white px-4 py-1.5 shrink-0">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
-            View
-          </span>
-          <SegmentedControl
-            ariaLabel="Optical plot view mode"
-            autoWidth
-            value={viewMode}
-            onChange={setViewMode}
-            options={[
-              { value: 'tauc', label: 'Tauc Plot' },
-              { value: 'raw', label: 'Raw UV-Vis (λ nm)' },
-              { value: 'split', label: 'Split View' },
-            ]}
-          />
-        </div>
-        <div className="text-[11px] font-mono text-[#575753]">
-          {extrapolationMode === 'makula'
-            ? 'Makula: Eg = (b₂ − b₁) / (m₁ − m₂)'
-            : 'Standard: Eg = −b / m (y = 0)'}
-        </div>
-      </div>
+      <SplitPane
+        storageKey="tauc"
+        top={
+          <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+            {/* Compact Optical View Mode Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-4 py-1.5 shrink-0">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                  View
+                </span>
+                <SegmentedControl
+                  ariaLabel="Optical plot view mode"
+                  autoWidth
+                  value={viewMode}
+                  onChange={setViewMode}
+                  options={[
+                    { value: 'tauc', label: 'Tauc Plot' },
+                    { value: 'raw', label: 'Raw UV-Vis (λ nm)' },
+                    { value: 'split', label: 'Split View' },
+                  ]}
+                />
+              </div>
+              <div className="text-[11px] font-mono text-[var(--ink-secondary)]">
+                {extrapolationMode === 'makula'
+                  ? 'Makula: Eg = (b₂ − b₁) / (m₁ − m₂)'
+                  : 'Standard: Eg = −b / m (y = 0)'}
+              </div>
+            </div>
 
-      {((!analysis.valid && analysis.error) || analysis.skippedPoints > 0) && (
-        <div className="px-4 pt-2.5 space-y-2">
-          {!analysis.valid && analysis.error && (
-            <InlineNotice tone="error" title="Tauc Fit" message={analysis.error} />
-          )}
-          {analysis.skippedPoints > 0 && (
-            <InlineNotice
-              tone="info"
-              title="Filtered Points"
-              message={`Skipped ${analysis.skippedPoints} out-of-domain points (λ ≤ 0 or signal ≤ 0).`}
-            />
-          )}
-        </div>
-      )}
+            {((!analysis.valid && analysis.error) || analysis.skippedPoints > 0) && (
+              <div className="px-4 pt-2 space-y-1.5 shrink-0">
+                {!analysis.valid && analysis.error && (
+                  <InlineNotice tone="error" title="Tauc Fit" message={analysis.error} />
+                )}
+                {analysis.skippedPoints > 0 && (
+                  <InlineNotice
+                    tone="info"
+                    title="Filtered Points"
+                    message={`Skipped ${analysis.skippedPoints} out-of-domain points (λ ≤ 0 or signal ≤ 0).`}
+                  />
+                )}
+              </div>
+            )}
 
-      {/* Hero Primary Plot Area */}
-      <div
-        className={
-          viewMode === 'split'
-            ? 'grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0] bg-white shrink-0'
-            : 'bg-white shrink-0'
-        }
-      >
-        {(viewMode === 'tauc' || viewMode === 'split') && (
-          <ScientificPlot
-            frameless
-            title="Tauc Band Gap Analysis"
-            subtitle={`${activeName} · ${TAUC_TRANSITIONS[transition].label}`}
-            xLabel="Photon Energy hν (eV)"
-            yLabel={taucYAxisLabel}
-            series={taucPlotSeries}
-            height={viewMode === 'split' ? 385 : 410}
-            defaultYDomain={taucYDomain}
-            highlightRange={
-              hvMax > hvMin
-                ? {
-                    min: hvMin,
-                    max: hvMax,
-                    label: 'Absorption Edge',
-                    color: '#C81E1E',
+            {/* Hero Primary Plot Area */}
+            <div
+              className={
+                viewMode === 'split'
+                  ? 'flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-hairline)] bg-[var(--bg-canvas)] overflow-hidden'
+                  : 'flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden'
+              }
+            >
+              {(viewMode === 'tauc' || viewMode === 'split') && (
+                <ScientificPlot
+                  frameless
+                  fillHeight
+                  title="Tauc Band Gap Analysis"
+                  subtitle={`${activeName} · ${TAUC_TRANSITIONS[transition].label}`}
+                  xLabel="Photon Energy hν (eV)"
+                  yLabel={taucYAxisLabel}
+                  series={taucPlotSeries}
+                  height={viewMode === 'split' ? 385 : 410}
+                  defaultYDomain={taucYDomain}
+                  highlightRange={
+                    hvMax > hvMin
+                      ? {
+                          min: hvMin,
+                          max: hvMax,
+                          label: 'Absorption Edge',
+                          color: '#C81E1E',
+                        }
+                      : undefined
                   }
-                : undefined
-            }
-            shadedBands={taucShadedBands}
-            guideLines={[{ axis: 'y', value: 0, color: '#8A8A84', dashed: false }]}
-            annotations={taucAnnotations}
-            onRangeSelect={handleTaucRangeSelect}
-            rangeSelectLabel={
-              extrapolationMode === 'makula' && dragTarget === 'baseline'
-                ? 'Select Baseline'
-                : 'Select Edge'
-            }
-            formatCrosshairX={(hv) =>
-              `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
-            }
-            svgFilename={`phaselab_tauc_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
-            csvExport={csvExport}
-            testId="tauc-primary-plot"
-          />
-        )}
+                  shadedBands={taucShadedBands}
+                  guideLines={[{ axis: 'y', value: 0, color: '#8A8A84', dashed: false }]}
+                  annotations={taucAnnotations}
+                  onRangeSelect={handleTaucRangeSelect}
+                  rangeSelectLabel={
+                    extrapolationMode === 'makula' && dragTarget === 'baseline'
+                      ? 'Select Baseline'
+                      : 'Select Edge'
+                  }
+                  formatCrosshairX={(hv) =>
+                    `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
+                  }
+                  svgFilename={`phaselab_tauc_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+                  csvExport={csvExport}
+                  testId="tauc-primary-plot"
+                />
+              )}
 
-        {(viewMode === 'raw' || viewMode === 'split') && (
-          <ScientificPlot
-            frameless
-            title="Raw UV-Vis / DRS Spectrum"
-            subtitle={`${inputModeLabel(inputMode)} vs. Wavelength (380–750 nm visible band)`}
-            xLabel="Wavelength λ (nm)"
-            yLabel={inputModeLabel(inputMode)}
-            series={rawSpectrumSeries}
-            height={viewMode === 'split' ? 385 : 410}
-            visibleSpectrumBar={true}
-            formatCrosshairX={(lam) =>
-              `λ = ${lam.toFixed(0)} nm · hν = ${lam > 0.1 ? (1239.84193 / lam).toFixed(2) : '—'} eV`
-            }
-            guideLines={
-              analysis.valid && analysis.edgeWavelengthNm !== null
-                ? [
-                    {
-                      axis: 'x',
-                      value: analysis.edgeWavelengthNm,
-                      label: `λ_onset = ${analysis.edgeWavelengthNm.toFixed(0)} nm`,
-                      color: '#C81E1E',
-                    },
-                  ]
-                : []
-            }
-            svgFilename={`phaselab_uvvis_raw_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
-            csvExport={csvExport}
-            testId="tauc-raw-plot"
+              {(viewMode === 'raw' || viewMode === 'split') && (
+                <ScientificPlot
+                  frameless
+                  fillHeight
+                  title="Raw UV-Vis / DRS Spectrum"
+                  subtitle={`${inputModeLabel(inputMode)} vs. Wavelength (380–750 nm visible band)`}
+                  xLabel="Wavelength λ (nm)"
+                  yLabel={inputModeLabel(inputMode)}
+                  series={rawSpectrumSeries}
+                  height={viewMode === 'split' ? 385 : 410}
+                  visibleSpectrumBar={true}
+                  formatCrosshairX={(lam) =>
+                    `λ = ${lam.toFixed(0)} nm · hν = ${lam > 0.1 ? (1239.84193 / lam).toFixed(2) : '—'} eV`
+                  }
+                  guideLines={
+                    analysis.valid && analysis.edgeWavelengthNm !== null
+                      ? [
+                          {
+                            axis: 'x',
+                            value: analysis.edgeWavelengthNm,
+                            label: `λ_onset = ${analysis.edgeWavelengthNm.toFixed(0)} nm`,
+                            color: '#C81E1E',
+                          },
+                        ]
+                      : []
+                  }
+                  svgFilename={`phaselab_uvvis_raw_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+                  csvExport={csvExport}
+                  testId="tauc-raw-plot"
+                />
+              )}
+            </div>
+          </div>
+        }
+        bottom={
+          <AnalysisDock
+            tabs={dockTabs}
+            activeTabId={dockTab}
+            onChangeTab={(id) => setDockTab(id as 'urbach' | 'compare' | 'equations')}
+            ariaLabel="UV-Vis secondary analysis views"
           />
-        )}
-      </div>
-
-      <AnalysisDock
-        tabs={dockTabs}
-        activeTabId={dockTab}
-        onChangeTab={(id) => setDockTab(id as 'urbach' | 'compare' | 'equations')}
-        ariaLabel="UV-Vis secondary analysis views"
+        }
       />
     </ModuleWorkbench>
   );

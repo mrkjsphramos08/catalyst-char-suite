@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FileText, Upload, X } from 'lucide-react';
+import { FileText, PanelLeftClose, PanelLeftOpen, Upload, X } from 'lucide-react';
 import { extractXYColumns } from '../math/parser';
 import { isJcampText, parseJcampDx } from '../math/jcamp';
 import { isRruffText, parseRruffTxt } from '../math/rruff';
@@ -7,12 +7,10 @@ import type { UploadedDataset } from './DataUploader';
 import { useFileImport } from '../context/FileImportContext';
 import { useToast } from './ToastProvider';
 import type { CharacterizationModuleHint } from '../utils/smartParser';
+import { DatasetSelector, type DatasetOption } from './ui/DatasetSelector';
+import { InspectorSection } from './ui/InspectorSection';
 
-export interface PresetOption {
-  id: string;
-  label: string;
-  title?: string;
-}
+export type PresetOption = DatasetOption;
 
 interface PinnedDatasetHeaderProps {
   presetAriaLabel: string;
@@ -174,13 +172,13 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
         if (file) processFile(file);
       }}
       data-testid="pinned-dataset-header"
-      className={`border-b border-[#E4E4E0] p-3 shrink-0 space-y-2 transition-colors ${
-        isDragging ? 'bg-[#EFEFEC]' : 'bg-[#F7F7F5]'
+      className={`border-b border-[var(--border-hairline)] p-3 shrink-0 space-y-2 transition-colors ${
+        isDragging ? 'bg-[var(--bg-hover)]' : 'bg-[var(--bg-inspector)]'
       }`}
     >
       {/* Top Row: DATASET label + compact Upload button */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753]">
+        <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)]">
           Dataset
         </span>
         <input
@@ -199,49 +197,37 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
           type="button"
           onClick={() => fileInputRef.current?.click()}
           title={`Upload or drop file (${uploadHint})`}
-          className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors shrink-0 whitespace-nowrap"
+          className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)] transition-colors shrink-0 whitespace-nowrap"
         >
-          <Upload className="w-3 h-3 text-[#575753]" aria-hidden="true" />
+          <Upload className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />
           <span>Upload</span>
         </button>
       </div>
 
-      {/* Second Row: Unclamped full-width preset selector */}
-      <select
-        aria-label={presetAriaLabel}
+      {/* Second Row: Full-width custom archival preset selector popover */}
+      <DatasetSelector
+        ariaLabel={presetAriaLabel}
         value={presetValue}
-        onChange={(e) => {
-          if (e.target.value !== '__custom__') {
-            onSelectPreset(e.target.value);
-          }
-        }}
-        className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
-      >
-        {presetOptions.map((opt) => (
-          <option key={opt.id} value={opt.id} title={opt.title ?? opt.label}>
-            {opt.label}
-          </option>
-        ))}
-        {presetValue === '__custom__' && (
-          <option value="__custom__">Loaded: {customLabel ?? 'Custom'}</option>
-        )}
-      </select>
+        options={presetOptions}
+        customLabel={customLabel}
+        onSelect={onSelectPreset}
+      />
 
       {error && (
         <div
           role="alert"
-          className="px-2 py-1 text-[11px] text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded"
+          className="px-2 py-1 text-[11px] text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-[var(--radius-control)]"
         >
           {error}
         </div>
       )}
 
       {activeUpload && (
-        <div className="px-2 py-1.5 bg-white border border-[#E4E4E0] rounded space-y-1.5">
+        <div className="px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] space-y-1.5">
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
-              <FileText className="w-3 h-3 text-[#575753] shrink-0" aria-hidden="true" />
-              <span className="text-[11px] font-medium text-[#141413] truncate">
+              <FileText className="w-3 h-3 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
+              <span className="text-[11px] font-medium text-[var(--ink-primary)] truncate">
                 {activeUpload.fileName}
               </span>
             </div>
@@ -250,24 +236,24 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
                 type="button"
                 onClick={onClearUpload}
                 aria-label={`Remove uploaded file ${activeUpload.fileName}`}
-                className="p-0.5 text-[#8A8A84] hover:text-[#141413]"
+                className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
               >
                 <X className="w-3 h-3" />
               </button>
             )}
           </div>
-          <div className="text-[10px] font-mono text-[#8A8A84]">
+          <div className="text-[10px] font-mono text-[var(--ink-muted)]">
             {activeUpload.table.rows.length} pts · {activeUpload.table.columnCount} cols ·{' '}
             {activeUpload.table.delimiterLabel}
           </div>
           {activeUpload.table.columnCount > 2 && (
-            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E4E4E0]">
+            <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[var(--border-hairline)]">
               <label className="block">
-                <span className="block text-[10px] text-[#8A8A84] mb-0.5">X Col</span>
+                <span className="block text-[10px] text-[var(--ink-muted)] mb-0.5">X Col</span>
                 <select
                   value={activeUpload.xCol}
                   onChange={(e) => handleColSwitch(Number(e.target.value), activeUpload.yCol)}
-                  className="w-full h-6 px-1.5 text-[11px] font-mono bg-white border border-[#D4D4CE] rounded text-[#141413]"
+                  className="w-full h-6 px-1.5 text-[11px] font-mono bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)]"
                 >
                   {activeUpload.table.headers.map((h, idx) => (
                     <option key={`x-${idx}`} value={idx}>
@@ -277,11 +263,11 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
                 </select>
               </label>
               <label className="block">
-                <span className="block text-[10px] text-[#8A8A84] mb-0.5">Y Col</span>
+                <span className="block text-[10px] text-[var(--ink-muted)] mb-0.5">Y Col</span>
                 <select
                   value={activeUpload.yCol}
                   onChange={(e) => handleColSwitch(activeUpload.xCol, Number(e.target.value))}
-                  className="w-full h-6 px-1.5 text-[11px] font-mono bg-white border border-[#D4D4CE] rounded text-[#141413]"
+                  className="w-full h-6 px-1.5 text-[11px] font-mono bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)]"
                 >
                   {activeUpload.table.headers.map((h, idx) => (
                     <option key={`y-${idx}`} value={idx}>
@@ -298,46 +284,7 @@ export const PinnedDatasetHeader: React.FC<PinnedDatasetHeaderProps> = ({
   );
 };
 
-interface InspectorAccordionProps {
-  title: string;
-  defaultOpen?: boolean;
-  meta?: React.ReactNode;
-  children: React.ReactNode;
-}
-
-export const InspectorAccordion: React.FC<InspectorAccordionProps> = ({
-  title,
-  defaultOpen = true,
-  meta,
-  children,
-}) => {
-  const [open, setOpen] = useState(defaultOpen);
-
-  return (
-    <div className="border-b border-[#E4E4E0] last:border-b-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[#EFEFEC] transition-colors"
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {open ? (
-            <ChevronDown className="w-3.5 h-3.5 text-[#575753] shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-[#575753] shrink-0" aria-hidden="true" />
-          )}
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#141413] truncate">
-            {title}
-          </span>
-        </div>
-        {meta && <div className="shrink-0">{meta}</div>}
-      </button>
-
-      {open && <div className="px-3 pb-3 pt-1 space-y-2.5">{children}</div>}
-    </div>
-  );
-};
+export const InspectorAccordion = InspectorSection;
 
 export interface ModuleWorkbenchProps {
   datasetHeader: React.ReactNode;
@@ -359,39 +306,78 @@ export const ModuleWorkbench: React.FC<ModuleWorkbenchProps> = ({
   children,
 }) => {
   const [inspectorTab, setInspectorTab] = useState<'analyze' | 'library'>(defaultInspectorTab);
+  const [narrowCollapsed, setNarrowCollapsed] = useState(false);
 
   return (
-    <div className="flex-1 flex flex-col lg:flex-row min-h-0 w-full overflow-hidden bg-white">
-      {/* Edge-to-Edge Docked Left Inspector (310px) */}
+    <div className="flex-1 flex flex-row min-h-0 w-full overflow-hidden bg-[var(--bg-canvas)]">
+      {/* Collapsed 36px Inspector Rail (only below 1280px when collapsed) */}
+      {narrowCollapsed && (
+        <aside
+          data-testid="left-inspector-collapsed"
+          className="xl:hidden w-9 shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-inspector)] flex flex-col items-center py-2.5 gap-3"
+        >
+          <button
+            type="button"
+            onClick={() => setNarrowCollapsed(false)}
+            aria-label="Expand inspector sidebar"
+            title="Expand inspector sidebar"
+            className="w-7 h-7 inline-flex items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <PanelLeftOpen className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <span
+            className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-muted)] select-none"
+            style={{ writingMode: 'vertical-rl' }}
+          >
+            Inspector
+          </span>
+        </aside>
+      )}
+
+      {/* Edge-to-Edge Docked Left Inspector: 312px (>=1366px), 280px (1280-1365px), collapsible (<1280px) */}
       <aside
         data-testid="left-inspector"
-        className="w-full lg:w-[310px] shrink-0 border-b lg:border-b-0 lg:border-r border-[#E4E4E0] bg-[#F7F7F5] flex flex-col min-h-0 max-h-[44vh] lg:max-h-none"
+        className={`${
+          narrowCollapsed ? 'hidden xl:flex' : 'flex'
+        } w-[280px] min-[1366px]:w-[312px] shrink-0 border-r border-[var(--border-hairline)] bg-[var(--bg-inspector)] flex-col min-h-0 overflow-hidden`}
       >
         {/* Zone 1: Pinned Dataset Header */}
-        {datasetHeader}
+        <div className="relative shrink-0">
+          {datasetHeader}
+          {/* Collapse button visible only on viewports <1280px */}
+          <button
+            type="button"
+            onClick={() => setNarrowCollapsed(true)}
+            aria-label="Collapse inspector sidebar"
+            title="Collapse inspector sidebar"
+            className="xl:hidden absolute top-2.5 right-[84px] h-6 w-6 inline-flex items-center justify-center rounded-[var(--radius-control)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+          >
+            <PanelLeftClose className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
 
-        {/* Zone 2: 2-Tab Inspector Switcher */}
+        {/* Zone 2: Unified 2-Tab Inspector Switcher (Analyze | Library & Compare) */}
         <div
           role="tablist"
           aria-label="Inspector sections"
-          className="grid grid-cols-2 border-b border-[#E4E4E0] bg-[#F7F7F5] shrink-0 text-xs font-medium"
+          className="grid grid-cols-2 h-9 border-b border-[var(--border-hairline)] bg-[var(--bg-inspector)] shrink-0 text-xs font-medium"
         >
           <button
             type="button"
             role="tab"
             aria-selected={inspectorTab === 'analyze'}
             onClick={() => setInspectorTab('analyze')}
-            className={`relative py-2 px-2 text-center transition-colors whitespace-nowrap ${
+            className={`relative h-full px-2 text-center transition-colors whitespace-nowrap flex items-center justify-center ${
               inspectorTab === 'analyze'
-                ? 'text-[#141413] bg-white/70'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
+                ? 'text-[var(--ink-primary)] bg-[var(--bg-canvas)]/75'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
             <span>Analyze</span>
             {inspectorTab === 'analyze' && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#141413]"
+                className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--ink-primary)]"
               />
             )}
           </button>
@@ -400,33 +386,35 @@ export const ModuleWorkbench: React.FC<ModuleWorkbenchProps> = ({
             role="tab"
             aria-selected={inspectorTab === 'library'}
             onClick={() => setInspectorTab('library')}
-            className={`relative py-2 px-2 text-center transition-colors whitespace-nowrap ${
+            className={`relative h-full px-2 text-center transition-colors whitespace-nowrap flex items-center justify-center gap-1 ${
               inspectorTab === 'library'
-                ? 'text-[#141413] bg-white/70'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC]'
+                ? 'text-[var(--ink-primary)] bg-[var(--bg-canvas)]/75'
+                : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
-            <span>
-              {libraryTabLabel}
-              {libraryBadgeCount > 0 ? ` (${libraryBadgeCount})` : ''}
-            </span>
+            <span className="truncate">{libraryTabLabel}</span>
+            {libraryBadgeCount > 0 && (
+              <span className="font-mono text-[10.5px] text-[var(--ink-muted)] shrink-0">
+                ({libraryBadgeCount})
+              </span>
+            )}
             {inspectorTab === 'library' && (
               <span
                 aria-hidden="true"
-                className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#141413]"
+                className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--ink-primary)]"
               />
             )}
           </button>
         </div>
 
-        {/* Zone 3: Scrollable Inspector Body */}
+        {/* Zone 3: Independently Scrollable Inspector Body */}
         <div className="flex-1 overflow-y-auto min-h-0">
           {inspectorTab === 'analyze' ? analyzeTabContent : libraryTabContent}
         </div>
       </aside>
 
-      {/* Pure White Right Main Analysis Canvas */}
-      <div className="flex-1 min-w-0 bg-white overflow-y-auto flex flex-col">
+      {/* Pure White Right Main Analysis Canvas (100vh locked for KpiStrip + SplitPane) */}
+      <div className="flex-1 min-w-0 min-h-0 bg-[var(--bg-canvas)] overflow-hidden flex flex-col">
         {children}
       </div>
     </div>
@@ -458,12 +446,12 @@ export const AnalysisDock: React.FC<AnalysisDockProps> = ({
   return (
     <section
       data-testid="analysis-dock"
-      className="border-t border-[#E4E4E0] bg-white flex-1 shrink-0 flex flex-col"
+      className="bg-[var(--bg-canvas)] flex-1 min-h-0 flex flex-col overflow-hidden"
     >
       <div
         role="tablist"
         aria-label={ariaLabel}
-        className="flex items-center border-b border-[#E4E4E0] bg-[#FAFAF9] px-4 overflow-x-auto shrink-0"
+        className="flex items-center h-9 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-4 overflow-x-auto shrink-0"
       >
         {tabs.map((tab) => {
           const active = tab.id === activeTab?.id;
@@ -474,17 +462,17 @@ export const AnalysisDock: React.FC<AnalysisDockProps> = ({
               role="tab"
               aria-selected={active}
               onClick={() => onChangeTab(tab.id)}
-              className={`relative px-3 py-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`relative h-full px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center ${
                 active
-                  ? 'text-[#141413]'
-                  : 'text-[#575753] hover:text-[#141413]'
+                  ? 'text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <span>{tab.label}</span>
               {active && (
                 <span
                   aria-hidden="true"
-                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#141413]"
+                  className="absolute bottom-0 left-0 right-0 h-[2px] bg-[var(--ink-primary)]"
                 />
               )}
             </button>
@@ -492,7 +480,13 @@ export const AnalysisDock: React.FC<AnalysisDockProps> = ({
         })}
       </div>
 
-      <div className={`${activeTab?.flush ? 'p-0' : 'p-4'} bg-white flex-1`}>
+      <div
+        className={`flex-1 min-h-0 bg-[var(--bg-canvas)] ${
+          activeTab?.flush
+            ? 'p-0 flex flex-col overflow-hidden'
+            : 'p-4 overflow-y-auto'
+        }`}
+      >
         {activeTab?.content}
       </div>
     </section>
@@ -512,14 +506,14 @@ export const InlineEmptyBar: React.FC<InlineEmptyBarProps> = ({
   onAction,
   disabled = false,
 }) => (
-  <div className="py-5 px-4 bg-[#FAFAF9] border border-[#E4E4E0] rounded flex flex-wrap items-center justify-between gap-3">
-    <p className="text-xs text-[#575753]">{message}</p>
+  <div className="py-5 px-4 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+    <p className="text-xs text-[var(--ink-secondary)]">{message}</p>
     {actionLabel && onAction && (
       <button
         type="button"
         onClick={onAction}
         disabled={disabled}
-        className="inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap shrink-0"
+        className="inline-flex items-center gap-1.5 h-7 px-3 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors whitespace-nowrap shrink-0"
       >
         {actionLabel}
       </button>

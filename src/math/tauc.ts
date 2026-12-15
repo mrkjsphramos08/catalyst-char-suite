@@ -136,6 +136,8 @@ export interface UrbachPoint {
 export interface UrbachAnalysisResult {
   valid: boolean;
   error?: string;
+  warning?: string;
+  exceedsBandGap: boolean;
   points: UrbachPoint[];
   urbachEnergyMev: number | null;
   slope: number | null;
@@ -592,9 +594,12 @@ export function suggestUrbachWindow(
   const minHv = validPts[0].hv;
   const maxHv = validPts[validPts.length - 1].hv;
   if (bandGapEv !== null && Number.isFinite(bandGapEv)) {
-    const hi = Math.max(minHv + 0.12, Math.min(maxHv - 0.04, bandGapEv - 0.02));
-    const lo = Math.max(minHv + 0.02, hi - 0.24);
-    if (hi > lo + 0.05) {
+    // Target [Eg - 0.30, Eg - 0.05] eV strictly below Eg
+    const rawHi = Math.min(maxHv - 0.04, bandGapEv - 0.05);
+    const hi = Math.floor(rawHi * 100) / 100;
+    const rawLo = Math.max(minHv + 0.02, bandGapEv - 0.30);
+    const lo = Math.round(rawLo * 100) / 100;
+    if (hi > lo + 0.05 && hi < bandGapEv) {
       return [Number(lo.toFixed(2)), Number(hi.toFixed(2))];
     }
   }
@@ -609,7 +614,8 @@ export function suggestUrbachWindow(
 export function analyzeUrbachTail(
   taucPoints: TaucPoint[],
   urbachMinEv: number,
-  urbachMaxEv: number
+  urbachMaxEv: number,
+  bandGapEv: number | null = null
 ): UrbachAnalysisResult {
   const points: UrbachPoint[] = [];
   for (let i = 0; i < taucPoints.length; i++) {
@@ -623,10 +629,18 @@ export function analyzeUrbachTail(
     }
   }
 
+  const exceedsBandGap =
+    bandGapEv !== null && Number.isFinite(bandGapEv) && urbachMaxEv >= bandGapEv;
+  const warning = exceedsBandGap
+    ? `Window extends at or above Eg (${bandGapEv!.toFixed(2)} eV). Shift Max below Eg for a valid sub-bandgap Urbach tail.`
+    : undefined;
+
   if (points.length < 3 || urbachMinEv >= urbachMaxEv) {
     return {
       valid: false,
       error: 'Select a valid sub-bandgap energy window below Eg for Urbach tail fitting.',
+      warning,
+      exceedsBandGap,
       points,
       urbachEnergyMev: null,
       slope: null,
@@ -649,6 +663,8 @@ export function analyzeUrbachTail(
         ols.valid && ols.slope <= 1e-9
           ? 'Urbach slope is non-positive. Move the window onto the rising exponential tail below Eg.'
           : ols.error || 'Need at least 2 points in the Urbach tail window.',
+      warning,
+      exceedsBandGap,
       points,
       urbachEnergyMev: null,
       slope: ols.valid ? ols.slope : null,
@@ -665,6 +681,8 @@ export function analyzeUrbachTail(
 
   return {
     valid: Number.isFinite(urbachEnergyMev) && urbachEnergyMev > 0,
+    warning,
+    exceedsBandGap,
     points,
     urbachEnergyMev,
     slope: ols.slope,

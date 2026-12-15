@@ -4,6 +4,7 @@ export const AVOGADRO = 6.02214076e23;
 export const STP_MOLAR_VOLUME_CM3 = 22414;
 export const N2_LIQUID_CONVERSION_FACTOR = 0.0015468;
 export const HARKINS_JURA_AREA_FACTOR = 1.547;
+export const MICROPORE_VOLUME_DETECTION_LIMIT = 0.002; // cm^3/g below which t-plot micropore area is negligible
 
 export interface BetTransformPoint {
   pRel: number; // P/P0
@@ -73,9 +74,11 @@ export interface TPlotResult {
   slope: number | null;
   intercept: number | null;
   rSquared: number | null;
+  rawExternalAreaM2g: number | null;
   externalAreaM2g: number | null;
   microporeVolumeCm3g: number | null;
   microporeAreaM2g: number | null;
+  isMicroporeNegligible: boolean;
   fitLine: Point2D[];
 }
 
@@ -636,9 +639,11 @@ export function analyzeTPlot(
       slope: null,
       intercept: null,
       rSquared: null,
+      rawExternalAreaM2g: null,
       externalAreaM2g: null,
       microporeVolumeCm3g: null,
       microporeAreaM2g: null,
+      isMicroporeNegligible: false,
       fitLine: [],
     };
   }
@@ -660,17 +665,31 @@ export function analyzeTPlot(
       slope: ols.valid ? ols.slope : null,
       intercept: ols.valid ? ols.intercept : null,
       rSquared: ols.valid ? ols.rSquared : null,
+      rawExternalAreaM2g: null,
       externalAreaM2g: null,
       microporeVolumeCm3g: null,
       microporeAreaM2g: null,
+      isMicroporeNegligible: false,
       fitLine: [],
     };
   }
 
-  const externalAreaM2g = Math.max(0, HARKINS_JURA_AREA_FACTOR * ols.slope);
+  const rawExternalAreaM2g = Math.max(0, HARKINS_JURA_AREA_FACTOR * ols.slope);
   const microporeVolumeCm3g = Math.max(0, ols.intercept) * 0.001547;
+  const isMicroporeNegligible = microporeVolumeCm3g < MICROPORE_VOLUME_DETECTION_LIMIT;
+
+  // When V_micro is below the Harkins-Jura detection limit (< 0.002 cm^3/g), any residual
+  // S_BET - S_ext difference is regression/model noise rather than physical micropore area.
+  const externalAreaM2g =
+    isMicroporeNegligible && betAreaM2g !== null
+      ? Math.min(betAreaM2g, rawExternalAreaM2g)
+      : rawExternalAreaM2g;
   const microporeAreaM2g =
-    betAreaM2g !== null ? Math.max(0, betAreaM2g - externalAreaM2g) : null;
+    betAreaM2g !== null
+      ? isMicroporeNegligible
+        ? 0
+        : Math.max(0, betAreaM2g - externalAreaM2g)
+      : null;
 
   const tEnd = Math.min(
     points[points.length - 1].tNm,
@@ -688,9 +707,11 @@ export function analyzeTPlot(
     slope: ols.slope,
     intercept: ols.intercept,
     rSquared: ols.rSquared,
+    rawExternalAreaM2g,
     externalAreaM2g,
     microporeVolumeCm3g,
     microporeAreaM2g,
+    isMicroporeNegligible,
     fitLine,
   };
 }

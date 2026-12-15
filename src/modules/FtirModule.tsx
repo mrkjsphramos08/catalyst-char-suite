@@ -2,15 +2,18 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
   FTIR_FUNCTIONAL_GROUPS,
+  FTIR_MATERIAL_FAMILIES,
   FTIR_PRESETS,
-  analyzeFtirBandWindow,
   detectFtirBands,
+  getFtirFunctionalGroupColor,
   preprocessFtirSpectrum,
   type FtirBaselineMode,
+  type FtirMaterialFamily,
   type FtirScaleMode,
 } from '../math/ftir';
 import type { SavitzkyGolayWindow } from '../math/xrd';
-import { formatNum, type Point2D } from '../math/regression';
+import type { Point2D } from '../math/regression';
+import { formatFixed } from '../utils/formatters';
 import {
   ScientificPlot,
   type PlotSeries,
@@ -35,6 +38,7 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
+import { DataTable, SplitPane } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { FtirDatasetSlot } from '../utils/workspace';
@@ -42,7 +46,7 @@ import type { FtirDatasetSlot } from '../utils/workspace';
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 
 export const FtirModule: React.FC = () => {
-  const { modules, setFtirState, publishFtirKpis } = useWorkspace();
+  const { modules, derived, setFtirState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const [dockTab, setDockTab] = useState<'groups' | 'bands' | 'equations'>('groups');
   const ftirState = modules.ftir;
@@ -53,6 +57,7 @@ export const FtirModule: React.FC = () => {
     baselineMode,
     sgWindow,
     verticalOffset,
+    materialFamily,
     activeGroupIds,
     prominencePct,
     winMin,
@@ -66,6 +71,8 @@ export const FtirModule: React.FC = () => {
   const setBaselineMode = (v: FtirBaselineMode) => setFtirState((p) => ({ ...p, baselineMode: v }));
   const setSgWindow = (v: SavitzkyGolayWindow) => setFtirState((p) => ({ ...p, sgWindow: v }));
   const setVerticalOffset = (v: number) => setFtirState((p) => ({ ...p, verticalOffset: v }));
+  const setMaterialFamily = (v: FtirMaterialFamily) =>
+    setFtirState((p) => ({ ...p, materialFamily: v }));
   const setActiveGroupIds = (u: string[] | ((prev: string[]) => string[])) =>
     setFtirState((prev) => ({
       ...prev,
@@ -75,72 +82,16 @@ export const FtirModule: React.FC = () => {
   const setWinMin = (v: number) => setFtirState((p) => ({ ...p, winMin: v }));
   const setWinMax = (v: number) => setFtirState((p) => ({ ...p, winMax: v }));
 
-  const primarySlot = datasets[0];
-
-  // Preprocess all spectra
-  const processedSlots = useMemo(() => {
-    const raw = datasets.map((slot) => ({
-      slot,
-      ...preprocessFtirSpectrum(slot.points, {
-        inputMode: slot.inputMode,
-        displayMode,
-        baselineMode,
-        sgWindow,
-      }),
-    }));
-
-    const primaryYs = raw[0]?.displayPts.map((p) => p.y) ?? [0, 1];
-    const spanY = Math.max(
-      displayMode === 'transmittance' ? 100 : 0.25,
-      Math.max(...primaryYs) - Math.min(...primaryYs)
-    );
-
-    return raw.map((item, idx) => {
-      const shift = idx * (verticalOffset / 100) * spanY;
-      return {
-        ...item,
-        shiftedDisplayPts:
-          shift === 0
-            ? item.displayPts
-            : item.displayPts.map((p) => ({ x: p.x, y: p.y + shift })),
-      };
-    });
-  }, [datasets, displayMode, baselineMode, sgWindow, verticalOffset]);
-
-  const primaryPre = processedSlots[0];
-  const primaryDisplayPts = primaryPre?.displayPts ?? [];
-  const primaryAbsPts = primaryPre?.absorbancePts ?? [];
-
-  const dataBounds = useMemo(() => {
-    if (primaryDisplayPts.length === 0) return { minX: 400, maxX: 4000 };
-    const xs = primaryDisplayPts.map((p) => p.x);
-    return {
-      minX: Math.floor(Math.min(...xs)),
-      maxX: Math.ceil(Math.max(...xs)),
-    };
-  }, [primaryDisplayPts]);
-
-  // Auto-detected bands (troughs in %T, peaks in Absorbance)
-  const detectedBands = useMemo(
-    () =>
-      detectFtirBands(primaryDisplayPts, {
-        displayMode,
-        prominencePct,
-        minSeparationCm: 45,
-      }),
-    [primaryDisplayPts, displayMode, prominencePct]
-  );
-
-  // Active band window analysis (center, intensity, FWHM, integrated area)
-  const bandAnalysis = useMemo(
-    () =>
-      analyzeFtirBandWindow(primaryDisplayPts, primaryAbsPts, {
-        minCm: winMin,
-        maxCm: winMax,
-        displayMode,
-      }),
-    [primaryDisplayPts, primaryAbsPts, winMin, winMax, displayMode]
-  );
+  const {
+    primarySlot,
+    processedSlots,
+    primaryDisplayPts,
+    primaryAbsPts,
+    dataBounds,
+    detectedBands,
+    bandAnalysis,
+    display,
+  } = derived.ftir;
 
   // Functional-group shaded vertical bands
   const activeShadedBands = useMemo<PlotShadedBand[]>(() => {
@@ -216,6 +167,7 @@ export const FtirModule: React.FC = () => {
     setWinMin(preset.defaultWindow[0]);
     setWinMax(preset.defaultWindow[1]);
     setActiveGroupIds(preset.defaultActiveGroups);
+    setMaterialFamily(preset.defaultMaterialFamily);
   };
 
   const snapWindowToSpectrum = (points: Point2D[], mode: FtirScaleMode) => {
@@ -272,6 +224,7 @@ export const FtirModule: React.FC = () => {
       ...prev.slice(1),
     ]);
 
+    setMaterialFamily('auto');
     snapWindowToSpectrum(uploaded.points, inferredInput);
   };
 
@@ -315,6 +268,7 @@ export const FtirModule: React.FC = () => {
       },
       ...prev.slice(1),
     ]);
+    setMaterialFamily('auto');
     snapWindowToSpectrum(spectrum.points, spectrum.yMode);
   };
 
@@ -392,59 +346,29 @@ export const FtirModule: React.FC = () => {
     );
   };
 
-  // Publish latest FTIR summary KPIs to shared WorkspaceContext
-  useEffect(() => {
-    const topBands = [...detectedBands]
-      .sort((a, b) => b.prominence - a.prominence)
-      .slice(0, 4)
-      .map((b) => ({
-        wavenumber: Math.round(b.wavenumber),
-        group: b.suggestedGroup,
-      }));
-    publishFtirKpis({
-      datasetName: primarySlot.label,
-      sourceType: primarySlot.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
-      displayMode,
-      topBands,
-      activeBandCenterCm: bandAnalysis ? bandAnalysis.centerCm : null,
-      activeBandGroup: bandAnalysis ? bandAnalysis.suggestedGroup : null,
-      integratedAreaAbsCm: bandAnalysis ? bandAnalysis.integratedAreaAbsCm : null,
-    });
-  }, [
-    publishFtirKpis,
-    primarySlot.label,
-    primarySlot.presetId,
-    primarySlot.uploaded,
-    displayMode,
-    detectedBands,
-    bandAnalysis,
-  ]);
-
   const kpiItems: KpiItem[] = [
     {
       label: 'Band Center',
-      value: bandAnalysis ? formatNum(bandAnalysis.centerCm, 0) : '—',
+      value: display.bandCenter,
       unit: 'cm⁻¹',
       detail: `Window ${winMin}–${winMax} cm⁻¹`,
       tone: 'accent',
     },
     {
       label: 'Intensity',
-      value: bandAnalysis
-        ? formatNum(bandAnalysis.intensity, displayMode === 'transmittance' ? 1 : 3)
-        : '—',
+      value: display.intensity,
       unit: displayMode === 'transmittance' ? '%T' : 'A',
       detail: displayMode === 'transmittance' ? 'Band trough minimum' : 'Band peak maximum',
     },
     {
       label: 'FWHM',
-      value: bandAnalysis ? formatNum(bandAnalysis.fwhmCm, 1) : '—',
+      value: display.fwhm,
       unit: 'cm⁻¹',
       detail: 'Half-prominence width',
     },
     {
       label: 'Integrated Area',
-      value: bandAnalysis ? formatNum(bandAnalysis.integratedAreaAbsCm, 1) : '—',
+      value: display.integratedArea,
       unit: 'Abs·cm⁻¹',
       detail:
         displayMode === 'absorbance'
@@ -454,10 +378,10 @@ export const FtirModule: React.FC = () => {
     },
     {
       label: 'Suggested Group',
-      value: bandAnalysis ? bandAnalysis.suggestedGroup : '—',
+      value: display.suggestedGroup,
       detail:
         bandAnalysis && bandAnalysis.suggestedGroup !== 'Unassigned'
-          ? 'Diagnostic IR region'
+          ? display.materialFamilyLabel
           : 'Outside library bands',
       tone:
         bandAnalysis && bandAnalysis.suggestedGroup !== 'Unassigned' ? 'good' : 'default',
@@ -470,6 +394,7 @@ export const FtirModule: React.FC = () => {
       metadata: [
         ['Module', 'FTIR Spectroscopy'],
         ['Primary Spectrum', primarySlot.label],
+        ['Material Family Context', display.materialFamilyLabel],
         ['Input Format', primarySlot.inputMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)'],
         ['Display Scale', displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)'],
         ['Wavenumber Axis Order', reverseAxis ? '4000 -> 400 cm^-1 (Standard FTIR)' : '400 -> 4000 cm^-1'],
@@ -503,6 +428,7 @@ export const FtirModule: React.FC = () => {
     }),
     [
       primarySlot.label,
+      display.materialFamilyLabel,
       primarySlot.inputMode,
       displayMode,
       reverseAxis,
@@ -600,6 +526,22 @@ export const FtirModule: React.FC = () => {
         }
       >
         <div className="space-y-2.5">
+          <label className="block">
+            <span className="block text-[11px] text-[#575753] mb-1">Material Family</span>
+            <select
+              aria-label="FTIR material family context"
+              value={materialFamily}
+              onChange={(e) => setMaterialFamily(e.target.value as FtirMaterialFamily)}
+              className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+            >
+              {FTIR_MATERIAL_FAMILIES.map((fam) => (
+                <option key={fam.value} value={fam.value}>
+                  {fam.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <NumericSlider
             id="ftir-prominence"
             label="Auto-Detect Prominence"
@@ -736,10 +678,10 @@ export const FtirModule: React.FC = () => {
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 flex-wrap">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                 Functional-Group Overlays
               </h3>
-              <span className="font-mono text-[11px] text-[#8A8A84] tabular-nums">
+              <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
                 {activeGroupIds.length}/{FTIR_FUNCTIONAL_GROUPS.length} active
               </span>
             </div>
@@ -747,14 +689,14 @@ export const FtirModule: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setActiveGroupIds(FTIR_FUNCTIONAL_GROUPS.map((g) => g.id))}
-                className="h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded-[3px] transition-colors"
+                className="h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[3px] transition-colors"
               >
                 Show All
               </button>
               <button
                 type="button"
                 onClick={() => setActiveGroupIds([])}
-                className="h-6 px-2 text-[11px] font-medium text-[#575753] hover:text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded-[3px] transition-colors"
+                className="h-6 px-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[3px] transition-colors"
               >
                 Clear
               </button>
@@ -776,8 +718,8 @@ export const FtirModule: React.FC = () => {
                   title={group.description}
                   className={`inline-flex items-center gap-1.5 h-7 px-2.5 text-xs rounded-[3px] border transition-colors ${
                     active
-                      ? 'bg-white border-[#18181B] text-[#141413] font-medium shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
-                      : 'bg-[#F7F7F5] border-[#E4E4E0] text-[#575753] hover:bg-white hover:border-[#D4D4CE]'
+                      ? 'bg-[var(--bg-canvas)] border-[var(--cta-bg)] text-[var(--ink-primary)] font-medium shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-[var(--bg-inspector)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-canvas)] hover:border-[var(--border-control)]'
                   }`}
                 >
                   <span
@@ -788,7 +730,7 @@ export const FtirModule: React.FC = () => {
                     aria-hidden="true"
                   />
                   <span>{group.shortLabel}</span>
-                  <span className="font-mono text-[10.5px] text-[#8A8A84] tabular-nums">
+                  <span className="font-mono text-[10.5px] text-[var(--ink-muted)] tabular-nums">
                     {group.minCm}–{group.maxCm}
                   </span>
                 </button>
@@ -801,90 +743,102 @@ export const FtirModule: React.FC = () => {
     {
       id: 'bands',
       label: `Detected Bands (${detectedBands.length})`,
+      flush: true,
       content: (
-        <section data-testid="ftir-detected-bands">
+        <section
+          data-testid="ftir-detected-bands"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
           {detectedBands.length === 0 ? (
-            <InlineEmptyBar
-              message={`No IR absorption bands exceed ${prominencePct}% prominence. Lower the threshold in the Band Window & Detection accordion.`}
-            />
+            <div className="p-4">
+              <InlineEmptyBar
+                message={`No IR absorption bands exceed ${prominencePct}% prominence. Lower the threshold in the Band Window & Detection accordion.`}
+              />
+            </div>
           ) : (
-            <div className="border border-[#E4E4E0] rounded overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]">
-                <span className="text-[11px] text-[#575753]">
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] shrink-0">
+                <span className="text-[11px] text-[var(--ink-secondary)]">
                   {displayMode === 'transmittance'
                     ? 'Detecting downward transmittance troughs — click any row to inspect FWHM & integrated area'
                     : 'Detecting upward absorbance peaks — click any row to snap the trapezoidal integration window'}
                 </span>
-                <span className="font-mono text-[11px] text-[#8A8A84]">
+                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
                   Prominence ≥ {prominencePct}%
                 </span>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#E4E4E0] bg-white text-[10px] uppercase tracking-wider text-[#8A8A84]">
-                      <th className="py-1.5 pl-3 pr-2 font-medium">Wavenumber (cm⁻¹)</th>
-                      <th className="py-1.5 px-2 font-medium text-right">
-                        Intensity ({displayMode === 'transmittance' ? '%T' : 'A'})
-                      </th>
-                      <th className="py-1.5 px-2 font-medium text-right">FWHM (cm⁻¹)</th>
-                      <th className="py-1.5 px-2 font-medium text-right">Window (cm⁻¹)</th>
-                      <th className="py-1.5 pl-3 pr-3 font-medium">Suggested Functional Group</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums">
-                    {detectedBands.map((band) => {
-                      const isSelected =
-                        band.wavenumber >= winMin &&
-                        band.wavenumber <= winMax &&
-                        bandAnalysis !== null &&
-                        Math.abs(bandAnalysis.centerCm - band.wavenumber) <= 12;
-                      const matchedGroup = FTIR_FUNCTIONAL_GROUPS.find(
-                        (g) => g.shortLabel === band.suggestedGroup
-                      );
-                      return (
-                        <tr
-                          key={band.id}
-                          onClick={() => {
-                            setWinMin(band.windowMin);
-                            setWinMax(band.windowMax);
+              <DataTable
+                rows={detectedBands}
+                rowKey={(band) => band.id}
+                isRowActive={(band) =>
+                  band.wavenumber >= winMin &&
+                  band.wavenumber <= winMax &&
+                  bandAnalysis !== null &&
+                  Math.abs(bandAnalysis.centerCm - band.wavenumber) <= 12
+                }
+                onRowClick={(band) => {
+                  setWinMin(band.windowMin);
+                  setWinMax(band.windowMax);
+                }}
+                columns={[
+                  {
+                    key: 'wn',
+                    header: 'Wavenumber (cm⁻¹)',
+                    mono: true,
+                    render: (band) => (
+                      <span
+                        title={`Snap band window to [${band.windowMin}, ${band.windowMax}] cm⁻¹`}
+                        className="font-semibold text-[var(--ink-primary)]"
+                      >
+                        {formatFixed(band.wavenumber, 0)}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'intensity',
+                    header: `Intensity (${displayMode === 'transmittance' ? '%T' : 'A'})`,
+                    align: 'right',
+                    mono: true,
+                    render: (band) =>
+                      formatFixed(band.intensity, displayMode === 'transmittance' ? 1 : 3),
+                  },
+                  {
+                    key: 'fwhm',
+                    header: 'FWHM (cm⁻¹)',
+                    align: 'right',
+                    mono: true,
+                    render: (band) => formatFixed(band.fwhm, 1),
+                  },
+                  {
+                    key: 'window',
+                    header: 'Window (cm⁻¹)',
+                    align: 'right',
+                    mono: true,
+                    render: (band) => (
+                      <span className="text-[var(--ink-muted)]">
+                        {band.windowMin}–{band.windowMax}
+                      </span>
+                    ),
+                  },
+                  {
+                    key: 'group',
+                    header: 'Suggested Functional Group',
+                    render: (band) => (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-primary)]">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: getFtirFunctionalGroupColor(band.suggestedGroup),
                           }}
-                          className={`cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-[#EFEFEC] text-[#141413] font-semibold'
-                              : 'hover:bg-[#FAFAF9] text-[#141413]'
-                          }`}
-                          title={`Snap band window to [${band.windowMin}, ${band.windowMax}] cm⁻¹`}
-                        >
-                          <td className="py-1.5 pl-3 pr-2 font-semibold">
-                            {band.wavenumber.toFixed(0)}
-                          </td>
-                          <td className="py-1.5 px-2 text-right">
-                            {band.intensity.toFixed(displayMode === 'transmittance' ? 1 : 3)}
-                          </td>
-                          <td className="py-1.5 px-2 text-right">{band.fwhm.toFixed(1)}</td>
-                          <td className="py-1.5 px-2 text-right text-[#8A8A84]">
-                            {band.windowMin}–{band.windowMax}
-                          </td>
-                          <td className="py-1.5 pl-3 pr-3 font-sans">
-                            <span className="inline-flex items-center gap-1.5 text-xs text-[#141413]">
-                              <span
-                                className="w-2 h-2 rounded-full shrink-0"
-                                style={{
-                                  backgroundColor: matchedGroup ? matchedGroup.color : '#8A8A84',
-                                }}
-                                aria-hidden="true"
-                              />
-                              <span>{band.suggestedGroup}</span>
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+                          aria-hidden="true"
+                        />
+                        <span>{band.suggestedGroup}</span>
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+            </>
           )}
         </section>
       ),
@@ -958,67 +912,74 @@ export const FtirModule: React.FC = () => {
     >
       <KpiStrip items={kpiItems} />
 
-      {!bandAnalysis && (
-        <div className="px-4 pt-2.5">
-          <InlineNotice
-            tone="warning"
-            title="Band Window Empty"
-            message="Widen the wavenumber inspection window to capture at least 3 spectrum points."
+      <SplitPane
+        storageKey="ftir"
+        top={
+          <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+            {!bandAnalysis && (
+              <div className="px-4 pt-2 shrink-0">
+                <InlineNotice
+                  tone="warning"
+                  title="Band Window Empty"
+                  message="Widen the wavenumber inspection window to capture at least 3 spectrum points."
+                />
+              </div>
+            )}
+
+            <ScientificPlot
+              frameless
+              fillHeight
+              title="FTIR Spectrum"
+              subtitle={`${primarySlot.label} · ${
+                displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)'
+              } · ${reverseAxis ? '4000 → 400 cm⁻¹' : '400 → 4000 cm⁻¹'}`}
+              xLabel="Wavenumber (cm⁻¹)"
+              yLabel={displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (a.u.)'}
+              series={plotSeries}
+              height={420}
+              reverseX={reverseAxis}
+              defaultYDomain={defaultYDomain}
+              shadedBands={activeShadedBands}
+              highlightRange={{
+                min: winMin,
+                max: winMax,
+                label: displayMode === 'absorbance' ? 'Integration Window' : 'Band Window',
+              }}
+              onRangeSelect={(lo, hi) => {
+                setWinMin(Math.round(lo));
+                setWinMax(Math.round(hi));
+              }}
+              rangeSelectLabel="Select Band Window"
+              formatCrosshairX={(wn) => `ν̃ = ${Math.round(wn)} cm⁻¹`}
+              annotations={
+                bandAnalysis
+                  ? [
+                      {
+                        x: bandAnalysis.centerCm,
+                        y: bandAnalysis.intensity,
+                        label: `${bandAnalysis.centerCm.toFixed(0)} cm⁻¹`,
+                        color: '#C81E1E',
+                        placement: displayMode === 'transmittance' ? 'below' : 'above',
+                      },
+                    ]
+                  : []
+              }
+              svgFilename={`phaselab_ftir_${primarySlot.label
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '_')}.svg`}
+              csvExport={csvExport}
+              testId="ftir-primary-plot"
+            />
+          </div>
+        }
+        bottom={
+          <AnalysisDock
+            tabs={dockTabs}
+            activeTabId={dockTab}
+            onChangeTab={(id) => setDockTab(id as 'groups' | 'bands' | 'equations')}
+            ariaLabel="FTIR secondary analysis views"
           />
-        </div>
-      )}
-
-      <div className="bg-white shrink-0">
-        <ScientificPlot
-          frameless
-          title="FTIR Spectrum"
-          subtitle={`${primarySlot.label} · ${
-            displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)'
-          } · ${reverseAxis ? '4000 → 400 cm⁻¹' : '400 → 4000 cm⁻¹'}`}
-          xLabel="Wavenumber (cm⁻¹)"
-          yLabel={displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (a.u.)'}
-          series={plotSeries}
-          height={420}
-          reverseX={reverseAxis}
-          defaultYDomain={defaultYDomain}
-          shadedBands={activeShadedBands}
-          highlightRange={{
-            min: winMin,
-            max: winMax,
-            label: displayMode === 'absorbance' ? 'Integration Window' : 'Band Window',
-          }}
-          onRangeSelect={(lo, hi) => {
-            setWinMin(Math.round(lo));
-            setWinMax(Math.round(hi));
-          }}
-          rangeSelectLabel="Select Band Window"
-          formatCrosshairX={(wn) => `ν̃ = ${Math.round(wn)} cm⁻¹`}
-          annotations={
-            bandAnalysis
-              ? [
-                  {
-                    x: bandAnalysis.centerCm,
-                    y: bandAnalysis.intensity,
-                    label: `${bandAnalysis.centerCm.toFixed(0)} cm⁻¹`,
-                    color: '#C81E1E',
-                    placement: displayMode === 'transmittance' ? 'below' : 'above',
-                  },
-                ]
-              : []
-          }
-          svgFilename={`phaselab_ftir_${primarySlot.label
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '_')}.svg`}
-          csvExport={csvExport}
-          testId="ftir-primary-plot"
-        />
-      </div>
-
-      <AnalysisDock
-        tabs={dockTabs}
-        activeTabId={dockTab}
-        onChangeTab={(id) => setDockTab(id as 'groups' | 'bands' | 'equations')}
-        ariaLabel="FTIR secondary analysis views"
+        }
       />
     </ModuleWorkbench>
   );

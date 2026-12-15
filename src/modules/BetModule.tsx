@@ -2,16 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Target, Trash2 } from 'lucide-react';
 import { BET_PRESETS } from '../data/presets';
 import {
-  analyzeBetIsotherm,
-  analyzeTPlot,
-  classifyIupacIsotherm,
-  computeBjhDistribution,
+  MICROPORE_VOLUME_DETECTION_LIMIT,
   findOptimalRouquerolWindow,
   splitIsothermBranches,
   type BjhBranch,
   type BjhYAxisMode,
 } from '../math/bet';
-import { formatNum, type Point2D } from '../math/regression';
+import type { Point2D } from '../math/regression';
+import { formatFixed } from '../utils/formatters';
 import { ScientificPlot, type PlotSeries } from '../components/ScientificPlot';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
@@ -29,6 +27,7 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
+import { DataTable, NumberField, SplitPane } from '../components/ui';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonBetSample } from '../utils/workspace';
@@ -36,8 +35,7 @@ import type { ComparisonBetSample } from '../utils/workspace';
 const COMPARE_PALETTE = ['#0F766E', '#6D28D9'];
 
 export const BetModule: React.FC = () => {
-  const initial = BET_PRESETS[0];
-  const { modules, setBetState, publishBetKpis } = useWorkspace();
+  const { modules, derived, setBetState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const betState = modules.bet;
   const {
@@ -83,69 +81,19 @@ export const BetModule: React.FC = () => {
     }));
   const setComparePresetPick = (v: string) => setBetState((p) => ({ ...p, comparePresetPick: v }));
 
-  const activePreset = BET_PRESETS.find((p) => p.id === presetId) ?? null;
-  const adsorptionPts = uploadedPrimary
-    ? uploadedPrimary.adsorption
-    : activePreset?.adsorption ?? initial.adsorption;
-  const desorptionPts = uploadedDesOverride
-    ? [...uploadedDesOverride.points].sort((a, b) => b.x - a.x)
-    : uploadedPrimary
-    ? uploadedPrimary.desorption
-    : activePreset?.desorption ?? initial.desorption;
-
-  const activeName = uploadedPrimary
-    ? uploadedPrimary.dataset.fileName.replace(/\.[^.]+$/, '')
-    : activePreset?.shortName ?? initial.shortName;
-  const activeFullName = uploadedPrimary
-    ? uploadedPrimary.dataset.fileName.replace(/\.[^.]+$/, '')
-    : activePreset?.name ?? initial.name;
-
-  const analysis = useMemo(
-    () => analyzeBetIsotherm(adsorptionPts, pMin, pMax, crossSection),
-    [adsorptionPts, pMin, pMax, crossSection]
-  );
-
-  const iupac = useMemo(
-    () => classifyIupacIsotherm(adsorptionPts, desorptionPts, analysis.betConstantC),
-    [adsorptionPts, desorptionPts, analysis.betConstantC]
-  );
-
-  const tPlot = useMemo(
-    () => analyzeTPlot(adsorptionPts, tMin, tMax, analysis.surfaceAreaM2g),
-    [adsorptionPts, tMin, tMax, analysis.surfaceAreaM2g]
-  );
-
-  const bjh = useMemo(
-    () =>
-      computeBjhDistribution(
-        adsorptionPts,
-        desorptionPts,
-        bjhBranch,
-        analysis.surfaceAreaM2g,
-        analysis.totalPoreVolumeCm3g
-      ),
-    [adsorptionPts, desorptionPts, bjhBranch, analysis.surfaceAreaM2g, analysis.totalPoreVolumeCm3g]
-  );
-
-  const comparisonMetrics = useMemo(
-    () =>
-      comparisons.map((cmp) => {
-        const betRes = analyzeBetIsotherm(
-          cmp.adsorption,
-          cmp.defaultRange[0],
-          cmp.defaultRange[1],
-          crossSection
-        );
-        const tRes = analyzeTPlot(
-          cmp.adsorption,
-          cmp.defaultTPlotRange[0],
-          cmp.defaultTPlotRange[1],
-          betRes.surfaceAreaM2g
-        );
-        return { cmp, betRes, tRes };
-      }),
-    [comparisons, crossSection]
-  );
+  const {
+    adsorptionPts,
+    desorptionPts,
+    activeName,
+    activeFullName,
+    analysis,
+    iupac,
+    tPlot,
+    bjh,
+    comparisonMetrics,
+    rouqTone,
+    display,
+  } = derived.bet;
 
   const handleSelectPreset = (id: string) => {
     const p = BET_PRESETS.find((item) => item.id === id);
@@ -326,7 +274,7 @@ export const BetModule: React.FC = () => {
     if (analysis.valid && analysis.fitLine.length === 2) {
       list.push({
         id: 'bet-fit-line',
-        label: `OLS Fit (R² = ${formatNum(analysis.rSquared, 5)})`,
+        label: `OLS Fit (R² = ${display.rSquared})`,
         points: analysis.fitLine,
         color: '#C81E1E',
         type: 'line',
@@ -335,7 +283,7 @@ export const BetModule: React.FC = () => {
       });
     }
     return list;
-  }, [analysis, pMax]);
+  }, [analysis, pMax, display.rSquared]);
 
   const tPlotSeries = useMemo<PlotSeries[]>(() => {
     const list: PlotSeries[] = [
@@ -353,7 +301,7 @@ export const BetModule: React.FC = () => {
     if (tPlot.valid && tPlot.fitLine.length === 2) {
       list.push({
         id: 'tplot-fit',
-        label: `Linear Fit (S_ext = ${tPlot.externalAreaM2g!.toFixed(1)} m²/g)`,
+        label: `Linear Fit (S_ext = ${display.externalArea} m²/g)`,
         points: tPlot.fitLine,
         color: '#C81E1E',
         type: 'line',
@@ -363,7 +311,7 @@ export const BetModule: React.FC = () => {
       });
     }
     return list;
-  }, [tPlot]);
+  }, [tPlot, display.externalArea]);
 
   const bjhSeries = useMemo<PlotSeries[]>(() => {
     if (!bjh.valid) return [];
@@ -385,104 +333,50 @@ export const BetModule: React.FC = () => {
     ];
   }, [bjh, bjhYMode]);
 
-  const rouqTone =
-    analysis.rouquerol.status === 'pass'
-      ? {
-          dotColor: '#0F766E',
-          label: `Pass (${analysis.rouquerol.passedCriteriaCount}/4)`,
-          kpiTone: 'good' as const,
-        }
-      : analysis.rouquerol.status === 'warn'
-      ? {
-          dotColor: '#B45309',
-          label: `Caution (${analysis.rouquerol.passedCriteriaCount}/4)`,
-          kpiTone: 'warn' as const,
-        }
-      : {
-          dotColor: '#C81E1E',
-          label: `Fail (${analysis.rouquerol.passedCriteriaCount}/4)`,
-          kpiTone: 'bad' as const,
-        };
-
-  // Publish latest BET summary KPIs to shared WorkspaceContext
-  useEffect(() => {
-    publishBetKpis({
-      datasetName: activeName,
-      sourceType: presetId && !uploadedPrimary ? 'preset' : 'uploaded',
-      iupacClassification: iupac.badge,
-      betSurfaceAreaM2g: analysis.surfaceAreaM2g,
-      betConstantC: analysis.betConstantC,
-      externalAreaM2g: tPlot.externalAreaM2g,
-      microporeAreaM2g: tPlot.microporeAreaM2g,
-      totalPoreVolumeCm3g: analysis.totalPoreVolumeCm3g,
-      microporeVolumeCm3g: tPlot.microporeVolumeCm3g,
-      avgPoreDiameterNm: analysis.avgPoreDiameterNm,
-      bjhPeakDiameterNm: bjh.peakDiameterNm,
-      rouquerolStatus: rouqTone.label,
-    });
-  }, [
-    publishBetKpis,
-    activeName,
-    presetId,
-    uploadedPrimary,
-    iupac.badge,
-    analysis,
-    tPlot,
-    bjh,
-    rouqTone.label,
-  ]);
-
   const kpiItems: KpiItem[] = [
     {
       label: 'BET Area (S_BET)',
-      value: analysis.surfaceAreaM2g !== null ? formatNum(analysis.surfaceAreaM2g, 1) : '—',
+      value: display.betSurfaceArea,
       unit: 'm²/g',
-      detail: `C = ${analysis.betConstantC !== null ? analysis.betConstantC.toFixed(1) : '—'} · R² = ${
-        analysis.rSquared !== null ? analysis.rSquared.toFixed(4) : '—'
-      }`,
+      detail: `C = ${display.betConstantC} · R² = ${display.rSquared}`,
       tone: 'accent',
     },
     {
       label: 'External / Micro Area',
       value:
         tPlot.valid && tPlot.externalAreaM2g !== null
-          ? `${tPlot.externalAreaM2g.toFixed(0)} / ${
-              tPlot.microporeAreaM2g !== null ? tPlot.microporeAreaM2g.toFixed(0) : '—'
-            }`
+          ? `${display.externalArea} / ${tPlot.isMicroporeNegligible ? '0' : display.microporeArea}`
           : '—',
       unit: 'm²/g',
       detail:
         tPlot.valid && tPlot.microporeVolumeCm3g !== null
-          ? `V_micro = ${tPlot.microporeVolumeCm3g.toFixed(3)} cm³/g`
+          ? tPlot.isMicroporeNegligible
+            ? `V_micro = ${display.microporeVolume} · negligible`
+            : `V_micro = ${display.microporeVolume} cm³/g`
           : 'Harkins-Jura t-plot',
     },
     {
       label: 'Total Pore Vol (Vp)',
-      value:
-        analysis.totalPoreVolumeCm3g !== null
-          ? formatNum(analysis.totalPoreVolumeCm3g, 3)
-          : '—',
+      value: display.totalPoreVolume,
       unit: 'cm³/g',
       detail:
         analysis.poreVolumeRefPRel !== null
-          ? `at P/P₀ = ${analysis.poreVolumeRefPRel.toFixed(2)}`
+          ? `at P/P₀ = ${formatFixed(analysis.poreVolumeRefPRel, 2)}`
           : 'No point near 0.99',
     },
     {
       label: 'Avg / Peak Pore',
-      value: `${analysis.avgPoreDiameterNm !== null ? analysis.avgPoreDiameterNm.toFixed(1) : '—'} / ${
-        bjh.peakDiameterNm !== null ? bjh.peakDiameterNm.toFixed(1) : '—'
-      }`,
+      value: display.avgPeakPorePair,
       unit: 'nm',
       detail:
         bjh.cumulativeVolumeCm3g !== null
-          ? `V_BJH = ${bjh.cumulativeVolumeCm3g.toFixed(3)} cm³/g`
+          ? `V_BJH = ${display.bjhCumulativeVolume} cm³/g`
           : '4V/S vs BJH peak',
     },
     {
       label: 'Rouquerol Status',
       value: rouqTone.label,
-      detail: `[${pMin.toFixed(3)}, ${pMax.toFixed(3)}] · ${analysis.fitPoints.length} pts`,
+      detail: `[${formatFixed(pMin, 3)}, ${formatFixed(pMax, 3)}] · ${analysis.fitPoints.length} pts`,
       tone: rouqTone.kpiTone,
       showStatusDot: true,
     },
@@ -551,7 +445,7 @@ export const BetModule: React.FC = () => {
       pass: analysis.rouquerol.highR2,
       warnOnly: true,
       label: 'R² ≥ 0.995',
-      detail: analysis.rSquared !== null ? analysis.rSquared.toFixed(5) : 'N/A',
+      detail: analysis.rSquared !== null ? display.rSquared : 'N/A',
     },
   ];
 
@@ -777,13 +671,14 @@ export const BetModule: React.FC = () => {
       label: 'BET Linear & Rouquerol',
       flush: true,
       content: (
-        <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[#E4E4E0]">
-          <div className="xl:col-span-8 bg-white">
+        <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-hairline)] overflow-hidden">
+          <div className="xl:col-span-8 flex flex-col min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
             <ScientificPlot
               frameless
+              fillHeight
               title="BET Linear Transform"
-              subtitle={`P/P₀ ${pMin.toFixed(3)}–${pMax.toFixed(3)} · Vm ${
-                analysis.monolayerVm !== null ? `${analysis.monolayerVm.toFixed(1)} cm³/g` : '—'
+              subtitle={`P/P₀ ${formatFixed(pMin, 3)}–${formatFixed(pMax, 3)} · Vm ${
+                analysis.monolayerVm !== null ? `${display.monolayerVm} cm³/g` : '—'
               }`}
               xLabel="Relative Pressure (P / P₀)"
               yLabel="1 / [V · (P₀/P − 1)] (g cm⁻³ STP)"
@@ -807,12 +702,12 @@ export const BetModule: React.FC = () => {
             />
           </div>
 
-          <div className="xl:col-span-4 bg-[#FAFAF9]/60 p-4 space-y-3 text-xs">
-            <div className="flex items-center justify-between border-b border-[#E4E4E0] pb-2">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#141413]">
+          <div className="xl:col-span-4 min-h-0 overflow-y-auto bg-[var(--bg-subtle)]/60 p-4 space-y-3 text-xs">
+            <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                 Regression &amp; Monolayer
               </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#575753]">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--ink-secondary)]">
                 <span
                   className="w-1.5 h-1.5 rounded-full"
                   style={{ backgroundColor: rouqTone.dotColor }}
@@ -823,37 +718,37 @@ export const BetModule: React.FC = () => {
 
             <dl className="grid grid-cols-2 gap-3 tabular-nums">
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-[#8A8A84]">Monolayer Vm</dt>
-                <dd className="font-mono font-semibold text-[#141413]">
-                  {analysis.monolayerVm !== null ? `${analysis.monolayerVm.toFixed(2)} cm³/g` : '—'}
+                <dt className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Monolayer Vm</dt>
+                <dd className="font-mono font-semibold text-[var(--ink-primary)]">
+                  {analysis.monolayerVm !== null ? `${display.monolayerVm} cm³/g` : '—'}
                 </dd>
               </div>
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-[#8A8A84]">BET Constant C</dt>
-                <dd className="font-mono font-semibold text-[#141413]">
-                  {analysis.betConstantC !== null ? analysis.betConstantC.toFixed(1) : '—'}
+                <dt className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">BET Constant C</dt>
+                <dd className="font-mono font-semibold text-[var(--ink-primary)]">
+                  {display.betConstantC}
                 </dd>
               </div>
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-[#8A8A84]">Linearity R²</dt>
-                <dd className="font-mono font-semibold text-[#141413]">
-                  {analysis.rSquared !== null ? analysis.rSquared.toFixed(5) : '—'}
+                <dt className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Linearity R²</dt>
+                <dd className="font-mono font-semibold text-[var(--ink-primary)]">
+                  {display.rSquared}
                 </dd>
               </div>
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-[#8A8A84]">Window Points</dt>
-                <dd className="font-mono font-semibold text-[#141413]">
+                <dt className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">Window Points</dt>
+                <dd className="font-mono font-semibold text-[var(--ink-primary)]">
                   {analysis.fitPoints.length} pts
                 </dd>
               </div>
             </dl>
 
-            <div className="pt-2.5 border-t border-[#E4E4E0] space-y-1">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
+            <div className="pt-2.5 border-t border-[var(--border-hairline)] space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
                 IUPAC Classification
               </div>
-              <div className="font-mono text-xs font-medium text-[#141413]">{iupac.badge}</div>
-              <p className="text-[11px] text-[#575753] leading-snug">{iupac.rationale}</p>
+              <div className="font-mono text-xs font-medium text-[var(--ink-primary)]">{iupac.badge}</div>
+              <p className="text-[11px] text-[var(--ink-secondary)] leading-snug">{iupac.rationale}</p>
             </div>
           </div>
         </div>
@@ -862,72 +757,86 @@ export const BetModule: React.FC = () => {
     {
       id: 'tplot',
       label: 't-Plot',
+      flush: true,
       content: (
-        <div data-testid="bet-tplot-card" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAFAF9] border border-[#E4E4E0] rounded px-3 py-2 text-xs">
+        <div
+          data-testid="bet-tplot-card"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] px-4 py-1.5 text-xs shrink-0">
             <div className="flex items-center gap-3 flex-wrap">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
                 Harkins-Jura Window
               </span>
-              <label className="inline-flex items-center gap-1.5">
-                <span className="text-[#575753]">t Min</span>
-                <input
-                  type="number"
-                  aria-label="t-Plot min nm"
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[var(--ink-secondary)]">t Min</span>
+                <NumberField
+                  ariaLabel="t-Plot min nm"
                   step={0.02}
+                  unit="nm"
+                  widthClass="w-20"
                   value={Number(tMin.toFixed(2))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
+                  onChange={(v) => {
                     if (Number.isFinite(v)) setTMin(v);
                   }}
-                  className="w-16 h-7 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 />
-              </label>
-              <label className="inline-flex items-center gap-1.5">
-                <span className="text-[#575753]">t Max</span>
-                <input
-                  type="number"
-                  aria-label="t-Plot max nm"
+              </div>
+              <div className="inline-flex items-center gap-1.5">
+                <span className="text-[var(--ink-secondary)]">t Max</span>
+                <NumberField
+                  ariaLabel="t-Plot max nm"
                   step={0.02}
+                  unit="nm"
+                  widthClass="w-20"
                   value={Number(tMax.toFixed(2))}
-                  onChange={(e) => {
-                    const v = Number(e.target.value);
+                  onChange={(v) => {
                     if (Number.isFinite(v)) setTMax(v);
                   }}
-                  className="w-16 h-7 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
                 />
-                <span className="font-mono text-[11px] text-[#8A8A84]">nm</span>
-              </label>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums">
               <span>
-                <span className="text-[#575753]">S_ext: </span>
-                <strong className="text-[#141413]">
-                  {tPlot.externalAreaM2g !== null ? `${tPlot.externalAreaM2g.toFixed(1)} m²/g` : '—'}
+                <span className="text-[var(--ink-secondary)]">S_ext: </span>
+                <strong className="text-[var(--ink-primary)]">
+                  {tPlot.externalAreaM2g !== null ? `${display.externalArea} m²/g` : '—'}
                 </strong>
               </span>
               <span>
-                <span className="text-[#575753]">V_micro: </span>
-                <strong className="text-[#141413]">
+                <span className="text-[var(--ink-secondary)]">V_micro: </span>
+                <strong className="text-[var(--ink-primary)]">
                   {tPlot.microporeVolumeCm3g !== null
-                    ? `${tPlot.microporeVolumeCm3g.toFixed(3)} cm³/g`
+                    ? `${display.microporeVolume} cm³/g`
                     : '—'}
                 </strong>
               </span>
-              <span>
-                <span className="text-[#575753]">S_micro: </span>
-                <strong className="text-[#141413]">
-                  {tPlot.microporeAreaM2g !== null ? `${tPlot.microporeAreaM2g.toFixed(1)} m²/g` : '—'}
+              <span
+                className={tPlot.isMicroporeNegligible ? 'cursor-help' : undefined}
+                title={
+                  tPlot.isMicroporeNegligible
+                    ? `V_micro < ${MICROPORE_VOLUME_DETECTION_LIMIT.toFixed(3)} cm³/g (Harkins-Jura intercept detection limit), so S_micro is reported as 0 (negligible) rather than residual S_BET − S_ext noise.`
+                    : undefined
+                }
+              >
+                <span className="text-[var(--ink-secondary)]">S_micro: </span>
+                <strong className="text-[var(--ink-primary)]">
+                  {tPlot.microporeAreaM2g !== null
+                    ? tPlot.isMicroporeNegligible
+                      ? display.microporeArea
+                      : `${display.microporeArea} m²/g`
+                    : '—'}
                 </strong>
               </span>
-              <span className="text-[#8A8A84]">
-                R² = {tPlot.rSquared !== null ? tPlot.rSquared.toFixed(4) : '—'} ({tPlot.fitCount} pts)
+              <span className="text-[var(--ink-muted)]">
+                R² = {display.tPlotR2} ({tPlot.fitCount} pts)
               </span>
             </div>
           </div>
 
           <ScientificPlot
+            frameless
+            fillHeight
             title="Harkins-Jura t-Plot Analysis"
             subtitle="Micropore Volume & External Area"
             xLabel="Statistical Thickness t (nm)"
@@ -956,9 +865,13 @@ export const BetModule: React.FC = () => {
     {
       id: 'bjh',
       label: 'BJH Pore Dist.',
+      flush: true,
       content: (
-        <div data-testid="bet-bjh-card" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#FAFAF9] border border-[#E4E4E0] rounded px-3 py-2 text-xs">
+        <div
+          data-testid="bet-bjh-card"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] px-4 py-1.5 text-xs shrink-0">
             <div className="flex items-center gap-2 flex-wrap">
               <SegmentedControl
                 ariaLabel="BJH isotherm branch"
@@ -994,29 +907,31 @@ export const BetModule: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums">
               <span>
-                <span className="text-[#575753]">D_peak: </span>
-                <strong className="text-[#141413]">
-                  {bjh.peakDiameterNm !== null ? `${bjh.peakDiameterNm.toFixed(2)} nm` : '—'}
+                <span className="text-[var(--ink-secondary)]">D_peak: </span>
+                <strong className="text-[var(--ink-primary)]">
+                  {bjh.peakDiameterNm !== null ? `${display.bjhPeakDiameter} nm` : '—'}
                 </strong>
               </span>
               <span>
-                <span className="text-[#575753]">V_BJH: </span>
-                <strong className="text-[#141413]">
+                <span className="text-[var(--ink-secondary)]">V_BJH: </span>
+                <strong className="text-[var(--ink-primary)]">
                   {bjh.cumulativeVolumeCm3g !== null
-                    ? `${bjh.cumulativeVolumeCm3g.toFixed(3)} cm³/g`
+                    ? `${display.bjhCumulativeVolume} cm³/g`
                     : '—'}
                 </strong>
               </span>
               <span>
-                <span className="text-[#575753]">D_avg: </span>
-                <strong className="text-[#141413]">
-                  {bjh.avgPoreDiameterNm !== null ? `${bjh.avgPoreDiameterNm.toFixed(2)} nm` : '—'}
+                <span className="text-[var(--ink-secondary)]">D_avg: </span>
+                <strong className="text-[var(--ink-primary)]">
+                  {bjh.avgPoreDiameterNm !== null ? `${display.bjhAvgPoreDiameter} nm` : '—'}
                 </strong>
               </span>
             </div>
           </div>
 
           <ScientificPlot
+            frameless
+            fillHeight
             title="BJH Mesopore Size Distribution (2–50 nm)"
             subtitle={`${bjh.branchUsed === 'desorption' ? 'Desorption' : 'Adsorption'} Branch`}
             xLabel="Pore Diameter D_p (nm)"
@@ -1035,7 +950,7 @@ export const BetModule: React.FC = () => {
                     {
                       axis: 'x',
                       value: bjh.peakDiameterNm,
-                      label: `D_peak = ${bjh.peakDiameterNm.toFixed(1)} nm`,
+                      label: `D_peak = ${display.bjhPeakDiameter} nm`,
                       color: '#C81E1E',
                     },
                   ]
@@ -1051,103 +966,110 @@ export const BetModule: React.FC = () => {
     {
       id: 'compare',
       label: `Comparison (${comparisons.length + 1})`,
+      flush: true,
       content:
         comparisons.length > 0 ? (
-          <div data-testid="bet-comparison-table" className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#141413]">
+          <div
+            data-testid="bet-comparison-table"
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-4 py-2 bg-[var(--bg-subtle)] border-b border-[var(--border-hairline)] text-xs shrink-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
                 Multi-Isotherm Textural Comparison
               </span>
-              <span className="text-[11px] font-mono text-[#575753]">
+              <span className="text-[11px] font-mono text-[var(--ink-secondary)]">
                 N₂ (77 K) · σ = {crossSection.toFixed(3)} nm²
               </span>
             </div>
-            <div className="overflow-x-auto border border-[#E4E4E0] rounded">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#FAFAF9] border-b border-[#E4E4E0] text-[10.5px] font-semibold tracking-[0.02em] text-[#575753]">
-                    <th className="py-2 px-3">Sample</th>
-                    <th className="py-2 px-3 text-right">S_BET (m²/g)</th>
-                    <th className="py-2 px-3 text-right">S_ext (m²/g)</th>
-                    <th className="py-2 px-3 text-right">V_total (cm³/g)</th>
-                    <th className="py-2 px-3 text-right">V_micro (cm³/g)</th>
-                    <th className="py-2 px-3 text-right">D_avg (nm)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E4E0] tabular-nums">
-                  <tr className="bg-[#FAFAF9]">
-                    <td className="py-2 px-3 font-medium text-[#141413]">
-                      <span className="inline-flex items-center gap-2">
-                        <span className="w-2 h-2 rounded-full bg-[#1E3A5F]" />
-                        {activeName} (Primary)
-                      </span>
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono font-semibold text-[#141413]">
-                      {analysis.surfaceAreaM2g !== null ? analysis.surfaceAreaM2g.toFixed(1) : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {tPlot.externalAreaM2g !== null ? tPlot.externalAreaM2g.toFixed(1) : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {analysis.totalPoreVolumeCm3g !== null
-                        ? analysis.totalPoreVolumeCm3g.toFixed(3)
-                        : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {tPlot.microporeVolumeCm3g !== null
-                        ? tPlot.microporeVolumeCm3g.toFixed(3)
-                        : '—'}
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                      {analysis.avgPoreDiameterNm !== null
-                        ? analysis.avgPoreDiameterNm.toFixed(2)
-                        : '—'}
-                    </td>
-                  </tr>
-                  {comparisonMetrics.map(({ cmp, betRes, tRes }) => (
-                    <tr key={cmp.id} className="hover:bg-[#FAFAF9]">
-                      <td className="py-2 px-3 font-medium text-[#141413]">
-                        <span className="inline-flex items-center gap-2">
-                          <span
-                            className="w-2 h-2 rounded-full"
-                            style={{ backgroundColor: cmp.color }}
-                          />
-                          {cmp.name}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono font-semibold text-[#141413]">
-                        {betRes.surfaceAreaM2g !== null ? betRes.surfaceAreaM2g.toFixed(1) : '—'}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                        {tRes.externalAreaM2g !== null ? tRes.externalAreaM2g.toFixed(1) : '—'}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                        {betRes.totalPoreVolumeCm3g !== null
-                          ? betRes.totalPoreVolumeCm3g.toFixed(3)
-                          : '—'}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                        {tRes.microporeVolumeCm3g !== null
-                          ? tRes.microporeVolumeCm3g.toFixed(3)
-                          : '—'}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[#141413]">
-                        {betRes.avgPoreDiameterNm !== null
-                          ? betRes.avgPoreDiameterNm.toFixed(2)
-                          : '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              rows={[
+                {
+                  id: '__primary__',
+                  isPrimary: true,
+                  color: '#1E3A5F',
+                  name: `${activeName} (Primary)`,
+                  sBet: display.betSurfaceArea,
+                  sExt: display.externalArea,
+                  vTot: display.totalPoreVolume,
+                  vMic: display.microporeVolume,
+                  dAvg: display.avgPoreDiameter,
+                },
+                ...comparisonMetrics.map(({ cmp, betRes, tRes }) => ({
+                  id: cmp.id,
+                  isPrimary: false,
+                  color: cmp.color,
+                  name: cmp.name,
+                  sBet: formatFixed(betRes.surfaceAreaM2g, 1),
+                  sExt: formatFixed(tRes.externalAreaM2g, 1),
+                  vTot: formatFixed(betRes.totalPoreVolumeCm3g, 3),
+                  vMic: formatFixed(tRes.microporeVolumeCm3g, 3),
+                  dAvg: formatFixed(betRes.avgPoreDiameterNm, 2),
+                })),
+              ]}
+              rowKey={(r) => r.id}
+              isRowActive={(r) => r.isPrimary}
+              columns={[
+                {
+                  key: 'sample',
+                  header: 'Sample',
+                  render: (r) => (
+                    <span className="inline-flex items-center gap-2 font-medium text-[var(--ink-primary)]">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: r.color }}
+                      />
+                      {r.name}
+                    </span>
+                  ),
+                },
+                {
+                  key: 'sBet',
+                  header: 'S_BET (m²/g)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => (
+                    <span className="font-semibold text-[var(--ink-primary)]">{r.sBet}</span>
+                  ),
+                },
+                {
+                  key: 'sExt',
+                  header: 'S_ext (m²/g)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.sExt,
+                },
+                {
+                  key: 'vTot',
+                  header: 'V_total (cm³/g)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.vTot,
+                },
+                {
+                  key: 'vMic',
+                  header: 'V_micro (cm³/g)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.vMic,
+                },
+                {
+                  key: 'dAvg',
+                  header: 'D_avg (nm)',
+                  align: 'right',
+                  mono: true,
+                  render: (r) => r.dAvg,
+                },
+              ]}
+            />
           </div>
         ) : (
-          <InlineEmptyBar
-            message="No comparison isotherms loaded. Add a preset or upload an isotherm from the Compare tab in the left inspector to overlay curves and compare BET textural metrics."
-            actionLabel="Add Sample Preset"
-            onAction={handleAddComparisonPreset}
-          />
+          <div className="p-4">
+            <InlineEmptyBar
+              message="No comparison isotherms loaded. Add a preset or upload an isotherm from the Library & Compare tab in the left inspector to overlay curves and compare BET textural metrics."
+              actionLabel="Add Sample Preset"
+              onAction={handleAddComparisonPreset}
+            />
+          </div>
         ),
     },
     {
@@ -1199,63 +1121,71 @@ export const BetModule: React.FC = () => {
       datasetHeader={datasetHeader}
       analyzeTabContent={analyzeTabContent}
       libraryTabContent={libraryTabContent}
-      libraryTabLabel="Compare"
       libraryBadgeCount={comparisons.length}
     >
       <KpiStrip items={kpiItems} />
 
-      {!analysis.valid && analysis.error && (
-        <div className="px-4 pt-2.5">
-          <InlineNotice tone="error" title="BET Fit" message={analysis.error} />
-        </div>
-      )}
+      <SplitPane
+        storageKey="bet"
+        top={
+          <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
+            {!analysis.valid && analysis.error && (
+              <div className="px-4 pt-2 shrink-0">
+                <InlineNotice tone="error" title="BET Fit" message={analysis.error} />
+              </div>
+            )}
 
-      {/* Hero N2 Adsorption-Desorption Isotherm */}
-      <ScientificPlot
-        frameless
-        title="N₂ Adsorption–Desorption Isotherm (77 K)"
-        subtitle={activeName}
-        xLabel="Relative Pressure (P / P₀)"
-        yLabel="Volume Adsorbed (cm³ g⁻¹ STP)"
-        series={isothermSeries}
-        height={400}
-        defaultXDomain={[0, 1.02]}
-        highlightRange={
-          pMax > pMin
-            ? { min: pMin, max: pMax, label: 'BET Window', color: '#1E3A5F' }
-            : undefined
+            {/* Hero N2 Adsorption-Desorption Isotherm */}
+            <ScientificPlot
+              frameless
+              fillHeight
+              title="N₂ Adsorption–Desorption Isotherm (77 K)"
+              subtitle={activeName}
+              xLabel="Relative Pressure (P / P₀)"
+              yLabel="Volume Adsorbed (cm³ g⁻¹ STP)"
+              series={isothermSeries}
+              height={400}
+              defaultXDomain={[0, 1.02]}
+              highlightRange={
+                pMax > pMin
+                  ? { min: pMin, max: pMax, label: 'BET Window', color: '#1E3A5F' }
+                  : undefined
+              }
+              onRangeSelect={(lo, hi) => {
+                const clampedLo = Math.max(0.005, Math.min(0.42, lo));
+                const clampedHi = Math.max(clampedLo + 0.015, Math.min(0.45, hi));
+                setPMin(Number(clampedLo.toFixed(3)));
+                setPMax(Number(clampedHi.toFixed(3)));
+              }}
+              rangeSelectLabel="Select BET Window"
+              rangeSelectDecimals={3}
+              formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
+              formatCrosshairY={(y) => `V = ${y.toFixed(1)} cm³/g`}
+              headerRight={
+                <span
+                  data-testid="iupac-badge"
+                  title={iupac.rationale}
+                  className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium bg-[var(--bg-inspector)] text-[var(--ink-primary)] border border-[var(--border-control)] rounded-[var(--radius-control)] whitespace-nowrap"
+                >
+                  {iupac.badge}
+                </span>
+              }
+              svgFilename={`phaselab_isotherm_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+              csvExport={csvExport}
+              testId="bet-isotherm-plot"
+            />
+          </div>
         }
-        onRangeSelect={(lo, hi) => {
-          const clampedLo = Math.max(0.005, Math.min(0.42, lo));
-          const clampedHi = Math.max(clampedLo + 0.015, Math.min(0.45, hi));
-          setPMin(Number(clampedLo.toFixed(3)));
-          setPMax(Number(clampedHi.toFixed(3)));
-        }}
-        rangeSelectLabel="Select BET Window"
-        rangeSelectDecimals={3}
-        formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
-        formatCrosshairY={(y) => `V = ${y.toFixed(1)} cm³/g`}
-        headerRight={
-          <span
-            data-testid="iupac-badge"
-            title={iupac.rationale}
-            className="inline-flex items-center px-2 py-0.5 text-[11px] font-mono font-medium bg-[#F7F7F5] text-[#141413] border border-[#D4D4CE] rounded whitespace-nowrap"
-          >
-            {iupac.badge}
-          </span>
+        bottom={
+          <AnalysisDock
+            tabs={dockTabs}
+            activeTabId={dockTab}
+            onChangeTab={(id) =>
+              setDockTab(id as 'bet' | 'tplot' | 'bjh' | 'compare' | 'equations')
+            }
+            ariaLabel="BET secondary analysis views"
+          />
         }
-        svgFilename={`phaselab_isotherm_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
-        csvExport={csvExport}
-        testId="bet-isotherm-plot"
-      />
-
-      <AnalysisDock
-        tabs={dockTabs}
-        activeTabId={dockTab}
-        onChangeTab={(id) =>
-          setDockTab(id as 'bet' | 'tplot' | 'bjh' | 'compare' | 'equations')
-        }
-        ariaLabel="BET secondary analysis views"
       />
     </ModuleWorkbench>
   );

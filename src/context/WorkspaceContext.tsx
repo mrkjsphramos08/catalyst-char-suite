@@ -8,8 +8,21 @@ import React, {
   useState,
 } from 'react';
 import {
+  loadCustomRruffLibrary,
+  saveCustomRruffLibrary,
+  type RruffReferencePhase,
+} from '../data/rruffLibrary';
+import {
+  deriveBetResults,
+  deriveFtirResults,
+  deriveRamanResults,
+  deriveTaucResults,
+  deriveXrdResults,
+  type DerivedWorkspaceResults,
+} from '../utils/derivedResults';
+import { verifyWorkspaceIntegrity, type IntegrityReport } from '../utils/integrityCheck';
+import {
   WORKSPACE_STORAGE_KEY,
-  computeAllWorkspaceKpis,
   createDefaultModulesState,
   createDefaultSampleMetadata,
   loadWorkspaceFromStorage,
@@ -17,28 +30,33 @@ import {
   sanitizeSampleFilename,
   saveWorkspaceToStorage,
   serializeWorkspaceToJson,
-  type BetKpis,
   type BetWorkspaceState,
-  type FtirKpis,
   type FtirWorkspaceState,
-  type RamanKpis,
   type RamanWorkspaceState,
   type SampleMetadata,
   type StorageSaveStatus,
-  type TaucKpis,
   type TaucWorkspaceState,
   type WorkspaceKpis,
   type WorkspaceModulesState,
-  type XrdKpis,
   type XrdWorkspaceState,
 } from '../utils/workspace';
+
+declare global {
+  interface Window {
+    __phaselabVerify?: () => IntegrityReport;
+  }
+}
 
 type StateUpdater<T> = T | ((prev: T) => T);
 
 interface WorkspaceContextValue {
   sampleMetadata: SampleMetadata;
   modules: WorkspaceModulesState;
+  derived: DerivedWorkspaceResults;
   kpis: WorkspaceKpis;
+  customRamanLibrary: RruffReferencePhase[];
+  saveCustomRamanPhase: (phase: RruffReferencePhase) => void;
+  deleteCustomRamanPhase: (id: string) => void;
   storageStatus: StorageSaveStatus;
   updateSampleMetadata: (patch: Partial<SampleMetadata>) => void;
   setXrdState: (updater: StateUpdater<XrdWorkspaceState>) => void;
@@ -46,11 +64,6 @@ interface WorkspaceContextValue {
   setFtirState: (updater: StateUpdater<FtirWorkspaceState>) => void;
   setTaucState: (updater: StateUpdater<TaucWorkspaceState>) => void;
   setBetState: (updater: StateUpdater<BetWorkspaceState>) => void;
-  publishXrdKpis: (kpi: XrdKpis) => void;
-  publishRamanKpis: (kpi: RamanKpis) => void;
-  publishFtirKpis: (kpi: FtirKpis) => void;
-  publishTaucKpis: (kpi: TaucKpis) => void;
-  publishBetKpis: (kpi: BetKpis) => void;
   exportSessionFile: () => { filename: string; json: string };
   importSessionJson: (rawText: string) => { ok: true; sampleName: string } | { ok: false; error: string };
   resetWorkspace: () => void;
@@ -61,17 +74,21 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 function resolveInitialWorkspace(): {
   sampleMetadata: SampleMetadata;
   modules: WorkspaceModulesState;
-  kpis: WorkspaceKpis;
   restored: boolean;
 } {
   const restored = loadWorkspaceFromStorage();
   if (restored) {
-    return { ...restored, restored: true };
+    return {
+      sampleMetadata: restored.sampleMetadata,
+      modules: restored.modules,
+      restored: true,
+    };
   }
-  const sampleMetadata = createDefaultSampleMetadata();
-  const modules = createDefaultModulesState();
-  const kpis = computeAllWorkspaceKpis(modules);
-  return { sampleMetadata, modules, kpis, restored: false };
+  return {
+    sampleMetadata: createDefaultSampleMetadata(),
+    modules: createDefaultModulesState(),
+    restored: false,
+  };
 }
 
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -84,26 +101,65 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     initialRef.current.sampleMetadata
   );
   const [modules, setModules] = useState<WorkspaceModulesState>(initialRef.current.modules);
-  const [kpis, setKpis] = useState<WorkspaceKpis>(initialRef.current.kpis);
+  const [customRamanLibrary, setCustomRamanLibrary] = useState<RruffReferencePhase[]>(() =>
+    loadCustomRruffLibrary()
+  );
   const [storageStatus, setStorageStatus] = useState<StorageSaveStatus>(
     initialRef.current.restored ? 'full' : 'idle'
   );
 
-  // Track last published JSON string per module KPI to avoid redundant state writes
-  const lastKpiSigRef = useRef<Record<keyof WorkspaceKpis, string>>({
-    xrd: JSON.stringify(initialRef.current.kpis.xrd),
-    raman: JSON.stringify(initialRef.current.kpis.raman),
-    ftir: JSON.stringify(initialRef.current.kpis.ftir),
-    tauc: JSON.stringify(initialRef.current.kpis.tauc),
-    bet: JSON.stringify(initialRef.current.kpis.bet),
-  });
+  // Per-module memoized derivations — editing one module never recomputes the other four.
+  const derivedXrd = useMemo(() => deriveXrdResults(modules.xrd), [modules.xrd]);
+  const derivedRaman = useMemo(
+    () => deriveRamanResults(modules.raman, customRamanLibrary),
+    [modules.raman, customRamanLibrary]
+  );
+  const derivedFtir = useMemo(() => deriveFtirResults(modules.ftir), [modules.ftir]);
+  const derivedTauc = useMemo(() => deriveTaucResults(modules.tauc), [modules.tauc]);
+  const derivedBet = useMemo(() => deriveBetResults(modules.bet), [modules.bet]);
+
+  const kpis = useMemo<WorkspaceKpis>(
+    () => ({
+      xrd: derivedXrd.kpis,
+      raman: derivedRaman.kpis,
+      ftir: derivedFtir.kpis,
+      tauc: derivedTauc.kpis,
+      bet: derivedBet.kpis,
+    }),
+    [derivedXrd.kpis, derivedRaman.kpis, derivedFtir.kpis, derivedTauc.kpis, derivedBet.kpis]
+  );
+
+  const derived = useMemo<DerivedWorkspaceResults>(
+    () => ({
+      xrd: derivedXrd,
+      raman: derivedRaman,
+      ftir: derivedFtir,
+      tauc: derivedTauc,
+      bet: derivedBet,
+      kpis,
+    }),
+    [derivedXrd, derivedRaman, derivedFtir, derivedTauc, derivedBet, kpis]
+  );
+
+  // Runtime console / QA verification hook (zero visible UI)
+  const modulesRef = useRef(modules);
+  modulesRef.current = modules;
+  const customRamanLibraryRef = useRef(customRamanLibrary);
+  customRamanLibraryRef.current = customRamanLibrary;
+
+  useEffect(() => {
+    window.__phaselabVerify = () =>
+      verifyWorkspaceIntegrity(modulesRef.current, customRamanLibraryRef.current);
+    return () => {
+      delete window.__phaselabVerify;
+    };
+  }, []);
 
   // Debounced (800 ms) auto-save to localStorage under phaselab_workspace_v1
   const isFirstMountRef = useRef(true);
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
-      // Still persist initial snapshot after debounce if nothing was stored yet
       if (initialRef.current?.restored) return;
     }
 
@@ -154,39 +210,20 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }));
   }, []);
 
-  const publishXrdKpis = useCallback((kpi: XrdKpis) => {
-    const sig = JSON.stringify(kpi);
-    if (lastKpiSigRef.current.xrd === sig) return;
-    lastKpiSigRef.current.xrd = sig;
-    setKpis((prev) => ({ ...prev, xrd: kpi }));
+  const saveCustomRamanPhase = useCallback((phase: RruffReferencePhase) => {
+    setCustomRamanLibrary((prev) => {
+      const next = [phase, ...prev.filter((p) => p.id !== phase.id)];
+      saveCustomRruffLibrary(next);
+      return next;
+    });
   }, []);
 
-  const publishRamanKpis = useCallback((kpi: RamanKpis) => {
-    const sig = JSON.stringify(kpi);
-    if (lastKpiSigRef.current.raman === sig) return;
-    lastKpiSigRef.current.raman = sig;
-    setKpis((prev) => ({ ...prev, raman: kpi }));
-  }, []);
-
-  const publishFtirKpis = useCallback((kpi: FtirKpis) => {
-    const sig = JSON.stringify(kpi);
-    if (lastKpiSigRef.current.ftir === sig) return;
-    lastKpiSigRef.current.ftir = sig;
-    setKpis((prev) => ({ ...prev, ftir: kpi }));
-  }, []);
-
-  const publishTaucKpis = useCallback((kpi: TaucKpis) => {
-    const sig = JSON.stringify(kpi);
-    if (lastKpiSigRef.current.tauc === sig) return;
-    lastKpiSigRef.current.tauc = sig;
-    setKpis((prev) => ({ ...prev, tauc: kpi }));
-  }, []);
-
-  const publishBetKpis = useCallback((kpi: BetKpis) => {
-    const sig = JSON.stringify(kpi);
-    if (lastKpiSigRef.current.bet === sig) return;
-    lastKpiSigRef.current.bet = sig;
-    setKpis((prev) => ({ ...prev, bet: kpi }));
+  const deleteCustomRamanPhase = useCallback((id: string) => {
+    setCustomRamanLibrary((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      saveCustomRruffLibrary(next);
+      return next;
+    });
   }, []);
 
   const exportSessionFile = useCallback(() => {
@@ -202,16 +239,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, error: parsed.error };
       }
       const { session } = parsed;
-      lastKpiSigRef.current = {
-        xrd: JSON.stringify(session.kpis.xrd),
-        raman: JSON.stringify(session.kpis.raman),
-        ftir: JSON.stringify(session.kpis.ftir),
-        tauc: JSON.stringify(session.kpis.tauc),
-        bet: JSON.stringify(session.kpis.bet),
-      };
       setSampleMetadata(session.sampleMetadata);
       setModules(session.modules);
-      setKpis(session.kpis);
       return { ok: true, sampleName: session.sampleMetadata.sampleName };
     },
     []
@@ -220,17 +249,15 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const resetWorkspace = useCallback(() => {
     const freshMeta = createDefaultSampleMetadata();
     const freshModules = createDefaultModulesState();
-    const freshKpis = computeAllWorkspaceKpis(freshModules);
-    lastKpiSigRef.current = {
-      xrd: JSON.stringify(freshKpis.xrd),
-      raman: JSON.stringify(freshKpis.raman),
-      ftir: JSON.stringify(freshKpis.ftir),
-      tauc: JSON.stringify(freshKpis.tauc),
-      bet: JSON.stringify(freshKpis.bet),
+    const freshKpis: WorkspaceKpis = {
+      xrd: deriveXrdResults(freshModules.xrd).kpis,
+      raman: deriveRamanResults(freshModules.raman, customRamanLibraryRef.current).kpis,
+      ftir: deriveFtirResults(freshModules.ftir).kpis,
+      tauc: deriveTaucResults(freshModules.tauc).kpis,
+      bet: deriveBetResults(freshModules.bet).kpis,
     };
     setSampleMetadata(freshMeta);
     setModules(freshModules);
-    setKpis(freshKpis);
     try {
       window.localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     } catch {
@@ -248,7 +275,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     () => ({
       sampleMetadata,
       modules,
+      derived,
       kpis,
+      customRamanLibrary,
+      saveCustomRamanPhase,
+      deleteCustomRamanPhase,
       storageStatus,
       updateSampleMetadata,
       setXrdState,
@@ -256,11 +287,6 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFtirState,
       setTaucState,
       setBetState,
-      publishXrdKpis,
-      publishRamanKpis,
-      publishFtirKpis,
-      publishTaucKpis,
-      publishBetKpis,
       exportSessionFile,
       importSessionJson,
       resetWorkspace,
@@ -268,7 +294,11 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [
       sampleMetadata,
       modules,
+      derived,
       kpis,
+      customRamanLibrary,
+      saveCustomRamanPhase,
+      deleteCustomRamanPhase,
       storageStatus,
       updateSampleMetadata,
       setXrdState,
@@ -276,11 +306,6 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFtirState,
       setTaucState,
       setBetState,
-      publishXrdKpis,
-      publishRamanKpis,
-      publishFtirKpis,
-      publishTaucKpis,
-      publishBetKpis,
       exportSessionFile,
       importSessionJson,
       resetWorkspace,

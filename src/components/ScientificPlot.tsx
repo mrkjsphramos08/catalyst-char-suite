@@ -1,12 +1,6 @@
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
-import {
-  Move,
-  MoveHorizontal,
-  RotateCcw,
-  SlidersHorizontal,
-} from 'lucide-react';
 import type { Point2D } from '../math/regression';
-import { ExportPlotMenu } from './ExportPlotMenu';
+import { PlotFrame } from './ui/PlotFrame';
 
 export interface StickMetadata {
   formula: string;
@@ -71,6 +65,7 @@ export interface ScientificPlotProps {
   yLabel: string;
   series: PlotSeries[];
   height?: number;
+  fillHeight?: boolean;
   reverseX?: boolean;
   xScale?: 'linear' | 'log';
   visibleSpectrumBar?: boolean;
@@ -165,6 +160,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   yLabel,
   series,
   height = 360,
+  fillHeight = false,
   reverseX = false,
   xScale = 'linear',
   visibleSpectrumBar = false,
@@ -190,6 +186,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [svgWidth, setSvgWidth] = useState(760);
+  const [svgHeight, setSvgHeight] = useState(height);
 
   // Axis override state (zoom/pan or manual range inputs)
   const [customX, setCustomX] = useState<[number, number] | null>(null);
@@ -257,15 +254,19 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const updateWidth = () => {
+    const updateSize = () => {
       const w = el.clientWidth;
       if (w > 220) setSvgWidth(Math.floor(w));
+      if (fillHeight) {
+        const h = el.clientHeight;
+        if (h >= 160) setSvgHeight(Math.floor(h));
+      }
     };
-    updateWidth();
-    const ro = new ResizeObserver(updateWidth);
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [fillHeight]);
 
   // Compute automatic data bounds
   const autoBounds = useMemo(() => {
@@ -314,18 +315,21 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const yDomain = customY ?? autoBounds.yDom;
   const isModifiedView = customX !== null || customY !== null;
 
+  const effectiveHeight = fillHeight ? Math.max(180, svgHeight) : height;
   const stickSeriesList = useMemo(
     () => series.filter((s) => s.type === 'sticks' && s.points.length > 0),
     [series]
   );
   const hasStickSubBand = stickSeriesList.length > 0;
-  const stickBandH = hasStickSubBand ? 78 : 0;
+  const stickBandH = hasStickSubBand
+    ? Math.min(78, Math.max(54, Math.floor(effectiveHeight * 0.22)))
+    : 0;
 
   const spectrumBarH = visibleSpectrumBar ? 8 : 0;
   const margin = { top: 24, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
-  const totalPlotH = Math.max(140, height - margin.top - margin.bottom);
-  const plotH = Math.max(110, totalPlotH - stickBandH);
+  const totalPlotH = Math.max(120, effectiveHeight - margin.top - margin.bottom);
+  const plotH = Math.max(84, totalPlotH - stickBandH);
   const stickTop = margin.top + plotH;
   const stickBottom = margin.top + totalPlotH;
 
@@ -654,13 +658,13 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     clone.querySelectorAll('[data-export-ignore="true"]').forEach((n) => n.remove());
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     clone.setAttribute('width', String(svgWidth));
-    clone.setAttribute('height', String(height));
-    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${height}`);
+    clone.setAttribute('height', String(effectiveHeight));
+    clone.setAttribute('viewBox', `0 0 ${svgWidth} ${effectiveHeight}`);
 
     const styleEl = document.createElementNS('http://www.w3.org/2000/svg', 'style');
     styleEl.textContent = `
       text { font-family: "IBM Plex Sans", system-ui, sans-serif; }
-      .tick-label { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; fill: #575753; }
+      .tick-label { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 10.5px; fill: #52524E; }
       .axis-title { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11.5px; font-weight: 600; fill: #141413; }
       .legend-text { font-family: "IBM Plex Sans", system-ui, sans-serif; font-size: 11px; fill: #141413; }
     `;
@@ -671,14 +675,14 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     bgRect.setAttribute('x', '0');
     bgRect.setAttribute('y', '0');
     bgRect.setAttribute('width', String(svgWidth));
-    bgRect.setAttribute('height', String(height));
+    bgRect.setAttribute('height', String(effectiveHeight));
     bgRect.setAttribute('fill', '#FFFFFF');
     clone.insertBefore(bgRect, styleEl.nextSibling);
 
     const serializer = new XMLSerializer();
     const svgStr = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(clone);
-    return { svg: svgStr, width: svgWidth, height };
-  }, [svgWidth, height]);
+    return { svg: svgStr, width: svgWidth, height: effectiveHeight };
+  }, [svgWidth, effectiveHeight]);
 
   const legendItems = series.filter(
     (s) => s.showInLegend !== false && s.points.length > 0
@@ -723,146 +727,79 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   return (
     <section
       className={
-        frameless
-          ? 'bg-white overflow-hidden shrink-0'
-          : 'bg-white border border-[#E4E4E0] rounded overflow-hidden shrink-0'
+        fillHeight
+          ? frameless
+            ? 'flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden'
+            : 'flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] overflow-hidden'
+          : frameless
+          ? 'bg-[var(--bg-canvas)] overflow-hidden shrink-0'
+          : 'bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] overflow-hidden shrink-0'
       }
       data-testid={testId}
     >
-      {/* Slim Borderless Plot Toolbar */}
-      <div
-        className={`flex flex-wrap items-center justify-between gap-2 px-4 ${
-          frameless
-            ? 'pt-3 pb-1.5 bg-white'
-            : 'py-2 border-b border-[#E4E4E0] bg-[#FAFAF9]'
-        }`}
-      >
-        <div className="flex items-center gap-3 min-w-0 flex-wrap">
-          {onRangeSelect && (
-            <div
-              role="group"
-              aria-label="Plot drag mode"
-              className="inline-flex items-center bg-[#EBEBE6] rounded p-[2px] gap-0.5 shrink-0"
-            >
-              <button
-                type="button"
-                aria-pressed={interactionMode === 'pan'}
-                onClick={() => setInteractionMode('pan')}
-                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] rounded-[3px] border transition-colors whitespace-nowrap ${
-                  interactionMode === 'pan'
-                    ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
-                    : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
-                }`}
-              >
-                <Move className="w-3 h-3" aria-hidden="true" />
-                <span>Pan</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={interactionMode === 'select'}
-                onClick={() => setInteractionMode('select')}
-                className={`inline-flex items-center gap-1 px-2 h-6 text-[11px] rounded-[3px] border transition-colors whitespace-nowrap ${
-                  interactionMode === 'select'
-                    ? 'bg-white text-[#141413] font-medium border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
-                    : 'text-[#575753] hover:text-[#141413] font-normal border-transparent'
-                }`}
-              >
-                <MoveHorizontal className="w-3 h-3" aria-hidden="true" />
-                <span>{rangeSelectLabel}</span>
-              </button>
-            </div>
-          )}
-
-          <div className="flex items-baseline gap-2 min-w-0 flex-wrap">
-            <h2 className="text-xs font-semibold text-[#141413] tracking-tight whitespace-nowrap">
-              {title}
-            </h2>
-            {subtitle && (
-              <span className="text-[11px] font-mono text-[#8A8A84] truncate">{subtitle}</span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0 flex-wrap">
-          {headerRight}
-
-          <button
-            type="button"
-            onClick={() => setShowRangeControls((v) => !v)}
-            aria-expanded={showRangeControls}
-            className={`inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
-              showRangeControls
-                ? 'bg-white text-[#141413] border-[#D4D4CE] shadow-[0_1px_1px_rgba(0,0,0,0.05)]'
-                : 'text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] border-transparent'
-            }`}
-          >
-            <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
-            <span>Axes</span>
-          </button>
-
-          {isModifiedView && (
-            <button
-              type="button"
-              onClick={() => {
-                setCustomX(null);
-                setCustomY(null);
-              }}
-              className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium rounded text-[#575753] hover:text-[#141413] hover:bg-[#EFEFEC] transition-colors whitespace-nowrap"
-            >
-              <RotateCcw className="w-3 h-3" aria-hidden="true" />
-              <span>Reset</span>
-            </button>
-          )}
-
-          <ExportPlotMenu
-            baseFilename={svgFilename}
-            getSvgString={buildStandaloneSvg}
-            csvExport={csvExport}
-          />
-        </div>
-      </div>
+      {/* Unified Plot Frame Toolbar */}
+      <PlotFrame
+        title={title}
+        subtitle={subtitle}
+        frameless={frameless}
+        hasRangeSelect={Boolean(onRangeSelect)}
+        interactionMode={interactionMode}
+        onInteractionModeChange={setInteractionMode}
+        rangeSelectLabel={rangeSelectLabel}
+        showRangeControls={showRangeControls}
+        onToggleRangeControls={() => setShowRangeControls((v) => !v)}
+        isModifiedView={isModifiedView}
+        onResetView={() => {
+          setCustomX(null);
+          setCustomY(null);
+        }}
+        svgFilename={svgFilename}
+        getSvgString={buildStandaloneSvg}
+        csvExport={csvExport}
+        headerRight={headerRight}
+      />
 
       {/* Optional Axis Range Controls */}
       {showRangeControls && (
-        <div className="mx-4 mb-1 px-3 py-1.5 bg-[#F7F7F5] border border-[#E4E4E0] rounded flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+        <div className="mx-4 mt-1.5 mb-1 px-3 py-1.5 bg-[var(--bg-inspector)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs shrink-0">
           <div className="flex items-center gap-1.5">
-            <label className="text-[#575753] text-[11px] font-medium">X min</label>
+            <label className="text-[var(--ink-secondary)] text-[11px] font-medium">X min</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} X min`}
               value={Number(xDomain[0].toFixed(4))}
               onChange={(e) => updateManualBound('x', 0, e.target.value)}
-              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+              className="w-20 h-6 px-1.5 font-mono tabular-nums text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
             />
-            <label className="text-[#575753] text-[11px] font-medium ml-1">X max</label>
+            <label className="text-[var(--ink-secondary)] text-[11px] font-medium ml-1">X max</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} X max`}
               value={Number(xDomain[1].toFixed(4))}
               onChange={(e) => updateManualBound('x', 1, e.target.value)}
-              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+              className="w-20 h-6 px-1.5 font-mono tabular-nums text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
             />
           </div>
           <div className="flex items-center gap-1.5">
-            <label className="text-[#575753] text-[11px] font-medium">Y min</label>
+            <label className="text-[var(--ink-secondary)] text-[11px] font-medium">Y min</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} Y min`}
               value={Number(yDomain[0].toFixed(4))}
               onChange={(e) => updateManualBound('y', 0, e.target.value)}
-              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+              className="w-20 h-6 px-1.5 font-mono tabular-nums text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
             />
-            <label className="text-[#575753] text-[11px] font-medium ml-1">Y max</label>
+            <label className="text-[var(--ink-secondary)] text-[11px] font-medium ml-1">Y max</label>
             <input
               type="number"
               step="any"
               aria-label={`${title} Y max`}
               value={Number(yDomain[1].toFixed(4))}
               onChange={(e) => updateManualBound('y', 1, e.target.value)}
-              className="w-20 h-6 px-1.5 font-mono text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+              className="w-20 h-6 px-1.5 font-mono tabular-nums text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
             />
           </div>
           <button
@@ -871,7 +808,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               setCustomX(null);
               setCustomY(null);
             }}
-            className="text-[#141413] hover:underline text-[11px] font-medium ml-auto"
+            className="text-[var(--ink-primary)] hover:underline text-[11px] font-medium ml-auto"
           >
             Auto-fit axes
           </button>
@@ -880,7 +817,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
       {/* Minimal Inline Legend */}
       {legendItems.length > 0 && (
-        <div className="px-4 pt-1 pb-0.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#575753]">
+        <div className="px-4 pt-1.5 pb-0.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--ink-secondary)] shrink-0">
           {legendItems.map((item) => (
             <div key={item.id} className="inline-flex items-center gap-1.5">
               {item.type === 'scatter' ? (
@@ -926,10 +863,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   }}
                 />
               )}
-              <span className="text-[#141413] font-medium">{item.label}</span>
+              <span className="text-[var(--ink-primary)] font-medium">{item.label}</span>
             </div>
           ))}
-          <span className="ml-auto text-[10px] font-mono text-[#8A8A84] hidden md:inline">
+          <span className="ml-auto text-[10px] font-mono text-[var(--ink-muted)] hidden md:inline">
             {onRangeSelect
               ? interactionMode === 'select'
                 ? 'Drag horizontally to set window · Esc to pan'
@@ -940,12 +877,26 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       )}
 
       {/* Main Responsive SVG Canvas */}
-      <div ref={containerRef} className="relative w-full select-none px-2 pb-2">
+      <div
+        className={
+          fillHeight
+            ? 'flex-1 min-h-0 flex flex-col px-2 pb-1 overflow-hidden'
+            : 'px-2 pb-2'
+        }
+      >
+        <div
+          ref={containerRef}
+          className={
+            fillHeight
+              ? 'relative flex-1 min-h-0 w-full select-none overflow-hidden'
+              : 'relative w-full select-none'
+          }
+        >
         <svg
           ref={svgRef}
           width={svgWidth}
-          height={height}
-          viewBox={`0 0 ${svgWidth} ${height}`}
+          height={effectiveHeight}
+          viewBox={`0 0 ${svgWidth} ${effectiveHeight}`}
           className={`block w-full ${
             activeDragEdge || hoveredEdge
               ? 'cursor-ew-resize'
@@ -1797,7 +1748,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           {/* Crisp Axis Titles */}
           <text
             x={margin.left + plotW / 2}
-            y={height - 10}
+            y={effectiveHeight - 10}
             textAnchor="middle"
             className="axis-title"
             fontSize={11.5}
@@ -1977,6 +1928,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             </g>
           )}
         </svg>
+        </div>
       </div>
     </section>
   );
