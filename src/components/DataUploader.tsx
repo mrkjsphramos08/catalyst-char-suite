@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Upload, X, FileText } from 'lucide-react';
 import { parseTabularData, extractXYColumns, type ParsedTable } from '../math/parser';
+import { isJcampText, parseJcampDx, type JcampSpectrum } from '../math/jcamp';
 import type { Point2D } from '../math/regression';
 
 export interface UploadedDataset {
@@ -9,12 +10,14 @@ export interface UploadedDataset {
   xCol: number;
   yCol: number;
   points: Point2D[];
+  jcamp?: JcampSpectrum;
 }
 
 interface DataUploaderProps {
   label?: string;
   hint?: string;
   accept?: string;
+  allowJcamp?: boolean;
   onDataLoaded: (dataset: UploadedDataset) => void;
   onClear?: () => void;
   activeDataset?: UploadedDataset | null;
@@ -25,6 +28,7 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
   label = 'Upload Experimental Data',
   hint = '.csv, .tsv, .xy, .txt (headers auto-skipped)',
   accept = '.csv,.tsv,.xy,.txt,text/plain,text/csv',
+  allowJcamp = false,
   onDataLoaded,
   onClear,
   activeDataset,
@@ -38,6 +42,36 @@ export const DataUploader: React.FC<DataUploaderProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
+      if (allowJcamp && isJcampText(text, file.name)) {
+        try {
+          const spec = parseJcampDx(text);
+          setError(null);
+          const yLabel =
+            spec.yMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)';
+          onDataLoaded({
+            fileName: file.name,
+            table: {
+              headers: ['Wavenumber (cm⁻¹)', yLabel],
+              rows: spec.points.map((p) => [p.x, p.y]),
+              columnCount: 2,
+              delimiterLabel: `JCAMP-DX (${spec.yMode === 'transmittance' ? '%T' : 'Abs'})`,
+              skippedHeaderLines: 0,
+            },
+            xCol: 0,
+            yCol: 1,
+            points: spec.points,
+            jcamp: spec,
+          });
+        } catch (err) {
+          setError(
+            `${file.name}: ${
+              err instanceof Error ? err.message : 'Failed to parse JCAMP-DX file.'
+            }`
+          );
+        }
+        return;
+      }
+
       const parsed = parseTabularData(text);
       if (!parsed.ok) {
         setError(`${file.name}: ${parsed.error}`);

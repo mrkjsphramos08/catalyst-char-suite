@@ -17,8 +17,11 @@ import {
   type PlotShadedBand,
 } from '../components/ScientificPlot';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
+import { NistReferencePanel } from '../components/NistReferencePanel';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
+import type { JcampSpectrum } from '../math/jcamp';
+import type { NistIrSearchResult } from '../services/nist';
 import {
   DualWindowControl,
   InlineNotice,
@@ -212,16 +215,52 @@ export const FtirModule: React.FC = () => {
     setActiveGroupIds(preset.defaultActiveGroups);
   };
 
+  const snapWindowToSpectrum = (points: Point2D[], mode: FtirScaleMode) => {
+    if (points.length < 5) return;
+    const pre = preprocessFtirSpectrum(points, {
+      inputMode: mode,
+      displayMode: mode,
+      baselineMode: 'none',
+      sgWindow: 0,
+    });
+    const bands = detectFtirBands(pre.displayPts, {
+      displayMode: mode,
+      prominencePct: 8,
+      minSeparationCm: 45,
+    });
+    if (bands.length > 0) {
+      const strongest = bands.reduce((best, b) => (b.prominence > best.prominence ? b : best));
+      setWinMin(strongest.windowMin);
+      setWinMax(strongest.windowMax);
+      return;
+    }
+    const sorted = [...points].sort((a, b) => a.x - b.x);
+    const lo = sorted[0].x;
+    const hi = sorted[sorted.length - 1].x;
+    const span = Math.max(120, (hi - lo) * 0.12);
+    const mid = (lo + hi) * 0.45;
+    setWinMin(Math.round(Math.max(lo, mid - span)));
+    setWinMax(Math.round(Math.min(hi, mid + span)));
+  };
+
   const handleUploadPrimary = (uploaded: UploadedDataset) => {
-    // Infer %T vs Absorbance from value range
-    const ys = uploaded.points.map((p) => p.y);
-    const maxY = ys.length > 0 ? Math.max(...ys) : 100;
-    const inferredInput: FtirScaleMode = maxY > 5 ? 'transmittance' : 'absorbance';
+    const inferredInput: FtirScaleMode = uploaded.jcamp
+      ? uploaded.jcamp.yMode
+      : (() => {
+          const ys = uploaded.points.map((p) => p.y);
+          const maxY = ys.length > 0 ? Math.max(...ys) : 100;
+          return maxY > 5 ? 'transmittance' : 'absorbance';
+        })();
+
+    const label =
+      uploaded.jcamp && uploaded.jcamp.title && uploaded.jcamp.title !== 'Untitled JCAMP-DX Spectrum'
+        ? uploaded.jcamp.title
+        : uploaded.fileName.replace(/\.[^.]+$/, '');
 
     setDatasets((prev) => [
       {
         id: 'ftir-slot-1',
-        label: uploaded.fileName.replace(/\.[^.]+$/, ''),
+        label,
         presetId: null,
         uploaded,
         inputMode: inferredInput,
@@ -230,15 +269,40 @@ export const FtirModule: React.FC = () => {
       ...prev.slice(1),
     ]);
 
-    if (uploaded.points.length > 5) {
-      const sorted = [...uploaded.points].sort((a, b) => a.x - b.x);
-      const lo = sorted[0].x;
-      const hi = sorted[sorted.length - 1].x;
-      const span = Math.max(120, (hi - lo) * 0.12);
-      const mid = (lo + hi) * 0.45;
-      setWinMin(Math.round(Math.max(lo, mid - span)));
-      setWinMax(Math.round(Math.min(hi, mid + span)));
-    }
+    snapWindowToSpectrum(uploaded.points, inferredInput);
+  };
+
+  const handleLoadNistPrimary = (entry: NistIrSearchResult, spectrum: JcampSpectrum) => {
+    const label = entry.name || spectrum.title || `NIST ${entry.nistId}`;
+    setDatasets((prev) => [
+      {
+        id: 'ftir-slot-1',
+        label: `${label} (NIST ${entry.nistId})`,
+        presetId: null,
+        uploaded: null,
+        inputMode: spectrum.yMode,
+        points: spectrum.points,
+      },
+      ...prev.slice(1),
+    ]);
+    snapWindowToSpectrum(spectrum.points, spectrum.yMode);
+  };
+
+  const handleOverlayNist = (entry: NistIrSearchResult, spectrum: JcampSpectrum) => {
+    if (datasets.length >= 3) return;
+    const label = entry.name || spectrum.title || `NIST ${entry.nistId}`;
+    setDatasets((prev) => [
+      ...prev,
+      {
+        id: `ftir-nist-${entry.nistId}-${Date.now()}`,
+        label: `${label} (NIST ${entry.nistId})`,
+        presetId: null,
+        uploaded: null,
+        inputMode: spectrum.yMode,
+        points: spectrum.points,
+      },
+    ]);
+    if (verticalOffset === 0) setVerticalOffset(35);
   };
 
   const handleSetPrimaryInputMode = (mode: FtirScaleMode) => {
@@ -267,14 +331,22 @@ export const FtirModule: React.FC = () => {
 
   const handleUploadComparison = (uploaded: UploadedDataset) => {
     if (datasets.length >= 3) return;
-    const ys = uploaded.points.map((p) => p.y);
-    const maxY = ys.length > 0 ? Math.max(...ys) : 100;
-    const inferredInput: FtirScaleMode = maxY > 5 ? 'transmittance' : 'absorbance';
+    const inferredInput: FtirScaleMode = uploaded.jcamp
+      ? uploaded.jcamp.yMode
+      : (() => {
+          const ys = uploaded.points.map((p) => p.y);
+          const maxY = ys.length > 0 ? Math.max(...ys) : 100;
+          return maxY > 5 ? 'transmittance' : 'absorbance';
+        })();
+    const label =
+      uploaded.jcamp && uploaded.jcamp.title && uploaded.jcamp.title !== 'Untitled JCAMP-DX Spectrum'
+        ? uploaded.jcamp.title
+        : uploaded.fileName.replace(/\.[^.]+$/, '');
     setDatasets((prev) => [
       ...prev,
       {
         id: `ftir-slot-${Date.now()}`,
-        label: uploaded.fileName.replace(/\.[^.]+$/, ''),
+        label,
         presetId: null,
         uploaded,
         inputMode: inferredInput,
@@ -409,20 +481,29 @@ export const FtirModule: React.FC = () => {
                 </option>
               ))}
               {!primarySlot.presetId && (
-                <option value="__custom__">Uploaded: {primarySlot.label}</option>
+                <option value="__custom__">Loaded: {primarySlot.label}</option>
               )}
             </select>
           </label>
 
           <DataUploader
             label="Upload FTIR Spectrum"
-            hint=".csv, .tsv, .xy, .txt (Wavenumber cm⁻¹, %T or A)"
+            hint=".jdx, .dx, .csv, .tsv, .xy, .txt"
+            accept=".jdx,.dx,.csv,.tsv,.xy,.txt,text/plain,text/csv"
+            allowJcamp
             onDataLoaded={handleUploadPrimary}
             activeDataset={primarySlot.uploaded}
             onClear={() => handleSelectPrimaryPreset(FTIR_PRESETS[0].id)}
             compact
           />
         </SidebarSection>
+
+        <NistReferencePanel
+          datasetCount={datasets.length}
+          maxDatasets={3}
+          onLoadPrimary={handleLoadNistPrimary}
+          onOverlaySpectrum={handleOverlayNist}
+        />
 
         <SidebarSection title="Scale, Axis & Preprocessing">
           <div className="space-y-2.5">
@@ -613,7 +694,9 @@ export const FtirModule: React.FC = () => {
 
               <DataUploader
                 label="Upload Comparison Spectrum"
-                hint="Overlay up to 3 FTIR spectra"
+                hint=".jdx, .dx, .csv, .tsv, .xy, .txt (up to 3)"
+                accept=".jdx,.dx,.csv,.tsv,.xy,.txt,text/plain,text/csv"
+                allowJcamp
                 onDataLoaded={handleUploadComparison}
                 compact
               />

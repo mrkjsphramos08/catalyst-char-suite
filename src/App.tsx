@@ -67,7 +67,7 @@ export default function App() {
 
           {/* Zone 3: Subtle Offline/Live Indicator (clean unboxed text) */}
           <div className="hidden md:block text-xs font-mono text-[#5A6070] whitespace-nowrap shrink-0">
-            Client-Side Math · Live COD
+            Client-Side Math · Live COD &amp; NIST
           </div>
         </div>
       </header>
