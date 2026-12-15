@@ -1,13 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronRight,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   Loader2,
   Search,
+  Settings,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -25,7 +24,10 @@ import {
   simulatePowderXrdFromCif,
   type SimulatedStickPeak,
 } from '../math/cifXrd';
+import type { PhaseMatchScore } from '../math/xrd';
 import { SidebarSection } from './ControlPrimitives';
+
+const QUICK_SEARCH_CHIPS = ['Li, Co, O', 'Co, O', 'Ni, O', 'Ti, O'] as const;
 
 export interface LoadedReferencePhase {
   id: string;
@@ -45,6 +47,7 @@ export const REFERENCE_PHASE_COLORS = ['#0F766E', '#B45309', '#6D28D9'];
 
 interface CodReferencePanelProps {
   loadedPhases: LoadedReferencePhase[];
+  phaseMatchScores?: Record<string, PhaseMatchScore>;
   activeLambda: number;
   activeRadLabel: string;
   onAddPhase: (phase: Omit<LoadedReferencePhase, 'color'>) => void;
@@ -89,6 +92,7 @@ function downloadStickCsv(
 
 export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   loadedPhases,
+  phaseMatchScores = {},
   activeLambda,
   activeRadLabel,
   onAddPhase,
@@ -119,45 +123,73 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
 
   const atLimit = loadedPhases.length >= 3;
 
-  const handleSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  const runSearch = async (query: {
+    elements: string;
+    exactElements: boolean;
+    text: string;
+    codId: string;
+  }) => {
     setErrorState(null);
     setSearching(true);
     try {
       const entries = await searchCod({
-        elements,
-        exactElements,
-        text: mineralText,
-        codId: codIdQuery,
+        elements: query.elements,
+        exactElements: query.exactElements,
+        text: query.text,
+        codId: query.codId,
         limit: maxResults,
         proxyPrefix,
       });
       setResults(entries);
       if (entries.length === 0) {
         setErrorState({
-          message: 'No matching COD entries found. Try broadening elements or removing exact-element filter.',
+          message:
+            'No matching COD entries found. Try broadening elements or removing exact-element filter.',
         });
       }
     } catch (err) {
       const codErr = err as CodFetchError;
       const fallbackUrl =
         codErr.directUrl ??
-        (codIdQuery.trim()
-          ? buildCodCifUrl(codIdQuery)
+        (query.codId.trim()
+          ? buildCodCifUrl(query.codId)
           : buildCodSearchUrl({
-              elements,
-              exactElements,
-              text: mineralText,
-              codId: codIdQuery,
+              elements: query.elements,
+              exactElements: query.exactElements,
+              text: query.text,
+              codId: query.codId,
             }));
       setErrorState({
         message: codErr.message || 'COD search failed.',
-        directUrl: codErr.isCorsOrNetwork ? fallbackUrl : undefined,
-        codId: codIdQuery.trim() || undefined,
+        directUrl: codErr.isCorsOrNetwork || codErr.directUrl ? fallbackUrl : undefined,
+        codId: query.codId.trim() || undefined,
       });
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    await runSearch({
+      elements,
+      exactElements,
+      text: mineralText,
+      codId: codIdQuery,
+    });
+  };
+
+  const handleQuickChip = (chipElements: string) => {
+    setElements(chipElements);
+    setExactElements(true);
+    setMineralText('');
+    setCodIdQuery('');
+    void runSearch({
+      elements: chipElements,
+      exactElements: true,
+      text: '',
+      codId: '',
+    });
   };
 
   const handleLoadCodEntry = async (entry: CodSearchEntry) => {
@@ -253,25 +285,81 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
     <SidebarSection
       title="COD Reference Search"
       action={
-        <span className="font-mono text-[11px] text-[#5A6070]">
-          {loadedPhases.length}/3 loaded
-        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="font-mono text-[11px] text-[#5A6070]">
+            {loadedPhases.length}/3 loaded
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowProxySettings((v) => !v)}
+            aria-expanded={showProxySettings}
+            aria-label="Connection / Proxy Settings"
+            title="Connection / Proxy Settings"
+            className={`p-1 rounded transition-colors ${
+              showProxySettings || proxyPrefix.trim()
+                ? 'text-[#1D4ED8] bg-[#1D4ED8]/10'
+                : 'text-[#5A6070] hover:text-[#111318] hover:bg-[#F7F7F5]'
+            }`}
+          >
+            <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
       }
     >
+      {showProxySettings && (
+        <div className="p-2 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-1">
+          <label className="block">
+            <span className="block text-[10px] font-medium text-[#5A6070] mb-0.5">
+              Optional CORS Proxy Override (blank = built-in /api/cod)
+            </span>
+            <input
+              type="url"
+              aria-label="CORS Proxy Prefix"
+              value={proxyPrefix}
+              onChange={(e) => setProxyPrefix(e.target.value)}
+              placeholder="https://corsproxy.io/?"
+              className="w-full px-2 py-1 text-[11px] font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+            />
+          </label>
+        </div>
+      )}
+
       <form onSubmit={handleSearch} className="space-y-2">
-        <label className="block">
-          <span className="block text-[11px] text-[#5A6070] mb-0.5">
-            Elements (comma-separated)
-          </span>
-          <input
-            type="text"
-            aria-label="COD Elements"
-            value={elements}
-            onChange={(e) => setElements(e.target.value)}
-            placeholder="e.g. Co, O or Li, Co, O"
-            className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
-          />
-        </label>
+        <div className="space-y-1.5">
+          <label className="block">
+            <span className="block text-[11px] text-[#5A6070] mb-0.5">
+              Elements (comma-separated)
+            </span>
+            <input
+              type="text"
+              aria-label="COD Elements"
+              value={elements}
+              onChange={(e) => setElements(e.target.value)}
+              placeholder="e.g. Co, O or Li, Co, O"
+              className="w-full px-2 py-1 text-xs font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
+            />
+          </label>
+
+          {/* 4 One-Click Quick Search Chips */}
+          <div
+            className="grid grid-cols-4 gap-1"
+            role="group"
+            aria-label="Quick element searches"
+          >
+            {QUICK_SEARCH_CHIPS.map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={searching}
+                onClick={() => handleQuickChip(chip)}
+                className="px-1.5 py-0.5 text-[10px] font-mono text-[#111318] bg-[#F7F7F5] hover:bg-[#1D4ED8]/10 hover:text-[#1D4ED8] hover:border-[#1D4ED8]/40 border border-[#E2E4E9] rounded transition-colors whitespace-nowrap truncate"
+                title={`Quick search COD for exact elements: ${chip}`}
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <label className="flex items-center justify-between gap-2 text-xs text-[#111318] cursor-pointer">
           <span>Exact elements only (nel)</span>
@@ -339,41 +427,6 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           </button>
         </div>
       </form>
-
-      {/* Collapsible Connection / Proxy Settings */}
-      <div className="border-t border-[#E2E4E9] pt-2">
-        <button
-          type="button"
-          onClick={() => setShowProxySettings((v) => !v)}
-          aria-expanded={showProxySettings}
-          className="flex items-center gap-1 text-[11px] font-medium text-[#5A6070] hover:text-[#111318]"
-        >
-          {showProxySettings ? (
-            <ChevronDown className="w-3 h-3" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="w-3 h-3" aria-hidden="true" />
-          )}
-          <span>Connection / Proxy Settings</span>
-        </button>
-
-        {showProxySettings && (
-          <div className="mt-1.5 space-y-1">
-            <label className="block">
-              <span className="block text-[10px] text-[#5A6070] mb-0.5">
-                Optional CORS Proxy Override (blank = built-in /api/cod)
-              </span>
-              <input
-                type="url"
-                aria-label="CORS Proxy Prefix"
-                value={proxyPrefix}
-                onChange={(e) => setProxyPrefix(e.target.value)}
-                placeholder="https://corsproxy.io/?"
-                className="w-full px-2 py-1 text-[11px] font-mono bg-white border border-[#E2E4E9] rounded text-[#111318] focus:outline-none focus:border-[#1D4ED8]"
-              />
-            </label>
-          </div>
-        )}
-      </div>
 
       {/* Inline Error / CORS Fallback Banner */}
       {errorState && (
@@ -513,26 +566,46 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           <div className="text-[11px] font-semibold text-[#5A6070]">
             Active Reference Stick Overlays ({loadedPhases.length}/3)
           </div>
-          {loadedPhases.map((phase) => (
-            <div
-              key={phase.id}
-              className="p-2.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-2"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-start gap-2 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-xs mt-1 shrink-0"
-                    style={{ backgroundColor: phase.color }}
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-baseline gap-1.5 flex-wrap">
-                      <span className="font-mono text-xs font-semibold text-[#111318]">
-                        {phase.formula}
-                      </span>
-                      <span className="font-mono text-[10px] text-[#5A6070]">
-                        {phase.spaceGroup}
-                      </span>
-                    </div>
+          {loadedPhases.map((phase) => {
+            const match = phaseMatchScores[phase.id];
+            const scoreTone =
+              match && match.total > 0
+                ? match.scorePct >= 70
+                  ? 'text-[#0F766E] bg-[#0F766E]/10 border-[#0F766E]/30'
+                  : match.scorePct >= 40
+                  ? 'text-[#B45309] bg-[#B45309]/10 border-[#B45309]/30'
+                  : 'text-[#5A6070] bg-white border-[#E2E4E9]'
+                : 'text-[#5A6070] bg-white border-[#E2E4E9]';
+
+            return (
+              <div
+                key={phase.id}
+                className="p-2.5 bg-[#F7F7F5] border border-[#E2E4E9] rounded space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-xs mt-1 shrink-0"
+                      style={{ backgroundColor: phase.color }}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-mono text-xs font-semibold text-[#111318]">
+                          {phase.formula}
+                        </span>
+                        {match && match.total > 0 && (
+                          <span
+                            data-testid={`phase-match-score-${phase.id}`}
+                            title={`${match.matched}/${match.total} top reference sticks (I ≥ 10%) within ±0.25° of detected experimental peaks`}
+                            className={`px-1.5 py-0.2 text-[10px] font-mono font-semibold tabular-nums border rounded ${scoreTone}`}
+                          >
+                            {match.scorePct}% match
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-[#5A6070]">
+                          {phase.spaceGroup}
+                        </span>
+                      </div>
                     <div className="text-[10px] font-mono text-[#5A6070] flex items-center gap-1.5 flex-wrap">
                       <span>{phase.peaks.length} sticks</span>
                       <span>·</span>
@@ -596,16 +669,17 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => downloadStickCsv(phase, activeLambda, activeRadLabel)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded transition-colors"
-              >
-                <Download className="w-3 h-3" aria-hidden="true" />
-                <span>Save as CSV Stick List</span>
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => downloadStickCsv(phase, activeLambda, activeRadLabel)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium text-[#111318] bg-white border border-[#E2E4E9] hover:border-[#1D4ED8] hover:text-[#1D4ED8] rounded transition-colors"
+                >
+                  <Download className="w-3 h-3" aria-hidden="true" />
+                  <span>Save as CSV Stick List</span>
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
     </SidebarSection>

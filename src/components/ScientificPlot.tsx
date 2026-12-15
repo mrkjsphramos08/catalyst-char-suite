@@ -1,5 +1,12 @@
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
-import { Download, FileSpreadsheet, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import {
+  Download,
+  FileSpreadsheet,
+  Move,
+  MoveHorizontal,
+  RotateCcw,
+  SlidersHorizontal,
+} from 'lucide-react';
 import type { Point2D } from '../math/regression';
 
 export interface StickMetadata {
@@ -71,6 +78,8 @@ export interface ScientificPlotProps {
   svgFilename?: string;
   csvExport?: PlotExportCsvConfig;
   headerRight?: React.ReactNode;
+  onRangeSelect?: (min: number, max: number) => void;
+  rangeSelectLabel?: string;
   testId?: string;
 }
 
@@ -143,6 +152,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   svgFilename = 'phaselab_figure.svg',
   csvExport,
   headerRight,
+  onRangeSelect,
+  rangeSelectLabel = 'Select Fit Window',
   testId,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -153,6 +164,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const [customX, setCustomX] = useState<[number, number] | null>(null);
   const [customY, setCustomY] = useState<[number, number] | null>(null);
   const [showRangeControls, setShowRangeControls] = useState(false);
+  const [interactionMode, setInteractionMode] = useState<'pan' | 'select'>('pan');
 
   // Interactive hover crosshair & stick tooltip state
   const [hoverInfo, setHoverInfo] = useState<{
@@ -184,6 +196,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     startYDom: [number, number];
   } | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+
+  // Horizontal range selection drag state (Shift+Drag or Select Fit Window mode)
+  const rangeDragRef = useRef<{ startXData: number; currentXData: number } | null>(null);
+  const [dragSelection, setDragSelection] = useState<[number, number] | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -312,6 +328,19 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
 
+    if (rangeDragRef.current && onRangeSelect) {
+      const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
+      const currX = unmapX(clampedPx);
+      rangeDragRef.current.currentXData = currX;
+      const lo = Math.min(rangeDragRef.current.startXData, currX);
+      const hi = Math.max(rangeDragRef.current.startXData, currX);
+      setDragSelection([lo, hi]);
+      if (hi - lo >= 0.15) {
+        onRangeSelect(Number(lo.toFixed(2)), Number(hi.toFixed(2)));
+      }
+      return;
+    }
+
     if (dragRef.current) {
       const dxPx = e.clientX - dragRef.current.startClientX;
       const dyPx = e.clientY - dragRef.current.startClientY;
@@ -431,6 +460,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     ) {
       return;
     }
+    if (onRangeSelect && (interactionMode === 'select' || e.shiftKey)) {
+      e.preventDefault();
+      const startXData = unmapX(px);
+      rangeDragRef.current = { startXData, currentXData: startXData };
+      setDragSelection([startXData, startXData]);
+      setHoverInfo(null);
+      return;
+    }
+
     dragRef.current = {
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -441,6 +479,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   };
 
   const handleMouseUp = () => {
+    if (rangeDragRef.current && onRangeSelect) {
+      const lo = Math.min(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
+      const hi = Math.max(rangeDragRef.current.startXData, rangeDragRef.current.currentXData);
+      if (hi - lo >= 0.15) {
+        onRangeSelect(Number(lo.toFixed(2)), Number(hi.toFixed(2)));
+      }
+      rangeDragRef.current = null;
+      setDragSelection(null);
+    }
     dragRef.current = null;
     setIsPanning(false);
   };
@@ -585,6 +632,40 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
           {headerRight}
+          {onRangeSelect && (
+            <div
+              role="group"
+              aria-label="Plot drag mode"
+              className="inline-flex items-center bg-[#F7F7F5] border border-[#E2E4E9] rounded p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'pan'}
+                onClick={() => setInteractionMode('pan')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-xs transition-colors whitespace-nowrap ${
+                  interactionMode === 'pan'
+                    ? 'bg-white text-[#111318] border border-[#E2E4E9]'
+                    : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                }`}
+              >
+                <Move className="w-3 h-3" aria-hidden="true" />
+                <span>Pan</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={interactionMode === 'select'}
+                onClick={() => setInteractionMode('select')}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium rounded-xs transition-colors whitespace-nowrap ${
+                  interactionMode === 'select'
+                    ? 'bg-[#1D4ED8] text-white border border-[#1D4ED8]'
+                    : 'text-[#5A6070] hover:text-[#111318] border border-transparent'
+                }`}
+              >
+                <MoveHorizontal className="w-3 h-3" aria-hidden="true" />
+                <span>{rangeSelectLabel}</span>
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => setShowRangeControls((v) => !v)}
@@ -724,7 +805,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             </div>
           ))}
           <span className="ml-auto text-[11px] text-[#5A6070] hidden sm:inline">
-            Scroll to zoom · Drag to pan
+            {onRangeSelect
+              ? interactionMode === 'select'
+                ? 'Drag horizontally across a peak to set fit window'
+                : 'Scroll to zoom · Drag to pan · Shift+Drag for fit window'
+              : 'Scroll to zoom · Drag to pan'}
           </span>
         </div>
       )}
@@ -736,7 +821,13 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           width={svgWidth}
           height={height}
           viewBox={`0 0 ${svgWidth} ${height}`}
-          className={`block w-full ${isPanning ? 'cursor-grabbing' : 'cursor-crosshair'}`}
+          className={`block w-full ${
+            isPanning
+              ? 'cursor-grabbing'
+              : onRangeSelect && interactionMode === 'select'
+              ? 'cursor-col-resize'
+              : 'cursor-crosshair'
+          }`}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => {
             setHoverInfo(null);
@@ -855,6 +946,36 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                     {highlightRange.label}
                   </text>
                 )}
+              </g>
+            )}
+
+            {/* Live range-drag preview overlay */}
+            {dragSelection && dragSelection[1] > dragSelection[0] && (
+              <g data-export-ignore="true">
+                <rect
+                  x={mapX(dragSelection[0])}
+                  y={margin.top}
+                  width={Math.max(1, mapX(dragSelection[1]) - mapX(dragSelection[0]))}
+                  height={plotH}
+                  fill="#1D4ED8"
+                  fillOpacity={0.14}
+                />
+                <line
+                  x1={mapX(dragSelection[0])}
+                  y1={margin.top}
+                  x2={mapX(dragSelection[0])}
+                  y2={margin.top + plotH}
+                  stroke="#1D4ED8"
+                  strokeWidth={1.5}
+                />
+                <line
+                  x1={mapX(dragSelection[1])}
+                  y1={margin.top}
+                  x2={mapX(dragSelection[1])}
+                  y2={margin.top + plotH}
+                  stroke="#1D4ED8"
+                  strokeWidth={1.5}
+                />
               </g>
             )}
 
