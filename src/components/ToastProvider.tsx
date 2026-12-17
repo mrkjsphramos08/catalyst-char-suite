@@ -40,10 +40,12 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const id = nextIdRef.current++;
       const duration = options.durationMs ?? 3500;
       setToasts((prev) => [...prev.slice(-2), { ...options, id }]);
-      const timer = window.setTimeout(() => {
-        dismissToast(id);
-      }, duration);
-      timersRef.current.set(id, timer);
+      if (duration > 0) {
+        const timer = window.setTimeout(() => {
+          dismissToast(id);
+        }, duration);
+        timersRef.current.set(id, timer);
+      }
     },
     [dismissToast]
   );

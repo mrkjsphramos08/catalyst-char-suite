@@ -32,6 +32,8 @@ import { simulatePowderXrdFromCif } from './math/cifXrd';
 import { isJcampText, parseJcampDx } from './math/jcamp';
 import { isRruffText, parseRruffTxt } from './math/rruff';
 import type { ModuleId } from './utils/workspace';
+import { registerServiceWorker, subscribeNetworkStatus } from './utils/registerSw';
+import { PwaInstallButton } from './components/ui/PwaInstallButton';
 
 const MODULES: Array<{ id: ModuleId; label: string; shortLabel: string; keyNum: string }> = [
   { id: 'xrd', label: 'XRD', shortLabel: 'XRD', keyNum: '1' },
@@ -102,6 +104,41 @@ const WorkbenchShell: React.FC = () => {
       nameInputRef.current?.select();
     }
   }, [isEditingName]);
+
+  // Register production PWA service worker & calm offline/online status toasts
+  useEffect(() => {
+    const cleanupSw = registerServiceWorker({
+      onUpdateReady: (applyUpdate) => {
+        showToast({
+          message: 'New PhaseLab version available',
+          detail: 'Reload when ready to apply update',
+          actionLabel: 'Reload',
+          onAction: applyUpdate,
+          durationMs: 0,
+        });
+      },
+    });
+
+    const cleanupNet = subscribeNetworkStatus({
+      onOffline: () => {
+        showToast({
+          message: 'Offline mode — all 5 analysis modules and local file parsers remain active',
+          durationMs: 5000,
+        });
+      },
+      onOnline: () => {
+        showToast({
+          message: 'Back online — COD and NIST search available',
+          durationMs: 4000,
+        });
+      },
+    });
+
+    return () => {
+      cleanupSw();
+      cleanupNet();
+    };
+  }, [showToast]);
 
   const handleSaveSession = useCallback(() => {
     const { filename, json } = exportSessionFile();
@@ -1003,6 +1040,8 @@ const WorkbenchShell: React.FC = () => {
           <Search className="w-3.5 h-3.5" aria-hidden="true" />
           <kbd className="hidden lg:inline font-mono text-[11px] text-[var(--ink-muted)]">⌘K</kbd>
         </button>
+
+        <PwaInstallButton />
 
         <button
           type="button"

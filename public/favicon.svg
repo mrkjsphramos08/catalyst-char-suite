@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="PhaseLab emblem">
+  <rect x="0" y="0" width="32" height="32" rx="6" fill="#18181B" />
+  <path
+    d="M4.5 23H9.5L11.8 18.2L13.5 23H15L17.5 7.5L20 23H22.2L23.8 15.8L25.5 23H27.5"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <line
+    x1="17.5"
+    y1="23.5"
+    x2="17.5"
+    y2="26.5"
+    stroke="#FFFFFF"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+</svg>
