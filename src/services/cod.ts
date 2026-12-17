@@ -206,7 +206,8 @@ function buildCodSearchQuery(params: CodSearchParams): URLSearchParams {
   });
 
   if (params.exactElements && elements.length > 0) {
-    qs.set('nel', String(elements.length));
+    qs.set('strictmin', String(elements.length));
+    qs.set('strictmax', String(elements.length));
   }
 
   const formattedFormula = formatCodFormulaHill(params.formula);
@@ -430,7 +431,7 @@ export function inferCrystalSystemFromSpaceGroup(
 async function fetchWithTimeout(
   requestUrl: string,
   directUrl: string,
-  timeoutMs = 12000
+  timeoutMs = 24000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -444,9 +445,23 @@ async function fetchWithTimeout(
       },
     });
     if (!response.ok) {
+      let serverMessage = '';
+      try {
+        const text = await response.text();
+        const parsed = JSON.parse(text) as { error?: unknown };
+        if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+          serverMessage = parsed.error.trim();
+        }
+      } catch {
+        // Fallback to HTTP status text below
+      }
       const err: CodFetchError = new Error(
-        `COD returned HTTP ${response.status} (${response.statusText || 'Request failed'}).`
+        serverMessage ||
+          `COD returned HTTP ${response.status} (${response.statusText || 'Request failed'}).`
       );
+      if (response.status === 504) {
+        err.isTimeout = true;
+      }
       err.directUrl = directUrl;
       throw err;
     }
@@ -455,7 +470,7 @@ async function fetchWithTimeout(
     const err = rawErr as Error & { name?: string };
     if (err?.name === 'AbortError') {
       const timeoutErr: CodFetchError = new Error(
-        'Request to Crystallography Open Database timed out after 12 seconds.'
+        'COD upstream timed out — try adding a formula, space group, or narrower element filter.'
       );
       timeoutErr.isTimeout = true;
       timeoutErr.isCorsOrNetwork = true;
@@ -509,7 +524,7 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
     return [...cached];
   }
 
-  const res = await fetchWithTimeout(requestUrl, directUrl, 12000);
+  const res = await fetchWithTimeout(requestUrl, directUrl, 24000);
   const text = await res.text();
 
   if (!text.trim()) {
@@ -529,6 +544,9 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
     return [];
   }
 
+  const reqElements = parseElementList(params.elements);
+  const enforceExact = Boolean(params.exactElements && reqElements.length > 0);
+  const reqElementSet = new Set(reqElements);
   const out: CodSearchEntry[] = [];
 
   for (let i = 0; i < parsed.length && out.length < limit; i++) {
@@ -536,9 +554,20 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
     const codId = String(item.file ?? item.codid ?? '').trim();
     if (!codId) continue;
 
+    const formula = cleanFormula(item.formula ?? item.calcformula);
+    if (enforceExact) {
+      const rowEls = Array.from(new Set(formula.match(/[A-Z][a-z]?/g) ?? []));
+      if (
+        rowEls.length !== reqElementSet.size ||
+        rowEls.some((el) => !reqElementSet.has(el))
+      ) {
+        continue;
+      }
+    }
+
     out.push({
       codId,
-      formula: cleanFormula(item.formula ?? item.calcformula),
+      formula,
       sg: String(item.sg ?? item.sgHall ?? '—').trim() || '—',
       mineral: String(item.mineral ?? '').trim(),
       chemname: String(item.chemname ?? '').trim(),
@@ -571,7 +600,7 @@ export async function fetchCodCif(codId: string, proxyPrefix?: string): Promise<
     return cached;
   }
 
-  const res = await fetchWithTimeout(requestUrl, directUrl, 12000);
+  const res = await fetchWithTimeout(requestUrl, directUrl, 24000);
   const cifText = await res.text();
   if (!cifText.trim() || !/_cell_length_a/i.test(cifText)) {
     throw new Error(`Downloaded data for COD ${cleanId} does not appear to be a valid CIF file.`);

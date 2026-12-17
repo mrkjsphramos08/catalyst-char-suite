@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import {
-  FTIR_FUNCTIONAL_GROUPS,
   FTIR_MATERIAL_FAMILIES,
   FTIR_PRESETS,
   detectFtirBands,
@@ -14,6 +13,8 @@ import {
 import type { SavitzkyGolayWindow } from '../math/xrd';
 import type { Point2D } from '../math/regression';
 import { formatFixed } from '../utils/formatters';
+import { getDefaultActiveFtirGroupIds, getFtirOverlayGroups } from '../utils/ftirOverlays';
+import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
   type PlotSeries,
@@ -109,10 +110,15 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     display,
   } = derived.ftir;
 
-  // Functional-group top-margin architectural range brackets
+  const familyOverlayGroups = useMemo(
+    () => getFtirOverlayGroups(materialFamily),
+    [materialFamily]
+  );
+
+  // Functional-group top-margin architectural range brackets synced with Material Family
   const activeShadedBands = useMemo<PlotShadedBand[]>(() => {
     const selected = new Set(activeGroupIds);
-    return FTIR_FUNCTIONAL_GROUPS.filter((g) => selected.has(g.id)).map((g) => ({
+    return familyOverlayGroups.filter((g) => selected.has(g.id)).map((g) => ({
       id: g.id,
       min: g.minCm,
       max: g.maxCm,
@@ -120,7 +126,12 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
       color: g.color,
       style: 'top-bracket' as const,
     }));
-  }, [activeGroupIds]);
+  }, [activeGroupIds, familyOverlayGroups]);
+
+  const visibleActiveGroupCount = useMemo(() => {
+    const selected = new Set(activeGroupIds);
+    return familyOverlayGroups.filter((g) => selected.has(g.id)).length;
+  }, [activeGroupIds, familyOverlayGroups]);
 
   // Build SVG plot series
   const plotSeries = useMemo<PlotSeries[]>(() => {
@@ -182,8 +193,8 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     ]);
     setWinMin(preset.defaultWindow[0]);
     setWinMax(preset.defaultWindow[1]);
-    setActiveGroupIds(preset.defaultActiveGroups);
     setMaterialFamily(preset.defaultMaterialFamily);
+    setActiveGroupIds(getDefaultActiveFtirGroupIds(preset.defaultMaterialFamily));
   };
 
   const snapWindowToSpectrum = (points: Point2D[], mode: FtirScaleMode) => {
@@ -241,6 +252,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     ]);
 
     setMaterialFamily('auto');
+    setActiveGroupIds(getDefaultActiveFtirGroupIds('auto'));
     snapWindowToSpectrum(uploaded.points, inferredInput);
   };
 
@@ -285,6 +297,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
       ...prev.slice(1),
     ]);
     setMaterialFamily('auto');
+    setActiveGroupIds(getDefaultActiveFtirGroupIds('auto'));
     snapWindowToSpectrum(spectrum.points, spectrum.yMode);
   };
 
@@ -406,7 +419,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
 
   const csvExport = useMemo(
     () => ({
-      filename: `phaselab_ftir_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`,
+      filename: `phaselab_ftir_${sanitizeFilename(primarySlot.label)}.csv`,
       metadata: [
         ['Module', 'FTIR Spectroscopy'],
         ['Primary Spectrum', primarySlot.label],
@@ -557,7 +570,11 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
             <select
               aria-label="FTIR material family context"
               value={materialFamily}
-              onChange={(e) => setMaterialFamily(e.target.value as FtirMaterialFamily)}
+              onChange={(e) => {
+                const nextFamily = e.target.value as FtirMaterialFamily;
+                setMaterialFamily(nextFamily);
+                setActiveGroupIds(getDefaultActiveFtirGroupIds(nextFamily));
+              }}
               className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
             >
               {FTIR_MATERIAL_FAMILIES.map((fam) => (
@@ -708,13 +725,13 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
                 Functional-Group Overlays
               </h3>
               <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                {activeGroupIds.length}/{FTIR_FUNCTIONAL_GROUPS.length} active
+                {visibleActiveGroupCount}/{familyOverlayGroups.length} active
               </span>
             </div>
             <div className="flex items-center gap-1.5 text-xs">
               <button
                 type="button"
-                onClick={() => setActiveGroupIds(FTIR_FUNCTIONAL_GROUPS.map((g) => g.id))}
+                onClick={() => setActiveGroupIds(familyOverlayGroups.map((g) => g.id))}
                 className="h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[3px] transition-colors"
               >
                 Show All
@@ -733,7 +750,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
             className="flex flex-wrap items-center gap-1.5"
             data-testid="ftir-group-library"
           >
-            {FTIR_FUNCTIONAL_GROUPS.map((group) => {
+            {familyOverlayGroups.map((group) => {
               const active = activeGroupIds.includes(group.id);
               return (
                 <button
@@ -994,9 +1011,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
                     ]
                   : []
               }
-              svgFilename={`phaselab_ftir_${primarySlot.label
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '_')}.svg`}
+              svgFilename={`phaselab_ftir_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="ftir-primary-plot"
             />

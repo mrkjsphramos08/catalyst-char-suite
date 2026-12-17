@@ -6,17 +6,20 @@ export interface FitQualityChipProps {
   /** Optional custom threshold for "Good" tier (default 0.99; e.g. 0.98 for Tauc). */
   goodMin?: number;
   moderateMin?: number;
+  /** Render the verbose text tier ("· Good") inline; defaults to false so narrow accordion headers never clip. */
+  showLabel?: boolean;
   className?: string;
 }
 
 /**
- * Compact archival fit-quality chip pairing status dot + R² + non-color text label
- * (Good / Moderate / Poor fit) for WCAG 2.2 AA color independence.
+ * Compact archival fit-quality chip pairing status dot + R² value, exposing full
+ * Good / Moderate / Poor assessment via title and aria-label.
  */
 export const FitQualityChip: React.FC<FitQualityChipProps> = ({
   rSquared,
   goodMin,
   moderateMin,
+  showLabel = false,
   className = '',
 }) => {
   const assessment = classifyFitQuality(rSquared, { goodMin, moderateMin });
@@ -40,20 +43,27 @@ export const FitQualityChip: React.FC<FitQualityChipProps> = ({
             dot: 'bg-[var(--status-error)]',
           };
 
+  const fullSummary = `Coefficient of determination R² = ${assessment.formattedR2} (${assessment.label})`;
+
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-[var(--radius-xs)] border text-[11px] font-mono tabular-nums leading-tight ${toneStyle.badge} ${className}`}
-      title={`Coefficient of determination R² = ${assessment.formattedR2} (${assessment.label})`}
+      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] border text-[10.5px] font-mono tabular-nums leading-tight whitespace-nowrap shrink-0 ${toneStyle.badge} ${className}`}
+      title={fullSummary}
+      aria-label={fullSummary}
     >
       <span
         className={`w-1.5 h-1.5 rounded-full shrink-0 ${toneStyle.dot}`}
         aria-hidden="true"
       />
       <span>R² {assessment.formattedR2}</span>
-      <span className="opacity-60" aria-hidden="true">
-        ·
-      </span>
-      <span className="font-sans font-medium">{assessment.label}</span>
+      {showLabel && (
+        <>
+          <span className="opacity-60" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-sans font-medium">{assessment.label}</span>
+        </>
+      )}
     </span>
   );
 };

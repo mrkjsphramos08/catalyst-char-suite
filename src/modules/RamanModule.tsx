@@ -48,6 +48,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { RamanDatasetSlot } from '../utils/workspace';
 import { formatFixed } from '../utils/formatters';
+import { sanitizeFilename } from '../utils/plotExport';
 
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 const DECONV_SUBPEAK_COLORS = ['#0F766E', '#B45309', '#6D28D9'];
@@ -530,7 +531,7 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
 
   const csvExport = useMemo(
     () => ({
-      filename: `phaselab_raman_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`,
+      filename: `phaselab_raman_${sanitizeFilename(primarySlot.label)}.csv`,
       metadata: [
         ['Module', 'Raman Spectroscopy'],
         ['Primary Spectrum', primarySlot.label],
@@ -1324,9 +1325,7 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
                     ]
                   : []
               }
-              svgFilename={`phaselab_raman_${primarySlot.label
-                .toLowerCase()
-                .replace(/[^a-z0-9]+/g, '_')}.svg`}
+              svgFilename={`phaselab_raman_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="raman-primary-plot"
             />

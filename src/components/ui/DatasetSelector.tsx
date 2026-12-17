@@ -121,18 +121,18 @@ export const DatasetSelector: React.FC<DatasetSelectorProps> = ({
         title={triggerFullTitle}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyDown}
-        className={`w-full h-8 px-2.5 bg-[var(--bg-canvas)] border rounded-[var(--radius-control)] text-left flex items-center justify-between gap-2 transition-colors ${
+        className={`w-full min-h-[36px] px-2.5 py-1.5 bg-[var(--bg-canvas)] border rounded-[var(--radius-control)] text-left flex items-center justify-between gap-2 transition-colors ${
           open
             ? 'border-[var(--cta-bg)]'
             : 'border-[var(--border-control)] hover:border-[var(--border-strong)]'
         }`}
       >
-        <div className="min-w-0 flex-1 flex items-baseline gap-1.5">
+        <div className="min-w-0 flex-1 flex flex-col justify-center leading-tight">
           <span className="text-xs font-medium text-[var(--ink-primary)] truncate">
             {triggerPrimary}
           </span>
           {triggerSecondary && (
-            <span className="text-[10.5px] font-mono text-[var(--ink-muted)] truncate shrink">
+            <span className="text-[10.5px] font-mono text-[var(--ink-muted)] truncate mt-0.5">
               {triggerSecondary}
             </span>
           )}

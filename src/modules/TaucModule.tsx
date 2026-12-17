@@ -13,6 +13,7 @@ import {
 } from '../math/tauc';
 import type { Point2D } from '../math/regression';
 import { formatFixed, formatR2, formatSignedDelta } from '../utils/formatters';
+import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
   type PlotAnnotation,
@@ -516,7 +517,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
 
   const csvExport = useMemo(
     () => ({
-      filename: `phaselab_tauc_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`,
+      filename: `phaselab_tauc_${sanitizeFilename(activeName)}.csv`,
       metadata: [
         ['Module', 'UV-Vis / DRS Tauc Band Gap'],
         ['Dataset', activeFullName],
@@ -638,7 +639,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
       </InspectorAccordion>
 
       <InspectorAccordion
-        title="Extrapolation & Fit Windows"
+        title="Extrapolation"
         defaultOpen
         meta={<FitQualityChip rSquared={analysis.valid ? analysis.rSquared : null} goodMin={0.98} />}
       >
@@ -946,7 +947,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
             formatCrosshairX={(hv) =>
               `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
             }
-            svgFilename={`phaselab_urbach_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+            svgFilename={`phaselab_urbach_${sanitizeFilename(activeName)}.svg`}
             testId="tauc-urbach-plot"
           />
         </div>
@@ -1181,7 +1182,11 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                   frameless
                   fillHeight
                   title="Tauc Band Gap Analysis"
-                  subtitle={`${activeName} · ${TAUC_TRANSITIONS[transition].label}`}
+                  subtitle={
+                    viewMode === 'split'
+                      ? undefined
+                      : `${activeName} · ${TAUC_TRANSITIONS[transition].label}`
+                  }
                   xLabel="Photon Energy hν (eV)"
                   yLabel={taucYAxisLabel}
                   series={taucPlotSeries}
@@ -1214,7 +1219,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                   formatCrosshairX={(hv) =>
                     `hν = ${hv.toFixed(2)} eV · λ = ${hv > 0.01 ? (1239.84193 / hv).toFixed(1) : '—'} nm`
                   }
-                  svgFilename={`phaselab_tauc_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+                  svgFilename={`phaselab_tauc_${sanitizeFilename(activeName)}.svg`}
                   csvExport={csvExport}
                   testId="tauc-primary-plot"
                 />
@@ -1225,7 +1230,11 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                   frameless
                   fillHeight
                   title="Raw UV-Vis / DRS Spectrum"
-                  subtitle={`${inputModeLabel(inputMode)} vs. Wavelength (380–750 nm visible band)`}
+                  subtitle={
+                    viewMode === 'split'
+                      ? undefined
+                      : `${inputModeLabel(inputMode)} vs. Wavelength (380–750 nm visible band)`
+                  }
                   xLabel="Wavelength λ (nm)"
                   yLabel={inputModeLabel(inputMode)}
                   series={rawSpectrumSeries}
@@ -1256,7 +1265,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                         ]
                       : []
                   }
-                  svgFilename={`phaselab_uvvis_raw_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+                  svgFilename={`phaselab_uvvis_raw_${sanitizeFilename(activeName)}.svg`}
                   csvExport={csvExport}
                   testId="tauc-raw-plot"
                 />

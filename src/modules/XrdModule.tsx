@@ -18,6 +18,7 @@ import {
 import { FORM_FACTOR_B_EFF } from '../math/cifXrd';
 import type { Point2D } from '../math/regression';
 import { formatFixed, formatR2 } from '../utils/formatters';
+import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
   type PlotLegendToggle,
@@ -722,7 +723,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
   const csvExport = useMemo(
     () => ({
-      filename: `phaselab_xrd_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`,
+      filename: `phaselab_xrd_${sanitizeFilename(primarySlot.label)}.csv`,
       metadata: [
         ['Module', 'XRD Powder Diffraction'],
         ['Primary Pattern', primarySlot.label],
@@ -917,7 +918,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       </InspectorAccordion>
 
       <InspectorAccordion
-        title="Peak Fit & Scherrer"
+        title="Peak Fit"
         defaultOpen
         meta={<FitQualityChip rSquared={activeFitR2} />}
       >
@@ -1753,6 +1754,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
       <SplitPane
         storageKey="xrd"
+        defaultRatio={0.52}
         top={
           <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
             {((!peakAnalysis.valid && peakAnalysis.error) ||
@@ -1824,7 +1826,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                     ]
                   : []
               }
-              svgFilename={`phaselab_xrd_${primarySlot.label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+              svgFilename={`phaselab_xrd_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="xrd-primary-plot"
             />

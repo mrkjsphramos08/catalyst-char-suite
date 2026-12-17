@@ -45,6 +45,7 @@ import {
   deriveXrdResults,
 } from './derivedResults';
 import { formatFixed, formatR2 } from './formatters';
+import { getDefaultActiveFtirGroupIds } from './ftirOverlays';
 
 export const PHASELAB_VERSION = 'PhaseLab v1.0.0' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
@@ -445,7 +446,7 @@ export function createDefaultFtirState(): FtirWorkspaceState {
     sgWindow: 0,
     verticalOffset: 0,
     materialFamily: initialPreset.defaultMaterialFamily,
-    activeGroupIds: [...initialPreset.defaultActiveGroups],
+    activeGroupIds: getDefaultActiveFtirGroupIds(initialPreset.defaultMaterialFamily),
     prominencePct: 8,
     winMin: initialPreset.defaultWindow[0],
     winMax: initialPreset.defaultWindow[1],
@@ -870,10 +871,19 @@ export function loadWorkspaceFromStorage(
 // ---------------------------------------------------------------------------
 
 export function sanitizeSampleFilename(sampleName: string): string {
+  const subSupMap: Record<string, string> = {
+    '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+    '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+    '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+    '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+    '⁺': '', '⁻': '', '₊': '', '₋': '',
+  };
   const cleaned = sampleName
+    .replace(/[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₊₋]/g, (ch) => subSupMap[ch] ?? '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '');
   return cleaned || 'sample-01';
 }

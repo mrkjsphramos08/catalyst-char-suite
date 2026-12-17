@@ -10,6 +10,7 @@ import {
 import { useToast } from './ToastProvider';
 import {
   renderSvgToPngBlob,
+  sanitizeFilename,
   type PlotExportOptions,
 } from '../utils/plotExport';
 
@@ -97,7 +98,7 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
   const handleExportSvg = () => {
     const data = getSvgString(exportOptions);
     if (!data) return;
-    const cleanBase = baseFilename.replace(/\.svg$/i, '');
+    const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
     const filename = `${cleanBase}.svg`;
     const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, filename);
@@ -113,7 +114,7 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
     if (!data || exportingPng) return;
     setExportingPng(true);
 
-    const cleanBase = baseFilename.replace(/\.svg$/i, '');
+    const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
     try {
       const { blob, pixelWidth, pixelHeight } = await renderSvgToPngBlob(
         data.svg,
@@ -138,9 +139,8 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
   const handleExportCsv = () => {
     if (!csvExport) return;
     const csvText = buildCsvString(csvExport);
-    const filename = csvExport.filename.endsWith('.csv')
-      ? csvExport.filename
-      : `${csvExport.filename}.csv`;
+    const cleanBase = sanitizeFilename(csvExport.filename.replace(/\.csv$/i, ''));
+    const filename = `${cleanBase}.csv`;
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
     triggerBlobDownload(blob, filename);
     setOpen(false);

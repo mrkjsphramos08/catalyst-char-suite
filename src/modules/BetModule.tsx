@@ -10,6 +10,7 @@ import {
 } from '../math/bet';
 import type { Point2D } from '../math/regression';
 import { formatFixed } from '../utils/formatters';
+import { sanitizeFilename } from '../utils/plotExport';
 import { ScientificPlot, type PlotSeries } from '../components/ScientificPlot';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
@@ -242,17 +243,6 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
         strokeWidth: 1.75,
         showInLegend: false,
       },
-      {
-        id: 'bet-ads-window',
-        label: `${activeName} Ads. (BET Window)`,
-        points: inWindowAds,
-        color: '#1E3A5F',
-        type: 'scatter',
-        markerRadius: 4.1,
-        markerRing: true,
-        hollowMarkers: false,
-        includeInAutoScale: false,
-      },
     ];
     if (outWindowAds.length > 0) {
       list.push({
@@ -306,6 +296,21 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
           showInLegend: false,
         });
       }
+    }
+
+    // Paint Rouquerol in-window adsorption bullseyes last so they remain cleanly above desorption curves/markers
+    if (inWindowAds.length > 0) {
+      list.push({
+        id: 'bet-ads-window',
+        label: `${activeName} Ads. (BET Window)`,
+        points: inWindowAds,
+        color: '#1E3A5F',
+        type: 'scatter',
+        markerRadius: 4.1,
+        markerRing: true,
+        hollowMarkers: false,
+        includeInAutoScale: false,
+      });
     }
     return list;
   }, [activeName, adsorptionPts, desorptionPts, showDesorption, comparisons, pMin, pMax]);
@@ -460,7 +465,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
 
   const csvExport = useMemo(
     () => ({
-      filename: `phaselab_bet_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`,
+      filename: `phaselab_bet_${sanitizeFilename(activeName)}.csv`,
       metadata: [
         ['Module', 'N2 Physisorption (BET + t-Plot + BJH)'],
         ['Dataset', activeFullName],
@@ -559,7 +564,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
   const analyzeTabContent = (
     <>
       <InspectorAccordion
-        title="BET Linear Fit Region"
+        title="BET Linear Fit"
         defaultOpen
         meta={<FitQualityChip rSquared={analysis.valid ? analysis.rSquared : null} goodMin={0.995} />}
       >
@@ -775,9 +780,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
               frameless
               fillHeight
               title="BET Linear Transform"
-              subtitle={`P/P₀ ${formatFixed(pMin, 3)}–${formatFixed(pMax, 3)} · Vm ${
-                analysis.monolayerVm !== null ? `${display.monolayerVm} cm³/g` : '—'
-              }`}
+              subtitle={`${formatFixed(pMin, 3)}–${formatFixed(pMax, 3)}`}
               xLabel="Relative Pressure (P / P₀)"
               yLabel="1 / [V · (P₀/P − 1)] (g cm⁻³ STP)"
               series={betPlotSeries}
@@ -794,7 +797,15 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
               rangeSelectLabel="Select Window"
               rangeSelectDecimals={3}
               formatCrosshairX={(x) => `P/P₀ = ${x.toFixed(3)}`}
-              svgFilename={`phaselab_bet_transform_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+              headerRight={
+                <span
+                  data-testid="bet-vm-readout"
+                  className="font-mono text-[11px] text-[var(--ink-secondary)] whitespace-nowrap shrink-0 tabular-nums"
+                >
+                  Vm = {analysis.monolayerVm !== null ? `${display.monolayerVm} cm³/g` : '—'}
+                </span>
+              }
+              svgFilename={`phaselab_bet_transform_${sanitizeFilename(activeName)}.svg`}
               csvExport={csvExport}
               testId="bet-transform-plot"
             />
@@ -954,7 +965,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
             }}
             rangeSelectLabel="Select t-Window"
             formatCrosshairX={(x) => `t = ${x.toFixed(2)} nm`}
-            svgFilename={`phaselab_tplot_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+            svgFilename={`phaselab_tplot_${sanitizeFilename(activeName)}.svg`}
             testId="bet-tplot-plot"
           />
         </div>
@@ -1060,7 +1071,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
                 : []
             }
             formatCrosshairX={(x) => `D_p = ${x.toFixed(1)} nm`}
-            svgFilename={`phaselab_bjh_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+            svgFilename={`phaselab_bjh_${sanitizeFilename(activeName)}.svg`}
             testId="bet-bjh-plot"
           />
         </div>
@@ -1230,6 +1241,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
 
       <SplitPane
         storageKey="bet"
+        defaultRatio={0.52}
         top={
           <div className="flex-1 min-h-0 flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
             {!analysis.valid && analysis.error && (
@@ -1293,7 +1305,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
                   {iupac.badge}
                 </span>
               }
-              svgFilename={`phaselab_isotherm_${activeName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}.svg`}
+              svgFilename={`phaselab_isotherm_${sanitizeFilename(activeName)}.svg`}
               csvExport={csvExport}
               testId="bet-isotherm-plot"
             />

@@ -963,7 +963,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     setIsPanning(false);
   };
 
-  const handleWheel = (e: React.WheelEvent<SVGSVGElement>) => {
+  const handleNativeWheel = (e: WheelEvent) => {
     const svg = svgRef.current;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
@@ -1000,6 +1000,19 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       cursorY + (yDomain[1] - cursorY) * factor,
     ]);
   };
+
+  const wheelHandlerRef = useRef(handleNativeWheel);
+  wheelHandlerRef.current = handleNativeWheel;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const listener = (e: WheelEvent) => wheelHandlerRef.current(e);
+    svg.addEventListener('wheel', listener, { passive: false });
+    return () => {
+      svg.removeEventListener('wheel', listener);
+    };
+  }, []);
 
   const legendItems = useMemo(
     () => series.filter((s) => s.showInLegend !== false && s.points.length > 0),
@@ -1626,7 +1639,6 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             setCustomX(null);
             setCustomY(null);
           }}
-          onWheel={handleWheel}
           role="img"
           aria-label={`${title}: ${yLabel} versus ${xLabel}`}
           aria-describedby={accessibleSummaryId}

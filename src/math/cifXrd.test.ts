@@ -193,7 +193,9 @@ test('COD search URL builder and proxy prefix helpers format queries cleanly', (
   assert.ok(url.includes('format=json'));
   assert.ok(url.includes('el1=Co'));
   assert.ok(url.includes('el2=O'));
-  assert.ok(url.includes('nel=2'));
+  assert.ok(url.includes('strictmin=2'));
+  assert.ok(url.includes('strictmax=2'));
+  assert.ok(!url.includes('nel='));
   assert.ok(url.includes('text=spinel'));
 
   assert.equal(buildCodCifUrl('1010093'), 'https://www.crystallography.net/cod/1010093.cif');
@@ -211,7 +213,9 @@ test('COD search URL builder and proxy prefix helpers format queries cleanly', (
   assert.ok(defaultSearchReq.includes('id=1010093'));
   assert.ok(defaultSearchReq.includes('el1=Co'));
   assert.ok(defaultSearchReq.includes('el2=O'));
-  assert.ok(defaultSearchReq.includes('nel=2'));
+  assert.ok(defaultSearchReq.includes('strictmin=2'));
+  assert.ok(defaultSearchReq.includes('strictmax=2'));
+  assert.ok(!defaultSearchReq.includes('nel='));
   assert.ok(defaultSearchReq.includes('text=spinel'));
 
   assert.equal(buildCodCifRequestUrl('1010093'), '/api/cod?cif=1010093');

@@ -8,11 +8,13 @@ import {
   Filter,
   ListChecks,
   Loader2,
+  RotateCcw,
   Search,
   Settings,
   Upload,
   X,
 } from 'lucide-react';
+import { sanitizeFilename } from '../utils/plotExport';
 import {
   buildCodCifUrl,
   buildCodEntryUrl,
@@ -129,9 +131,7 @@ function downloadStickCsv(
   const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
-  const slug = (phase.codId ? `cod_${phase.codId}` : phase.formula)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_');
+  const slug = sanitizeFilename(phase.codId ? `cod_${phase.codId}` : phase.formula) || 'phase';
   link.href = url;
   link.download = `phaselab_sticks_${slug}.csv`;
   document.body.appendChild(link);
@@ -173,6 +173,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
     message: string;
     directUrl?: string;
     codId?: string;
+    retryAction?: () => void;
   } | null>(null);
 
   const [isDraggingCif, setIsDraggingCif] = useState(false);
@@ -247,6 +248,9 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         message: codErr.message || 'COD search failed.',
         directUrl: codErr.isCorsOrNetwork || codErr.directUrl ? fallbackUrl : undefined,
         codId: query.codId.trim() || undefined,
+        retryAction: () => {
+          void runSearch(query);
+        },
       });
     } finally {
       setSearching(false);
@@ -323,6 +327,9 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         message: codErr.message || `Failed to load COD ${entry.codId}.`,
         directUrl: buildCodCifUrl(entry.codId),
         codId: entry.codId,
+        retryAction: () => {
+          void handleLoadCodEntry(entry);
+        },
       });
     } finally {
       setLoadingCodId(null);
@@ -475,7 +482,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         </div>
 
         <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
-          <span>Exact elements only (nel)</span>
+          <span>Exact elements only</span>
           <input
             type="checkbox"
             checked={exactElements}
@@ -557,13 +564,25 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         </button>
       </form>
 
-      {/* Inline Error / CORS Fallback Banner */}
+      {/* Inline Error / Timeout Retry / CORS Fallback Banner */}
       {errorState && (
         <div
           role="alert"
-          className="p-2.5 text-xs bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded space-y-1.5"
+          className="p-2.5 text-xs bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded space-y-2"
         >
           <p className="leading-snug">{errorState.message}</p>
+          {errorState.retryAction && (
+            <button
+              type="button"
+              disabled={searching || loadingCodId !== null}
+              onClick={errorState.retryAction}
+              data-testid="cod-retry-btn"
+              className="inline-flex items-center gap-1.5 h-6 px-2.5 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] rounded transition-colors disabled:opacity-45"
+            >
+              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          )}
           {errorState.directUrl && (
             <p className="text-[11px] leading-snug text-[#7F1D1D]">
               Direct browser access to COD may be blocked by CORS.{' '}

@@ -39,6 +39,31 @@ export const DEFAULT_PLOT_EXPORT_OPTIONS: PlotExportOptions = {
   includeTitle: true,
 };
 
+const UNICODE_SUB_SUP_MAP: Record<string, string> = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4',
+  '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+  '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+  '⁺': '', '⁻': '', '₊': '', '₋': '',
+};
+
+/**
+ * Normalizes Unicode chemical subscripts/superscripts (e.g. LiCoO₂ -> LiCoO2, CO₃²⁻ -> CO32)
+ * before producing clean ASCII export filenames without double or trailing underscores.
+ */
+export function normalizeUnicodeScriptChars(raw: string): string {
+  return raw.replace(/[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₊₋]/g, (ch) => UNICODE_SUB_SUP_MAP[ch] ?? '');
+}
+
+export function sanitizeFilename(raw: string): string {
+  const normalized = normalizeUnicodeScriptChars(raw).trim().toLowerCase();
+  const slug = normalized
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return slug || 'phaselab_export';
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FONT_SANS = '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
 const FONT_MONO = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace';

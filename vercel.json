@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/cod.js": {
+      "maxDuration": 25
+    }
+  },
   "headers": [
     {
       "source": "/sw.js",

@@ -6,6 +6,7 @@
  */
 
 import type { DossierRow, SampleDossierReport } from './dossierReport';
+export { sanitizeFilename } from './plotExport';
 
 export function formatDossierRowDisplayValue(row: DossierRow): string {
   if (row.status === 'ok' && row.value !== null) {
