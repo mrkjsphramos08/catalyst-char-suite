@@ -34,7 +34,14 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
-import { DataTable, NumberField, SplitPane } from '../components/ui';
+import {
+  DataTable,
+  FitQualityChip,
+  NumberField,
+  ScientificCautionBanner,
+  SplitPane,
+} from '../components/ui';
+import { getTaucScientificCautions } from '../utils/fitDiagnostics';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonOpticalSample, OpticalViewMode } from '../utils/workspace';
@@ -54,7 +61,11 @@ function inputModeLabel(mode: OpticalInputMode): string {
   }
 }
 
-export const TaucModule: React.FC = () => {
+interface TaucModuleProps {
+  requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
+}
+
+export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setTaucState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const taucState = modules.tauc;
@@ -78,6 +89,18 @@ export const TaucModule: React.FC = () => {
   } = taucState;
 
   const [dockTab, setDockTab] = useState<'urbach' | 'compare' | 'equations'>('urbach');
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      requestedSubTab.moduleId === 'tauc' &&
+      (requestedSubTab.subTab === 'urbach' ||
+        requestedSubTab.subTab === 'compare' ||
+        requestedSubTab.subTab === 'equations')
+    ) {
+      setDockTab(requestedSubTab.subTab);
+    }
+  }, [requestedSubTab]);
 
   const setPresetId = (v: string | null) => setTaucState((p) => ({ ...p, presetId: v }));
   const setUploaded = (v: UploadedDataset | null) => setTaucState((p) => ({ ...p, uploaded: v }));
@@ -216,6 +239,22 @@ export const TaucModule: React.FC = () => {
     setUrbachMin(uLo);
     setUrbachMax(uHi);
   };
+
+  const handleAutoDetectEdgeRef = useRef(handleAutoDetectEdge);
+  handleAutoDetectEdgeRef.current = handleAutoDetectEdge;
+
+  useEffect(() => {
+    const onAutoEdge = () => {
+      handleAutoDetectEdgeRef.current();
+    };
+    window.addEventListener('phaselab:auto-detect-edge', onAutoEdge);
+    return () => window.removeEventListener('phaselab:auto-detect-edge', onAutoEdge);
+  }, []);
+
+  const taucCautions = useMemo(
+    () => getTaucScientificCautions(taucState, derived.tauc),
+    [taucState, derived.tauc],
+  );
 
   const handleAddComparisonPreset = () => {
     if (comparisons.length >= 2) return;
@@ -598,11 +637,15 @@ export const TaucModule: React.FC = () => {
         </div>
       </InspectorAccordion>
 
-      <InspectorAccordion title="Extrapolation & Fit Windows" defaultOpen>
+      <InspectorAccordion
+        title="Extrapolation & Fit Windows"
+        defaultOpen
+        meta={<FitQualityChip rSquared={analysis.valid ? analysis.rSquared : null} goodMin={0.98} />}
+      >
         <button
           type="button"
           onClick={handleAutoDetectEdge}
-          className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] rounded transition-colors"
+          className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] rounded-[var(--radius-control)] transition-colors"
         >
           <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Auto-Detect Absorption Edge</span>
@@ -704,6 +747,8 @@ export const TaucModule: React.FC = () => {
             />
           </div>
         )}
+
+        <ScientificCautionBanner cautions={taucCautions} />
       </InspectorAccordion>
     </>
   );
@@ -713,7 +758,7 @@ export const TaucModule: React.FC = () => {
       title={`Compare Samples (${comparisons.length + 1}/3)`}
       defaultOpen
       meta={
-        <span className="text-[10px] font-mono text-[#8A8A84]">Max 3</span>
+        <span className="text-[10px] font-mono text-[var(--ink-muted)]">Max 3</span>
       }
     >
       <div className="flex gap-1.5">
@@ -770,7 +815,7 @@ export const TaucModule: React.FC = () => {
                 type="button"
                 aria-label={`Remove ${cmp.name}`}
                 onClick={() => setComparisons((prev) => prev.filter((item) => item.id !== cmp.id))}
-                className="p-0.5 text-[#8A8A84] hover:text-[#141413] transition-colors"
+                className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] rounded-[var(--radius-control)] transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -778,7 +823,7 @@ export const TaucModule: React.FC = () => {
           ))}
         </ul>
       ) : (
-        <p className="text-[11px] text-[#8A8A84] leading-snug pt-0.5">
+        <p className="text-[11px] text-[var(--ink-muted)] leading-snug pt-0.5">
           Add up to 2 comparison spectra to overlay Tauc tangents and compute ΔEg shifts.
         </p>
       )}

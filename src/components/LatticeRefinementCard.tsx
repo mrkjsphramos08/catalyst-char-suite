@@ -160,7 +160,7 @@ export const LatticeRefinementCard: React.FC<LatticeRefinementCardProps> = ({
                 <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                   {formatFixed(refinement.rmseDeg, 4)}°
                 </div>
-                <div className="font-mono text-[10px] text-[#8A8A84]">
+                <div className="font-mono text-[10px] text-[var(--ink-muted)]">
                   n = {refinement.usedPeakCount} indexed
                 </div>
               </div>

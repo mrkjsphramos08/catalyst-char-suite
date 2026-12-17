@@ -45,10 +45,26 @@ import type { FtirDatasetSlot } from '../utils/workspace';
 
 const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 
-export const FtirModule: React.FC = () => {
+interface FtirModuleProps {
+  requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
+}
+
+export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setFtirState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const [dockTab, setDockTab] = useState<'groups' | 'bands' | 'equations'>('groups');
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      requestedSubTab.moduleId === 'ftir' &&
+      (requestedSubTab.subTab === 'groups' ||
+        requestedSubTab.subTab === 'bands' ||
+        requestedSubTab.subTab === 'equations')
+    ) {
+      setDockTab(requestedSubTab.subTab);
+    }
+  }, [requestedSubTab]);
   const ftirState = modules.ftir;
   const {
     datasets,
@@ -530,7 +546,7 @@ export const FtirModule: React.FC = () => {
         title="Band Window & Detection"
         defaultOpen
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {detectedBands.length} bands
           </span>
         }
@@ -597,7 +613,7 @@ export const FtirModule: React.FC = () => {
         title="Multi-Spectrum Overlay"
         defaultOpen
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {datasets.length}/3
           </span>
         }
@@ -654,7 +670,7 @@ export const FtirModule: React.FC = () => {
                   type="button"
                   onClick={() => setDatasets((prev) => prev.filter((d) => d.id !== slot.id))}
                   aria-label={`Remove ${slot.label}`}
-                  className="text-[#575753] hover:text-[#C81E1E] p-0.5"
+                  className="text-[var(--ink-secondary)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

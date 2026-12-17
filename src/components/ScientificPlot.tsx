@@ -15,6 +15,12 @@ import {
   type LegendExportEntry,
   type PlotExportOptions,
 } from '../utils/plotExport';
+import {
+  DEFAULT_LTTB_THRESHOLD,
+  detectXMonotonicity,
+  downsampleLTTB,
+  findNearestPointByX,
+} from '../utils/downsample';
 
 export interface StickMetadata {
   formula: string;
@@ -282,6 +288,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const [hoveredEdge, setHoveredEdge] = useState<'min' | 'max' | null>(null);
   const [activeDragEdge, setActiveDragEdge] = useState<'min' | 'max' | null>(null);
 
+  // requestAnimationFrame throttle refs for high-frequency pointer moves & drags
+  const rafMoveIdRef = useRef<number | null>(null);
+  const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafMoveIdRef.current !== null) {
+        window.cancelAnimationFrame(rafMoveIdRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const onResetZoom = () => {
       setCustomX(null);
@@ -472,13 +490,60 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     [yDomain, plotH, margin.top]
   );
 
+  // Display-only LTTB downsampling for large datasets (> 2,500 pts).
+  // Raw points remain untouched for mathematical fits, auto-bounds, hover snap, and CSV export.
+  const displaySeriesInfo = useMemo(() => {
+    let isDownsampled = false;
+    let maxRawPoints = 0;
+    const mapped = series.map((s) => {
+      if (
+        s.type !== 'sticks' &&
+        s.type !== 'scatter' &&
+        s.points.length > DEFAULT_LTTB_THRESHOLD
+      ) {
+        isDownsampled = true;
+        if (s.points.length > maxRawPoints) maxRawPoints = s.points.length;
+        return {
+          ...s,
+          points: downsampleLTTB(s.points, DEFAULT_LTTB_THRESHOLD),
+        };
+      }
+      return s;
+    });
+    return { series: mapped, isDownsampled, maxRawPoints };
+  }, [series]);
+
+  const displayResidualPoints = useMemo(() => {
+    if (!residualSeries) return [];
+    if (residualSeries.points.length > DEFAULT_LTTB_THRESHOLD) {
+      return downsampleLTTB(residualSeries.points, DEFAULT_LTTB_THRESHOLD);
+    }
+    return residualSeries.points;
+  }, [residualSeries]);
+
+  const effectiveSubtitle = useMemo(() => {
+    if (!displaySeriesInfo.isDownsampled) return subtitle;
+    const tag = `${displaySeriesInfo.maxRawPoints.toLocaleString()} pts · display LTTB`;
+    return subtitle ? `${subtitle} · ${tag}` : tag;
+  }, [subtitle, displaySeriesInfo.isDownsampled, displaySeriesInfo.maxRawPoints]);
+
+  // Cached primary series & monotonicity for O(log N) hover snapping
+  const primaryHoverLookup = useMemo(() => {
+    const primary = series.find((s) => s.type !== 'sticks' && s.points.length > 0);
+    if (!primary) return null;
+    return {
+      series: primary,
+      monotonicity: detectXMonotonicity(primary.points),
+    };
+  }, [series]);
+
   // Visually left-to-right ordered points from primary series for keyboard stepping
   const primaryPointsVisual = useMemo(() => {
-    const primary = series.find((s) => s.type !== 'sticks' && s.points.length > 0);
+    const primary = displaySeriesInfo.series.find((s) => s.type !== 'sticks' && s.points.length > 0);
     if (!primary) return [];
     const valid = primary.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
     return [...valid].sort((a, b) => (reverseX ? b.x - a.x : a.x - b.x));
-  }, [series, reverseX]);
+  }, [displaySeriesInfo.series, reverseX]);
 
   // Visually left-to-right ordered snap peaks for Shift+Arrow jumping
   const snapPeaksVisual = useMemo(() => {
@@ -561,8 +626,15 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     []
   );
 
-  // Keyboard stepping handler (ArrowLeft/Right steps points, Shift+Arrow jumps peaks, Home/End, Escape)
+  // Keyboard stepping handler (ArrowLeft/Right steps points, Shift+Arrow jumps peaks, Home/End, R reset, Escape)
   const handleKeyDown = (e: React.KeyboardEvent<SVGSVGElement>) => {
+    if (e.key === 'r' || e.key === 'R') {
+      e.preventDefault();
+      setCustomX(null);
+      setCustomY(null);
+      return;
+    }
+
     if (primaryPointsVisual.length === 0) return;
 
     if (e.key === 'Escape') {
@@ -640,164 +712,200 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     }
   };
 
-  // Mouse handlers for crosshair & drag-pan
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+  // Process pointer coordinates (called inside requestAnimationFrame to prevent main-thread thrash)
+  const processPointerCoords = useCallback(
+    (clientX: number, clientY: number) => {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
 
-    if (edgeDragRef.current && onRangeSelect) {
-      const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
-      const currX = unmapX(clampedPx);
-      const fixedVal = edgeDragRef.current.fixedValue;
-      const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.01);
-      const lo = Math.min(fixedVal, currX);
-      const hi = Math.max(fixedVal, currX);
-      if (hi - lo >= minSpan) {
-        onRangeSelect(
-          Number(lo.toFixed(rangeSelectDecimals)),
-          Number(hi.toFixed(rangeSelectDecimals))
-        );
+      if (edgeDragRef.current && onRangeSelect) {
+        const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
+        const currX = unmapX(clampedPx);
+        const fixedVal = edgeDragRef.current.fixedValue;
+        const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.01);
+        const lo = Math.min(fixedVal, currX);
+        const hi = Math.max(fixedVal, currX);
+        if (hi - lo >= minSpan) {
+          onRangeSelect(
+            Number(lo.toFixed(rangeSelectDecimals)),
+            Number(hi.toFixed(rangeSelectDecimals))
+          );
+        }
+        return;
       }
-      return;
-    }
 
-    if (rangeDragRef.current && onRangeSelect) {
-      const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
-      const currX = unmapX(clampedPx);
-      rangeDragRef.current.currentXData = currX;
-      const lo = Math.min(rangeDragRef.current.startXData, currX);
-      const hi = Math.max(rangeDragRef.current.startXData, currX);
-      setDragSelection([lo, hi]);
-      const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.015);
-      if (hi - lo >= minSpan) {
-        onRangeSelect(
-          Number(lo.toFixed(rangeSelectDecimals)),
-          Number(hi.toFixed(rangeSelectDecimals))
-        );
+      if (rangeDragRef.current && onRangeSelect) {
+        const clampedPx = Math.max(margin.left, Math.min(margin.left + plotW, px));
+        const currX = unmapX(clampedPx);
+        rangeDragRef.current.currentXData = currX;
+        const lo = Math.min(rangeDragRef.current.startXData, currX);
+        const hi = Math.max(rangeDragRef.current.startXData, currX);
+        setDragSelection([lo, hi]);
+        const minSpan = Math.max(1e-4, Math.abs(xDomain[1] - xDomain[0]) * 0.015);
+        if (hi - lo >= minSpan) {
+          onRangeSelect(
+            Number(lo.toFixed(rangeSelectDecimals)),
+            Number(hi.toFixed(rangeSelectDecimals))
+          );
+        }
+        return;
       }
-      return;
-    }
 
-    if (dragRef.current) {
-      const dxPx = e.clientX - dragRef.current.startClientX;
-      const dyPx = e.clientY - dragRef.current.startClientY;
-      const ySpan = dragRef.current.startYDom[1] - dragRef.current.startYDom[0];
-      const shiftY = (dyPx / plotH) * ySpan;
-      if (xScale === 'log') {
-        const log0 = Math.log10(Math.max(1e-6, dragRef.current.startXDom[0]));
-        const log1 = Math.log10(Math.max(1e-5, dragRef.current.startXDom[1]));
-        const logSpan = log1 - log0;
-        const shiftLog = (reverseX ? 1 : -1) * (dxPx / plotW) * logSpan;
-        setCustomX([Math.pow(10, log0 + shiftLog), Math.pow(10, log1 + shiftLog)]);
-      } else {
-        const xSpan = dragRef.current.startXDom[1] - dragRef.current.startXDom[0];
-        const shiftX = (reverseX ? 1 : -1) * (dxPx / plotW) * xSpan;
-        setCustomX([
-          dragRef.current.startXDom[0] + shiftX,
-          dragRef.current.startXDom[1] + shiftX,
+      if (dragRef.current) {
+        const dxPx = clientX - dragRef.current.startClientX;
+        const dyPx = clientY - dragRef.current.startClientY;
+        const ySpan = dragRef.current.startYDom[1] - dragRef.current.startYDom[0];
+        const shiftY = (dyPx / plotH) * ySpan;
+        if (xScale === 'log') {
+          const log0 = Math.log10(Math.max(1e-6, dragRef.current.startXDom[0]));
+          const log1 = Math.log10(Math.max(1e-5, dragRef.current.startXDom[1]));
+          const logSpan = log1 - log0;
+          const shiftLog = (reverseX ? 1 : -1) * (dxPx / plotW) * logSpan;
+          setCustomX([Math.pow(10, log0 + shiftLog), Math.pow(10, log1 + shiftLog)]);
+        } else {
+          const xSpan = dragRef.current.startXDom[1] - dragRef.current.startXDom[0];
+          const shiftX = (reverseX ? 1 : -1) * (dxPx / plotW) * xSpan;
+          setCustomX([
+            dragRef.current.startXDom[0] + shiftX,
+            dragRef.current.startXDom[1] + shiftX,
+          ]);
+        }
+        setCustomY([
+          dragRef.current.startYDom[0] + shiftY,
+          dragRef.current.startYDom[1] + shiftY,
         ]);
+        return;
       }
-      setCustomY([
-        dragRef.current.startYDom[0] + shiftY,
-        dragRef.current.startYDom[1] + shiftY,
-      ]);
-      return;
-    }
 
-    if (
-      px < margin.left ||
-      px > margin.left + plotW ||
-      py < margin.top ||
-      py > stickBottom
-    ) {
-      setHoverInfo(null);
-      return;
-    }
+      if (
+        px < margin.left ||
+        px > margin.left + plotW ||
+        py < margin.top ||
+        py > stickBottom
+      ) {
+        setHoverInfo(null);
+        return;
+      }
 
-    if (keyboardCursorIdx !== null) {
-      setKeyboardCursorIdx(null);
-    }
+      if (keyboardCursorIdx !== null) {
+        setKeyboardCursorIdx(null);
+      }
 
-    const dataX = unmapX(px);
-    const dataY = unmapY(Math.min(py, margin.top + plotH));
+      const dataX = unmapX(px);
+      const dataY = unmapY(Math.min(py, margin.top + plotH));
 
-    // Detect hovered reference stick when inside lower stick sub-band
-    let hoveredStick: {
-      seriesId: string;
-      index: number;
-      color: string;
-      sx: number;
-      topY: number;
-      twoTheta: number;
-      formula: string;
-      hkl: string;
-      d: number;
-      relIntensityPct: number;
-    } | null = null;
+      // Detect hovered reference stick when inside lower stick sub-band
+      let hoveredStick: {
+        seriesId: string;
+        index: number;
+        color: string;
+        sx: number;
+        topY: number;
+        twoTheta: number;
+        formula: string;
+        hkl: string;
+        d: number;
+        relIntensityPct: number;
+      } | null = null;
 
-    if (hasStickSubBand && py >= stickTop - 4 && py <= stickBottom) {
-      let bestPxDist = 9; // 9px hit radius around stick
-      const maxStickPx = Math.max(18, stickBandH - 22);
-      for (const s of stickSeriesList) {
-        const scale = s.stickScale ?? 1;
-        for (let idx = 0; idx < s.points.length; idx++) {
-          const pt = s.points[idx];
-          const sx = mapX(pt.x);
-          if (sx < margin.left || sx > margin.left + plotW) continue;
-          const dist = Math.abs(sx - px);
-          if (dist < bestPxDist) {
-            bestPxDist = dist;
-            const meta = s.stickMeta?.[idx];
-            const topY = stickBottom - Math.max(6, pt.y * scale * maxStickPx);
-            hoveredStick = {
-              seriesId: s.id,
-              index: idx,
-              color: s.color,
-              sx,
-              topY,
-              twoTheta: pt.x,
-              formula: meta?.formula ?? s.label,
-              hkl: meta?.hkl ?? s.stickLabels?.[idx] ?? '—',
-              d: meta?.d ?? NaN,
-              relIntensityPct: meta?.relIntensityPct ?? pt.y * 100,
-            };
+      if (hasStickSubBand && py >= stickTop - 4 && py <= stickBottom) {
+        let bestPxDist = 9; // 9px hit radius around stick
+        const maxStickPx = Math.max(18, stickBandH - 22);
+        for (const s of stickSeriesList) {
+          const scale = s.stickScale ?? 1;
+          for (let idx = 0; idx < s.points.length; idx++) {
+            const pt = s.points[idx];
+            const sx = mapX(pt.x);
+            if (sx < margin.left || sx > margin.left + plotW) continue;
+            const dist = Math.abs(sx - px);
+            if (dist < bestPxDist) {
+              bestPxDist = dist;
+              const meta = s.stickMeta?.[idx];
+              const topY = stickBottom - Math.max(6, pt.y * scale * maxStickPx);
+              hoveredStick = {
+                seriesId: s.id,
+                index: idx,
+                color: s.color,
+                sx,
+                topY,
+                twoTheta: pt.x,
+                formula: meta?.formula ?? s.label,
+                hkl: meta?.hkl ?? s.stickLabels?.[idx] ?? '—',
+                d: meta?.d ?? NaN,
+                relIntensityPct: meta?.relIntensityPct ?? pt.y * 100,
+              };
+            }
           }
         }
       }
-    }
 
-    // Find nearest point on first non-stick series
-    let snappedY: number | null = null;
-    let snappedLabel: string | null = null;
-    const primary = series.find((s) => s.type !== 'sticks' && s.points.length > 0);
-    if (primary) {
-      let bestDist = Infinity;
-      for (let i = 0; i < primary.points.length; i++) {
-        const pt = primary.points[i];
-        const d = Math.abs(pt.x - dataX);
-        if (d < bestDist) {
-          bestDist = d;
-          snappedY = pt.y;
-          snappedLabel = primary.label;
+      // O(log N) nearest point snap on primary raw series
+      let snappedY: number | null = null;
+      let snappedLabel: string | null = null;
+      if (primaryHoverLookup) {
+        const nearest = findNearestPointByX(
+          primaryHoverLookup.series.points,
+          dataX,
+          primaryHoverLookup.monotonicity
+        );
+        if (nearest) {
+          snappedY = nearest.y;
+          snappedLabel = primaryHoverLookup.series.label;
         }
       }
+
+      const nearestPeakLabel = findNearestSnapPeakLabel(px);
+
+      setHoverInfo({
+        svgX: px,
+        svgY: py,
+        dataX,
+        dataY,
+        snappedY,
+        snappedLabel,
+        nearestPeakLabel,
+        hoveredStick,
+      });
+    },
+    [
+      onRangeSelect,
+      margin.left,
+      margin.top,
+      plotW,
+      plotH,
+      unmapX,
+      unmapY,
+      xDomain,
+      rangeSelectDecimals,
+      xScale,
+      reverseX,
+      stickBottom,
+      keyboardCursorIdx,
+      hasStickSubBand,
+      stickTop,
+      stickBandH,
+      stickSeriesList,
+      mapX,
+      primaryHoverLookup,
+      findNearestSnapPeakLabel,
+    ]
+  );
+
+  // Mouse handlers for crosshair & drag-pan (throttled via requestAnimationFrame)
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    pendingPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (rafMoveIdRef.current === null) {
+      rafMoveIdRef.current = window.requestAnimationFrame(() => {
+        rafMoveIdRef.current = null;
+        const coords = pendingPointerRef.current;
+        if (coords) {
+          processPointerCoords(coords.clientX, coords.clientY);
+        }
+      });
     }
-
-    const nearestPeakLabel = findNearestSnapPeakLabel(px);
-
-    setHoverInfo({
-      svgX: px,
-      svgY: py,
-      dataX,
-      dataY,
-      snappedY,
-      snappedLabel,
-      nearestPeakLabel,
-      hoveredStick,
-    });
   };
 
   const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -937,31 +1045,90 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         width: svgWidth,
         height: effectiveHeight,
         title,
-        subtitle,
+        subtitle: effectiveSubtitle,
         legendItems: exportLegendItems,
         options,
       });
     },
-    [svgWidth, effectiveHeight, title, subtitle, exportLegendItems]
+    [svgWidth, effectiveHeight, title, effectiveSubtitle, exportLegendItems]
   );
 
   // Build SVG polyline path string
-  const buildPath = (pts: Point2D[], yMapper: (y: number) => number = mapY) => {
-    let d = '';
-    let started = false;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
-        started = false;
-        continue;
+  const buildPath = useCallback(
+    (pts: Point2D[], yMapper: (y: number) => number = mapY) => {
+      let d = '';
+      let started = false;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+          started = false;
+          continue;
+        }
+        const sx = mapX(p.x);
+        const sy = yMapper(p.y);
+        d += `${started ? 'L' : 'M'}${sx.toFixed(2)},${sy.toFixed(2)}`;
+        started = true;
       }
-      const sx = mapX(p.x);
-      const sy = yMapper(p.y);
-      d += `${started ? 'L' : 'M'}${sx.toFixed(2)},${sy.toFixed(2)}`;
-      started = true;
+      return d;
+    },
+    [mapX, mapY]
+  );
+
+  // Memoized SVG paths per series so crosshair hover never rebuilds large path strings
+  const seriesPaths = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of displaySeriesInfo.series) {
+      if (s.points.length === 0 || s.type === 'sticks') continue;
+      const showLine = !s.type || s.type === 'line' || s.type === 'line-scatter';
+      if (showLine) {
+        map.set(s.id, buildPath(s.points, mapY));
+      }
     }
-    return d;
-  };
+    return map;
+  }, [displaySeriesInfo.series, buildPath, mapY]);
+
+  const residualPath = useMemo(() => {
+    if (!hasResidualSubBand || displayResidualPoints.length === 0) return '';
+    return buildPath(displayResidualPoints, mapResidualY);
+  }, [hasResidualSubBand, displayResidualPoints, buildPath, mapResidualY]);
+
+  // Dynamic screen-reader summary of chart data, ranges, peaks, and keyboard controls
+  const accessibleSummaryId = `${clipId}-sr-summary`;
+  const accessibleSummaryText = useMemo(() => {
+    const activeSeriesDesc = series
+      .filter((s) => s.points.length > 0)
+      .slice(0, 6)
+      .map((s) => `${s.label} (${s.points.length.toLocaleString()} points)`)
+      .join(', ');
+    const peakSummary =
+      annotations.length > 0
+        ? ` Annotated features: ${annotations
+            .slice(0, 6)
+            .map((a) => a.label)
+            .join(', ')}.`
+        : '';
+    const downsampleNote = displaySeriesInfo.isDownsampled
+      ? ` Display trace downsampled with LTTB to ${DEFAULT_LTTB_THRESHOLD.toLocaleString()} points while preserving full raw data for analysis.`
+      : '';
+    return `${title}. ${yLabel} versus ${xLabel}. X range ${xDomain[0].toFixed(
+      xTickDecimals
+    )} to ${xDomain[1].toFixed(xTickDecimals)}; Y range ${yDomain[0].toFixed(
+      yTickDecimals
+    )} to ${yDomain[1].toFixed(yTickDecimals)}. Series: ${
+      activeSeriesDesc || 'none'
+    }.${peakSummary}${downsampleNote} Press Left or Right arrow keys to step data points, Shift plus Arrow to jump peaks, or R to reset zoom.`;
+  }, [
+    title,
+    yLabel,
+    xLabel,
+    xDomain,
+    yDomain,
+    xTickDecimals,
+    yTickDecimals,
+    series,
+    annotations,
+    displaySeriesInfo.isDownsampled,
+  ]);
 
   const updateManualBound = (
     axis: 'x' | 'y',
@@ -1245,7 +1412,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       {/* Unified Plot Frame Toolbar */}
       <PlotFrame
         title={title}
-        subtitle={subtitle}
+        subtitle={effectiveSubtitle}
         frameless={frameless}
         hasRangeSelect={Boolean(onRangeSelect)}
         interactionMode={interactionMode}
@@ -1383,7 +1550,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               aria-pressed={tog.visible}
               data-testid={`legend-toggle-${tog.id}`}
               title={tog.visible ? `Hide ${tog.label} reference sticks` : `Show ${tog.label} reference sticks`}
-              className={`inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-[3px] border text-[11px] transition-colors ${
+              className={`min-h-[24px] inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-[3px] border text-[11px] transition-colors ${
                 tog.visible
                   ? 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:border-[var(--border-control)]'
                   : 'border-transparent bg-transparent text-[var(--ink-muted)] opacity-55 line-through hover:opacity-80'
@@ -1423,13 +1590,16 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               : 'relative w-full select-none'
           }
         >
+        <p id={accessibleSummaryId} className="sr-only">
+          {accessibleSummaryText}
+        </p>
         <svg
           ref={svgRef}
           tabIndex={0}
           width={svgWidth}
           height={effectiveHeight}
           viewBox={`0 0 ${svgWidth} ${effectiveHeight}`}
-          className={`block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E3A5F]/40 focus-visible:ring-inset rounded-[2px] ${
+          className={`block w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ink-primary)] focus-visible:ring-inset rounded-[2px] ${
             activeDragEdge || hoveredEdge
               ? 'cursor-ew-resize'
               : isPanning
@@ -1441,6 +1611,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           onKeyDown={handleKeyDown}
           onMouseMove={handleMouseMove}
           onMouseLeave={() => {
+            if (rafMoveIdRef.current !== null) {
+              window.cancelAnimationFrame(rafMoveIdRef.current);
+              rafMoveIdRef.current = null;
+            }
+            pendingPointerRef.current = null;
             setHoverInfo(null);
             setHoveredEdge(null);
             handleMouseUp();
@@ -1453,7 +1628,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           }}
           onWheel={handleWheel}
           role="img"
-          aria-label={`${title}: ${yLabel} versus ${xLabel}. Focus and use Left/Right arrows to step data points or Shift+Arrows to jump peaks.`}
+          aria-label={`${title}: ${yLabel} versus ${xLabel}`}
+          aria-describedby={accessibleSummaryId}
         >
           <defs>
             <clipPath id={clipId}>
@@ -1876,18 +2052,19 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             })}
 
             {/* Data Series (curves & scatter in main panel; sticks rendered in dedicated sub-band below) */}
-            {series.map((s) => {
+            {displaySeriesInfo.series.map((s) => {
               if (s.points.length === 0 || s.type === 'sticks') return null;
 
               const showLine = !s.type || s.type === 'line' || s.type === 'line-scatter';
               const showMarkers = s.type === 'scatter' || s.type === 'line-scatter';
               const r = s.markerRadius ?? 3;
+              const pathD = seriesPaths.get(s.id) ?? '';
 
               return (
                 <g key={s.id} opacity={s.opacity ?? 1}>
-                  {showLine && (
+                  {showLine && pathD && (
                     <path
-                      d={buildPath(s.points)}
+                      d={pathD}
                       fill="none"
                       stroke={s.color}
                       strokeWidth={s.strokeWidth ?? 1.75}
@@ -2037,7 +2214,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               {/* Clipped residual trace */}
               <g clipPath={`url(#${clipId}-residual)`}>
                 <path
-                  d={buildPath(residualSeries.points, mapResidualY)}
+                  d={residualPath}
                   fill="none"
                   stroke={residualSeries.color ?? '#575753'}
                   strokeWidth={1.15}

@@ -36,7 +36,14 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
-import { DataTable, NumberField, SplitPane } from '../components/ui';
+import {
+  DataTable,
+  FitQualityChip,
+  NumberField,
+  ScientificCautionBanner,
+  SplitPane,
+} from '../components/ui';
+import { getRamanScientificCautions } from '../utils/fitDiagnostics';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { RamanDatasetSlot } from '../utils/workspace';
@@ -46,7 +53,11 @@ const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
 const DECONV_SUBPEAK_COLORS = ['#0F766E', '#B45309', '#6D28D9'];
 const LASER_PRESETS = ['532', '633', '785'] as const;
 
-export const RamanModule: React.FC = () => {
+interface RamanModuleProps {
+  requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
+}
+
+export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => {
   const {
     modules,
     derived,
@@ -56,6 +67,18 @@ export const RamanModule: React.FC = () => {
     setRamanState,
   } = useWorkspace();
   const [dockTab, setDockTab] = useState<'deconv' | 'peaks' | 'equations'>('deconv');
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      requestedSubTab.moduleId === 'raman' &&
+      (requestedSubTab.subTab === 'deconv' ||
+        requestedSubTab.subTab === 'peaks' ||
+        requestedSubTab.subTab === 'equations')
+    ) {
+      setDockTab(requestedSubTab.subTab);
+    }
+  }, [requestedSubTab]);
   const ramanState = modules.raman;
   const {
     datasets,
@@ -558,6 +581,11 @@ export const RamanModule: React.FC = () => {
     ]
   );
 
+  const ramanCautions = useMemo(
+    () => getRamanScientificCautions(modules.raman, derived.raman),
+    [modules.raman, derived.raman],
+  );
+
   const libraryBadgeCount = loadedRefs.length + Math.max(0, datasets.length - 1);
 
   const analyzeInspector = (
@@ -640,10 +668,14 @@ export const RamanModule: React.FC = () => {
         </div>
       </InspectorAccordion>
 
-      <InspectorAccordion title="Peak Fit & Laser" defaultOpen>
+      <InspectorAccordion
+        title="Peak Fit & Laser"
+        defaultOpen
+        meta={<FitQualityChip rSquared={deconv.valid ? deconv.fitRSquared : null} />}
+      >
         <div className="space-y-2.5">
           <div>
-            <span className="block text-[11px] text-[#575753] mb-1">
+            <span className="block text-[11px] text-[var(--ink-secondary)] mb-1">
               Laser Excitation (λ_L)
             </span>
             <SegmentedControl
@@ -659,15 +691,16 @@ export const RamanModule: React.FC = () => {
               <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
                 <span>Custom λ_L</span>
                 <NumberField
-                  ariaLabel="Custom laser wavelength in nm"
-                  min={200}
+                  ariaLabel="Custom laser wavelength"
+                  min={0}
                   max={1200}
+                  strictMin
                   step={0.5}
                   unit="nm"
                   widthClass="w-24"
                   value={customLaserNm}
                   onChange={(v) => {
-                    if (Number.isFinite(v) && v >= 200) setCustomLaserNm(v);
+                    if (Number.isFinite(v) && v > 0) setCustomLaserNm(v);
                   }}
                 />
               </div>
@@ -731,6 +764,8 @@ export const RamanModule: React.FC = () => {
               onChange={setEta}
             />
           )}
+
+          <ScientificCautionBanner cautions={ramanCautions} />
         </div>
       </InspectorAccordion>
 
@@ -738,7 +773,7 @@ export const RamanModule: React.FC = () => {
         title="Peak Detection"
         defaultOpen={false}
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {detectedPeaks.length} found
           </span>
         }
@@ -778,7 +813,7 @@ export const RamanModule: React.FC = () => {
         title="Multi-Spectrum Overlay"
         defaultOpen
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {datasets.length}/3
           </span>
         }
@@ -832,7 +867,7 @@ export const RamanModule: React.FC = () => {
                   type="button"
                   onClick={() => setDatasets((prev) => prev.filter((d) => d.id !== slot.id))}
                   aria-label={`Remove ${slot.label}`}
-                  className="text-[#575753] hover:text-[#C81E1E] p-0.5"
+                  className="text-[var(--ink-secondary)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

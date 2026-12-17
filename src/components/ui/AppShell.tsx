@@ -56,7 +56,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={() => setNarrowBannerDismissed(true)}
             aria-label="Dismiss desktop width notice"
-            className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] rounded shrink-0"
+            className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] rounded-[var(--radius-control)] shrink-0"
           >
             <X className="w-3.5 h-3.5" aria-hidden="true" />
           </button>

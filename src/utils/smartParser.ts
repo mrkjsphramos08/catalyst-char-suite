@@ -252,6 +252,73 @@ function extractHeadersBefore(
   return Array.from({ length: expectedCols }, (_, idx) => `Column ${idx + 1}`);
 }
 
+function diagnoseTabularParseFailure(rawLines: string[], startOffset: number): string {
+  const tryDelims: SmartDelimiter[] = ['tab', 'semicolon', 'comma', 'whitespace'];
+  let numericRowsFound = 0;
+  let firstSingleColLine: { lineNo: number; sample: string } | null = null;
+  let firstNonNumericAfterData: { lineNo: number; token: string } | null = null;
+  let firstBadTokenLine: { lineNo: number; token: string } | null = null;
+
+  for (let i = startOffset; i < rawLines.length; i++) {
+    const trimmed = rawLines[i].trim();
+    if (!trimmed || isCommentOrMarkerLine(trimmed)) continue;
+
+    // Pick delimiter that yields >= 2 tokens for this line
+    let tokens: string[] = [];
+    for (const d of tryDelims) {
+      const candidate = splitDelimitedLine(trimmed, d);
+      if (candidate.length >= 2) {
+        tokens = candidate;
+        break;
+      }
+    }
+
+    if (tokens.length < 2) {
+      if (!firstSingleColLine && DOT_NUMBER_PATTERN.test(stripQuotes(trimmed))) {
+        firstSingleColLine = { lineNo: i + 1, sample: stripQuotes(trimmed).slice(0, 24) };
+      }
+      continue;
+    }
+
+    const parsed = parseNumericRow(tokens, true);
+    if (parsed) {
+      numericRowsFound++;
+      continue;
+    }
+
+    // Find the first non-numeric token in a line that already contains at least one number
+    const hasSomeNumber = tokens.some((t) => {
+      const s = stripQuotes(t);
+      return DOT_NUMBER_PATTERN.test(s) || COMMA_NUMBER_PATTERN.test(s);
+    });
+    const badToken = tokens
+      .map(stripQuotes)
+      .find((s) => s.length > 0 && !DOT_NUMBER_PATTERN.test(s) && !COMMA_NUMBER_PATTERN.test(s));
+
+    if (hasSomeNumber && badToken) {
+      if (numericRowsFound > 0 && !firstNonNumericAfterData) {
+        firstNonNumericAfterData = { lineNo: i + 1, token: badToken.slice(0, 28) };
+      } else if (!firstBadTokenLine) {
+        firstBadTokenLine = { lineNo: i + 1, token: badToken.slice(0, 28) };
+      }
+    }
+  }
+
+  if (firstNonNumericAfterData) {
+    return `Line ${firstNonNumericAfterData.lineNo}: expected numeric X/Y pair, found "${firstNonNumericAfterData.token}".`;
+  }
+  if (firstBadTokenLine) {
+    return `Line ${firstBadTokenLine.lineNo}: expected numeric X/Y pair, found "${firstBadTokenLine.token}".`;
+  }
+  if (firstSingleColLine) {
+    return `Line ${firstSingleColLine.lineNo}: found only 1 numeric column ("${firstSingleColLine.sample}"); expected at least 2 numeric columns.`;
+  }
+  if (numericRowsFound > 0 && numericRowsFound < 3) {
+    return `Only ${numericRowsFound} valid numeric row${numericRowsFound === 1 ? '' : 's'} detected (minimum 3 contiguous X/Y rows required).`;
+  }
+  return 'Could not detect at least 2 numeric columns and 3 contiguous data rows. Try adjusting Skip Rows or checking the file format.';
+}
+
 export function parseSmartTabularData(
   rawText: string,
   options?: { skipRows?: number }
@@ -293,10 +360,10 @@ export function parseSmartTabularData(
   }
 
   if (!bestRun || bestRun.rows.length < 3 || bestRun.colCount < 2) {
+    const diagnostic = diagnoseTabularParseFailure(rawLines, startOffset);
     return {
       ok: false,
-      error:
-        'Could not detect at least 2 numeric columns and 3 contiguous data rows. Try adjusting Skip Rows or checking the file format.',
+      error: diagnostic,
     };
   }
 

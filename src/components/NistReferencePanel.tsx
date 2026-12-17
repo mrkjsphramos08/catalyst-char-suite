@@ -126,7 +126,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
     <SidebarSection
       title="NIST WebBook IR Search"
       action={
-        <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+        <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
           {datasetCount}/{maxDatasets} active
         </span>
       }
@@ -144,7 +144,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="e.g. acetone, ethanol, 67-64-1"
-                className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#18181B]"
+                className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[#18181B]"
               />
             </label>
 
@@ -214,7 +214,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
           >
             <div className="flex items-center justify-between px-2.5 py-1 bg-[#FAFAF9] border-b border-[#E4E4E0] text-[10px] text-[#575753]">
               <span>NIST IR Matches</span>
-              <span className="font-mono text-[#8A8A84]">{results.length} found</span>
+              <span className="font-mono text-[var(--ink-muted)]">{results.length} found</span>
             </div>
             <div className="max-h-52 overflow-y-auto divide-y divide-[#E4E4E0]">
               {results.map((entry) => {
@@ -233,7 +233,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
                       <div className="text-xs font-medium text-[#141413] leading-tight truncate">
                         {entry.name}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-[#8A8A84]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-[var(--ink-muted)]">
                         {entry.formula && (
                           <span className="font-mono font-medium text-[#575753]">
                             {renderFormulaWithSubscripts(entry.formula)}
@@ -299,7 +299,7 @@ export const NistReferencePanel: React.FC<NistReferencePanelProps> = ({
             <span>Open NIST WebBook in new tab</span>
             <ExternalLink className="w-3 h-3" aria-hidden="true" />
           </a>
-          <p className="text-[10px] leading-snug text-[#8A8A84]">
+          <p className="text-[10px] leading-snug text-[var(--ink-muted)]">
             Local JCAMP-DX (<code className="font-mono">.jdx</code> /{' '}
             <code className="font-mono">.dx</code>) files can be dropped directly into the dataset header.
           </p>

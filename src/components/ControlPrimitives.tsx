@@ -25,6 +25,7 @@ interface NumericSliderProps {
   value: number;
   min: number;
   max: number;
+  strictMin?: boolean;
   step: number;
   unit?: string;
   decimals?: number;
@@ -37,6 +38,7 @@ export const NumericSlider: React.FC<NumericSliderProps> = ({
   value,
   min,
   max,
+  strictMin = false,
   step,
   unit,
   decimals = 2,
@@ -50,8 +52,10 @@ export const NumericSlider: React.FC<NumericSliderProps> = ({
         </label>
         <NumberField
           id={id}
+          ariaLabel={label}
           min={min}
           max={max}
+          strictMin={strictMin}
           step={step}
           value={Number(value.toFixed(decimals))}
           unit={unit}
@@ -135,9 +139,9 @@ export const InlineNotice: React.FC<{
 }> = ({ tone, title, message }) => {
   const styles =
     tone === 'error'
-      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+      ? 'bg-[var(--status-error-bg)] border-[var(--status-error)]/30 text-[var(--status-error)]'
       : tone === 'warning'
-      ? 'bg-[var(--bg-subtle)] border-[var(--border-control)] text-[var(--ink-secondary)]'
+      ? 'bg-[var(--status-warn-bg)] border-[var(--status-warn)]/30 text-[var(--status-warn)]'
       : 'bg-[var(--bg-inspector)] border-[var(--border-hairline)] text-[var(--ink-secondary)]';
   const dotColor =
     tone === 'error'

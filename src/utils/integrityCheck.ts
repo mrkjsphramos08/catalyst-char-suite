@@ -9,8 +9,13 @@
 import { MICROPORE_VOLUME_DETECTION_LIMIT } from '../math/bet';
 import type { RruffReferencePhase } from '../data/rruffLibrary';
 import { deriveAllWorkspaceResults } from './derivedResults';
+import { buildSampleDossierReport, type DossierRow } from './dossierReport';
 import { formatR2 } from './formatters';
-import { buildDossierRows, type WorkspaceModulesState } from './workspace';
+import {
+  buildDossierRows,
+  createDefaultSampleMetadata,
+  type WorkspaceModulesState,
+} from './workspace';
 
 export interface IntegrityIssue {
   code: string;
@@ -39,11 +44,19 @@ export function verifyWorkspaceIntegrity(
 ): IntegrityReport {
   const derived = deriveAllWorkspaceResults(modules, customRamanLibrary);
   const rows = buildDossierRows(derived.kpis);
+  const report = buildSampleDossierReport(
+    { sampleMetadata: createDefaultSampleMetadata(), modules },
+    derived,
+    { generatedAt: '2026-01-01T00:00:00.000Z' }
+  );
   const issues: IntegrityIssue[] = [];
   let checkedCount = 0;
 
   const findRow = (moduleId: string, parameter: string): string | undefined =>
     rows.find((r) => r.moduleId === moduleId && r.parameter === parameter)?.value;
+
+  const findReportRow = (moduleId: IntegrityIssue['moduleId'], id: string): DossierRow | undefined =>
+    report.sections.find((s) => s.moduleId === moduleId)?.rows.find((r) => r.id === id);
 
   const expectEqual = (
     moduleId: IntegrityIssue['moduleId'],
@@ -71,6 +84,49 @@ export function verifyWorkspaceIntegrity(
         expected: tabValue,
         actual: dossierValue,
         message: `${moduleId.toUpperCase()} "${parameter}" differs between tab ("${tabValue}") and Dossier ("${dossierValue}").`,
+      });
+    }
+  };
+
+  const expectReportRowParity = (
+    moduleId: IntegrityIssue['moduleId'],
+    rowId: string,
+    tabValue: string,
+    isPresent: boolean,
+    expectedNonOkStatus: 'not_run' | 'not_applicable' = 'not_run'
+  ) => {
+    checkedCount += 1;
+    const row = findReportRow(moduleId, rowId);
+    if (!row) {
+      issues.push({
+        code: 'MISSING_DOSSIER_REPORT_ROW',
+        moduleId,
+        parameter: rowId,
+        expected: isPresent ? tabValue : expectedNonOkStatus,
+        actual: '<missing>',
+        message: `SampleDossierReport is missing row "${rowId}" for ${moduleId.toUpperCase()}.`,
+      });
+      return;
+    }
+    if (isPresent) {
+      if (row.status !== 'ok' || row.value !== tabValue) {
+        issues.push({
+          code: 'REPORT_TAB_MISMATCH',
+          moduleId,
+          parameter: row.parameter,
+          expected: tabValue,
+          actual: `${row.status}:${row.value ?? 'null'}`,
+          message: `${moduleId.toUpperCase()} report row "${row.parameter}" (${row.value}) does not match tab ("${tabValue}").`,
+        });
+      }
+    } else if (row.status !== expectedNonOkStatus || row.value !== null) {
+      issues.push({
+        code: 'REPORT_NON_OK_MISMATCH',
+        moduleId,
+        parameter: row.parameter,
+        expected: `${expectedNonOkStatus}:null`,
+        actual: `${row.status}:${row.value ?? 'null'}`,
+        message: `${moduleId.toUpperCase()} report row "${row.parameter}" should be ${expectedNonOkStatus} with null value.`,
       });
     }
   };
@@ -107,6 +163,14 @@ export function verifyWorkspaceIntegrity(
   expectEqual('xrd', 'Crystallinity Index (CI)', xDisp.crystallinityIndex, findRow('xrd', 'Crystallinity Index (CI)'));
   checkR2('xrd', 'Profile Fit Quality (R²)', xKpi.fitRSquared, xDisp.activeR2);
 
+  expectReportRowParity('xrd', 'xrd-two-theta', xDisp.twoTheta0, xKpi.primaryTwoThetaDeg !== null);
+  expectReportRowParity('xrd', 'xrd-d-spacing', xDisp.dSpacing, xKpi.dSpacingAngstrom !== null);
+  expectReportRowParity('xrd', 'xrd-fwhm', xFwhmExpected, xKpi.fwhmObsDeg !== null);
+  expectReportRowParity('xrd', 'xrd-r2', xDisp.activeR2, xKpi.fitRSquared !== null);
+  expectReportRowParity('xrd', 'xrd-scherrer', xDisp.scherrerSize, xKpi.scherrerSizeNm !== null);
+  expectReportRowParity('xrd', 'xrd-wh-size', xDisp.whCrystalliteSize, xKpi.whCrystalliteSizeNm !== null);
+  expectReportRowParity('xrd', 'xrd-ci', xDisp.crystallinityIndex, xKpi.crystallinityIndexPct !== null);
+
   // 2. Raman checks
   const rDisp = derived.raman.display;
   const rKpi = derived.raman.kpis;
@@ -124,6 +188,14 @@ export function verifyWorkspaceIntegrity(
   expectEqual('raman', 'Top Matched RRUFF Phase', rKpi.topRruffMatch ?? '—', findRow('raman', 'Top Matched RRUFF Phase'));
   checkR2('raman', 'Deconvolution Fit Quality (R²)', rKpi.fitRSquared, rDisp.fitR2);
 
+  expectReportRowParity('raman', 'raman-laser', rDisp.laserNm, true);
+  expectReportRowParity('raman', 'raman-primary-shift', rDisp.dominantShift, rKpi.dominantShiftCm !== null);
+  expectReportRowParity('raman', 'raman-fwhm', rDisp.dominantFwhm, rKpi.dominantFwhmCm !== null);
+  expectReportRowParity('raman', 'raman-r2', rDisp.fitR2, rKpi.fitRSquared !== null);
+  expectReportRowParity('raman', 'raman-ratio', rRatioExpected, rKpi.bandRatioHeight !== null);
+  expectReportRowParity('raman', 'raman-cancado', rDisp.carbonLa, rKpi.carbonLaNm !== null, 'not_applicable');
+  expectReportRowParity('raman', 'raman-rruff', rKpi.topRruffMatch ?? '—', rKpi.topRruffMatch !== null);
+
   // 3. FTIR checks
   const fDisp = derived.ftir.display;
   const fKpi = derived.ftir.kpis;
@@ -135,6 +207,10 @@ export function verifyWorkspaceIntegrity(
       : '—';
   expectEqual('ftir', 'Active Integrated Band Area', fAreaExpected, findRow('ftir', 'Active Integrated Band Area'));
 
+  expectReportRowParity('ftir', 'ftir-family', fDisp.materialFamilyLabel, true);
+  expectReportRowParity('ftir', 'ftir-active-group', fKpi.activeBandGroup ?? '', fKpi.activeBandGroup !== null);
+  expectReportRowParity('ftir', 'ftir-area', fAreaExpected, fKpi.integratedAreaAbsCm !== null);
+
   // 4. UV-Vis / Tauc checks
   const tDisp = derived.tauc.display;
   const tKpi = derived.tauc.kpis;
@@ -144,6 +220,11 @@ export function verifyWorkspaceIntegrity(
   expectEqual('tauc', 'Urbach Tail Energy (Eu)', tDisp.urbachEnergyMev, findRow('tauc', 'Urbach Tail Energy (Eu)'));
   checkR2('tauc', 'Tauc Edge Fit Quality (R²)', tKpi.rSquared, tDisp.rSquared);
   checkR2('tauc', 'Urbach Tail Fit (R²)', derived.tauc.urbach.rSquared, tDisp.urbachRSquared);
+
+  expectReportRowParity('tauc', 'tauc-eg', tDisp.bandGapEv, tKpi.bandGapEv !== null);
+  expectReportRowParity('tauc', 'tauc-r2', tDisp.rSquared, tKpi.rSquared !== null);
+  expectReportRowParity('tauc', 'tauc-onset', tDisp.absorptionOnsetNm, tKpi.absorptionOnsetNm !== null);
+  expectReportRowParity('tauc', 'tauc-urbach', tDisp.urbachEnergyMev, tKpi.urbachEnergyMev !== null);
 
   checkedCount += 1;
   if (
@@ -179,6 +260,23 @@ export function verifyWorkspaceIntegrity(
   expectEqual('bet', 'ISO-9277 Rouquerol Validation', bKpi.rouquerolStatus, findRow('bet', 'ISO-9277 Rouquerol Validation'));
   checkR2('bet', 'BET Linearity (R²)', bKpi.rSquared, bDisp.rSquared);
   checkR2('bet', 't-Plot Linearity (R²)', derived.bet.tPlot.rSquared, bDisp.tPlotR2);
+
+  expectReportRowParity('bet', 'bet-sbet', bDisp.betSurfaceArea, bKpi.betSurfaceAreaM2g !== null);
+  expectReportRowParity('bet', 'bet-c', bDisp.betConstantC, bKpi.betConstantC !== null);
+  expectReportRowParity('bet', 'bet-r2', bDisp.rSquared, bKpi.rSquared !== null);
+  expectReportRowParity('bet', 'bet-sext', bDisp.externalArea, bKpi.externalAreaM2g !== null);
+  expectReportRowParity(
+    'bet',
+    'bet-smicro',
+    bDisp.microporeArea,
+    !bKpi.isMicroporeNegligible && bKpi.microporeAreaM2g !== null,
+    bKpi.isMicroporeNegligible ? 'not_applicable' : 'not_run'
+  );
+  expectReportRowParity('bet', 'bet-vtotal', bDisp.totalPoreVolume, bKpi.totalPoreVolumeCm3g !== null);
+  expectReportRowParity('bet', 'bet-vmicro', bDisp.microporeVolume, bKpi.microporeVolumeCm3g !== null);
+  expectReportRowParity('bet', 'bet-davg', bDisp.avgPoreDiameter, bKpi.avgPoreDiameterNm !== null);
+  expectReportRowParity('bet', 'bet-dpeak', bDisp.bjhPeakDiameter, bKpi.bjhPeakDiameterNm !== null);
+  expectReportRowParity('bet', 'bet-rouquerol', bKpi.rouquerolStatus, true);
 
   checkedCount += 1;
   if (

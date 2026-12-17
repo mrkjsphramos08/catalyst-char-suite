@@ -63,6 +63,9 @@ export function DataTable<T>({
     >
       <div
         ref={scrollRef}
+        tabIndex={0}
+        role="region"
+        aria-label="Scrollable data table"
         onScroll={checkOverflow}
         className={`flex-1 min-h-0 overflow-auto ${maxHeightClass}`}
       >

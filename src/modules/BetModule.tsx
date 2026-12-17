@@ -27,14 +27,25 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
-import { DataTable, NumberField, SplitPane } from '../components/ui';
+import {
+  DataTable,
+  FitQualityChip,
+  NumberField,
+  ScientificCautionBanner,
+  SplitPane,
+} from '../components/ui';
+import { getBetScientificCautions } from '../utils/fitDiagnostics';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useFileImport } from '../context/FileImportContext';
 import type { ComparisonBetSample } from '../utils/workspace';
 
 const COMPARE_PALETTE = ['#0F766E', '#6D28D9'];
 
-export const BetModule: React.FC = () => {
+interface BetModuleProps {
+  requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
+}
+
+export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setBetState } = useWorkspace();
   const { registerModuleDropHandler } = useFileImport();
   const betState = modules.bet;
@@ -56,6 +67,20 @@ export const BetModule: React.FC = () => {
   } = betState;
 
   const [dockTab, setDockTab] = useState<'bet' | 'tplot' | 'bjh' | 'compare' | 'equations'>('bet');
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      requestedSubTab.moduleId === 'bet' &&
+      (requestedSubTab.subTab === 'bet' ||
+        requestedSubTab.subTab === 'tplot' ||
+        requestedSubTab.subTab === 'bjh' ||
+        requestedSubTab.subTab === 'compare' ||
+        requestedSubTab.subTab === 'equations')
+    ) {
+      setDockTab(requestedSubTab.subTab);
+    }
+  }, [requestedSubTab]);
 
   const setPresetId = (v: string | null) => setBetState((p) => ({ ...p, presetId: v }));
   const setUploadedPrimary = (
@@ -515,13 +540,33 @@ export const BetModule: React.FC = () => {
     />
   );
 
+  const betCautions = useMemo(
+    () => getBetScientificCautions(betState, derived.bet),
+    [betState, derived.bet],
+  );
+
+  const handleAutoRouquerolRef = useRef(handleAutoFindRouquerol);
+  handleAutoRouquerolRef.current = handleAutoFindRouquerol;
+
+  useEffect(() => {
+    const onAutoRouq = () => {
+      handleAutoRouquerolRef.current();
+    };
+    window.addEventListener('phaselab:auto-rouquerol', onAutoRouq);
+    return () => window.removeEventListener('phaselab:auto-rouquerol', onAutoRouq);
+  }, []);
+
   const analyzeTabContent = (
     <>
-      <InspectorAccordion title="BET Linear Fit Region" defaultOpen>
+      <InspectorAccordion
+        title="BET Linear Fit Region"
+        defaultOpen
+        meta={<FitQualityChip rSquared={analysis.valid ? analysis.rSquared : null} goodMin={0.995} />}
+      >
         <button
           type="button"
           onClick={handleAutoFindRouquerol}
-          className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] rounded transition-colors"
+          className="w-full inline-flex items-center justify-center gap-1.5 h-7 px-2.5 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] rounded-[var(--radius-control)] transition-colors"
         >
           <Target className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Auto-Find Rouquerol Window</span>
@@ -558,7 +603,7 @@ export const BetModule: React.FC = () => {
         title="Adsorbate Constants"
         defaultOpen={false}
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             N₂ · {crossSection.toFixed(3)} nm²
           </span>
         }
@@ -567,8 +612,9 @@ export const BetModule: React.FC = () => {
           id="bet-sigma"
           label="N₂ Cross-Section (σ)"
           value={crossSection}
-          min={0.12}
-          max={0.22}
+          min={0}
+          max={0.25}
+          strictMin
           step={0.001}
           unit="nm²"
           decimals={3}
@@ -625,6 +671,7 @@ export const BetModule: React.FC = () => {
             ))}
           </ul>
         </div>
+        <ScientificCautionBanner cautions={betCautions} />
       </InspectorAccordion>
 
       <InspectorAccordion title="Desorption Override" defaultOpen={false}>
@@ -645,7 +692,7 @@ export const BetModule: React.FC = () => {
     <InspectorAccordion
       title={`Compare Isotherms (${comparisons.length + 1}/3)`}
       defaultOpen
-      meta={<span className="text-[10px] font-mono text-[#8A8A84]">Max 3</span>}
+      meta={<span className="text-[10px] font-mono text-[var(--ink-muted)]">Max 3</span>}
     >
       <div className="flex gap-1.5">
         <select
@@ -701,7 +748,7 @@ export const BetModule: React.FC = () => {
                 type="button"
                 aria-label={`Remove ${cmp.name}`}
                 onClick={() => setComparisons((prev) => prev.filter((item) => item.id !== cmp.id))}
-                className="p-0.5 text-[#8A8A84] hover:text-[#141413] transition-colors"
+                className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)] rounded-[var(--radius-control)] transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -709,7 +756,7 @@ export const BetModule: React.FC = () => {
           ))}
         </ul>
       ) : (
-        <p className="text-[11px] text-[#8A8A84] leading-snug pt-0.5">
+        <p className="text-[11px] text-[var(--ink-muted)] leading-snug pt-0.5">
           Add up to 2 comparison isotherms to overlay adsorption/desorption curves and compare textural metrics.
         </p>
       )}

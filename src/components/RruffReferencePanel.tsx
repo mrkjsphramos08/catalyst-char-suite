@@ -415,7 +415,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
             <span>
               {filteredPhases.length} of {allPhases.length} phases
             </span>
-            <span className="font-mono text-[#8A8A84]">±15 cm⁻¹ tol.</span>
+            <span className="font-mono text-[var(--ink-muted)]">±15 cm⁻¹ tol.</span>
           </div>
 
           {filteredPhases.length === 0 ? (
@@ -457,7 +457,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#8A8A84] mt-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 text-[10px] text-[var(--ink-muted)] mt-0.5">
                         <span className="font-mono font-medium text-[#575753]">
                           {renderFormulaWithSubscripts(phase.formula)}
                         </span>
@@ -469,7 +469,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                             <span className="font-mono text-[#575753]">{phase.rruffId}</span>
                           </>
                         )}
-                        <span className="font-mono text-[9.5px] text-[#8A8A84] truncate">
+                        <span className="font-mono text-[9.5px] text-[var(--ink-muted)] truncate">
                           [{topShifts} cm⁻¹]
                         </span>
                       </div>
@@ -482,7 +482,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           onClick={() => onDeleteCustomPhase(phase.id)}
                           aria-label={`Delete custom phase ${phase.name}`}
                           title="Remove from Custom Library"
-                          className="p-1 text-[#8A8A84] hover:text-[#C81E1E] rounded"
+                          className="p-1 text-[var(--ink-muted)] hover:text-[#C81E1E] rounded"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -581,7 +581,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
                           {ref.visible ? (
                             <Eye className="w-3.5 h-3.5" />
                           ) : (
-                            <EyeOff className="w-3.5 h-3.5 text-[#8A8A84]" />
+                            <EyeOff className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                           )}
                         </button>
                         <button
@@ -653,7 +653,7 @@ export const RruffReferencePanel: React.FC<RruffReferencePanelProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-xs font-medium text-[#141413] truncate">Import RRUFF .txt</p>
-              <p className="text-[10px] font-mono text-[#8A8A84] truncate">
+              <p className="text-[10px] font-mono text-[var(--ink-muted)] truncate">
                 Drop official ASCII &amp; save peaks
               </p>
             </div>

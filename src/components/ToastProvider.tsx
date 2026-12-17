@@ -69,16 +69,16 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             <div
               key={toast.id}
               role="status"
-              className={`pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-[4px] shadow-md text-xs font-sans border ${
+              className={`pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-[var(--radius-sm)] shadow-[var(--shadow-popover)] text-xs font-sans border ${
                 toast.tone === 'error'
-                  ? 'bg-[#18181B] text-white border-[#DC2626]/70'
-                  : 'bg-[#18181B] text-white border-[#27272A]'
+                  ? 'bg-[var(--ink-primary)] text-[var(--bg-canvas)] border-[var(--status-error)]'
+                  : 'bg-[var(--ink-primary)] text-[var(--bg-canvas)] border-[var(--ink-secondary)]'
               }`}
             >
               <div className="min-w-0 flex-1">
-                <div className="font-medium leading-snug text-white">{toast.message}</div>
+                <div className="font-medium leading-snug text-[var(--bg-canvas)]">{toast.message}</div>
                 {toast.detail && (
-                  <div className="text-[11px] font-mono text-[#A1A1AA] truncate mt-0.5">
+                  <div className="text-[11px] font-mono text-[var(--border-strong)] truncate mt-0.5">
                     {toast.detail}
                   </div>
                 )}
@@ -90,7 +90,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                     toast.onAction?.();
                     dismissToast(toast.id);
                   }}
-                  className="shrink-0 h-6 px-2 text-[11px] font-medium text-[#141413] bg-white hover:bg-[#F3F3EF] rounded-[3px] transition-colors whitespace-nowrap"
+                  className="shrink-0 min-h-[24px] px-2.5 text-xs font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] rounded-[3px] transition-colors whitespace-nowrap"
                 >
                   {toast.actionLabel}
                 </button>
@@ -99,9 +99,9 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 type="button"
                 onClick={() => dismissToast(toast.id)}
                 aria-label="Dismiss notification"
-                className="shrink-0 p-0.5 text-[#A1A1AA] hover:text-white transition-colors"
+                className="shrink-0 min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--border-strong)] hover:text-[var(--bg-canvas)] rounded-[3px] transition-colors"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           ))}

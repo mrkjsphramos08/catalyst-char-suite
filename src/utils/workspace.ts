@@ -46,16 +46,19 @@ import {
 } from './derivedResults';
 import { formatFixed, formatR2 } from './formatters';
 
+export const PHASELAB_VERSION = 'PhaseLab v1.0.0' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
 
 export type ModuleId = 'xrd' | 'raman' | 'ftir' | 'tauc' | 'bet';
 export type DataSourceOrigin = 'preset' | 'uploaded';
 export type StorageSaveStatus = 'idle' | 'full' | 'settings-only' | 'error';
+export type SaveLifecycleState = 'saved' | 'saving' | 'unsaved' | 'settings-only' | 'error';
 
 export interface SampleMetadata {
   sampleName: string;
   formula: string;
+  operator?: string;
   notes: string;
   date: string;
 }
@@ -344,6 +347,7 @@ export function createDefaultSampleMetadata(): SampleMetadata {
   return {
     sampleName: 'Sample-01',
     formula: '',
+    operator: '',
     notes: '',
     date: todayIsoDate(),
   };
@@ -921,6 +925,7 @@ export function parseWorkspaceJson(rawText: string): ParseWorkspaceResult {
         ? metaRaw.sampleName.trim()
         : defaultsMeta.sampleName,
     formula: typeof metaRaw.formula === 'string' ? metaRaw.formula : '',
+    operator: typeof metaRaw.operator === 'string' ? metaRaw.operator : '',
     notes: typeof metaRaw.notes === 'string' ? metaRaw.notes : '',
     date: typeof metaRaw.date === 'string' && metaRaw.date ? metaRaw.date : defaultsMeta.date,
   };

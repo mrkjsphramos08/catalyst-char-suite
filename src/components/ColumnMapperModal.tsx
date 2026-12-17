@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileSpreadsheet, X } from 'lucide-react';
 import {
   extractSmartXYColumns,
@@ -8,6 +8,7 @@ import {
   type SmartParsedTable,
 } from '../utils/smartParser';
 import type { Point2D } from '../math/regression';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export interface ColumnMapperRequest {
   fileName: string;
@@ -34,6 +35,9 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
   const [skipRows, setSkipRows] = useState<number>(0);
   const [xCol, setXCol] = useState<number>(0);
   const [yCol, setYCol] = useState<number>(1);
+  const modalRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap({ containerRef: modalRef, isOpen: Boolean(request), onClose });
 
   useEffect(() => {
     if (!request) return;
@@ -42,18 +46,6 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
     setXCol(guessed.xCol);
     setYCol(guessed.yCol);
   }, [request]);
-
-  useEffect(() => {
-    if (!request) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [request, onClose]);
 
   const activeParse = useMemo(() => {
     if (!request) return null;
@@ -91,29 +83,31 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#141413]/45 p-4"
-      onClick={(e) => {
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        ref={modalRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="column-mapper-title"
-        className="w-full max-w-[680px] bg-white border border-[#D4D4CE] rounded-[4px] shadow-xl overflow-hidden"
+        className="w-full max-w-[680px] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-xl overflow-hidden focus:outline-none"
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[#E4E4E0] bg-[#F7F7F5]">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-inspector)]">
           <div className="flex items-center gap-2 min-w-0">
-            <FileSpreadsheet className="w-4 h-4 text-[#575753] shrink-0" />
+            <FileSpreadsheet className="w-4 h-4 text-[var(--ink-secondary)] shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <h2
                 id="column-mapper-title"
-                className="text-xs font-semibold uppercase tracking-[0.07em] text-[#141413]"
+                className="text-xs font-semibold uppercase tracking-[0.07em] text-[var(--ink-primary)]"
               >
                 Import Column Mapper
               </h2>
-              <div className="text-[11px] font-mono text-[#575753] truncate mt-0.5">
+              <div className="text-[11px] font-mono text-[var(--ink-secondary)] truncate mt-0.5">
                 {request.fileName}
                 {activeTable && (
                   <span>
@@ -130,23 +124,27 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
             type="button"
             onClick={onClose}
             aria-label="Close column mapper"
-            className="p-1 text-[#575753] hover:text-[#141413] rounded transition-colors"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] rounded-[var(--radius-control)] transition-colors"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         {/* Mapping controls */}
-        <div className="px-4 py-3 border-b border-[#E4E4E0] grid grid-cols-1 sm:grid-cols-[1fr_1fr_110px] gap-3">
+        <div className="px-4 py-3 border-b border-[var(--border-hairline)] grid grid-cols-1 sm:grid-cols-[1fr_1fr_110px] gap-3">
           <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753] mb-1">
+            <label
+              htmlFor="column-mapper-x"
+              className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)] mb-1"
+            >
               X Column {request.xLabelHint ? `(${request.xLabelHint})` : ''}
             </label>
             <select
+              id="column-mapper-x"
               value={xCol}
               onChange={(e) => setXCol(Number(e.target.value))}
               disabled={!activeTable}
-              className="w-full h-7 text-xs font-mono text-[#141413] bg-white border border-[#D4D4CE] rounded px-2 focus:outline-none focus:border-[#141413]"
+              className="w-full h-7 text-xs font-mono text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] px-2 focus:border-[var(--cta-bg)]"
             >
               {activeTable?.headers.map((h, i) => (
                 <option key={i} value={i}>
@@ -156,14 +154,18 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
             </select>
           </div>
           <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753] mb-1">
+            <label
+              htmlFor="column-mapper-y"
+              className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)] mb-1"
+            >
               Y Column {request.yLabelHint ? `(${request.yLabelHint})` : ''}
             </label>
             <select
+              id="column-mapper-y"
               value={yCol}
               onChange={(e) => setYCol(Number(e.target.value))}
               disabled={!activeTable}
-              className="w-full h-7 text-xs font-mono text-[#141413] bg-white border border-[#D4D4CE] rounded px-2 focus:outline-none focus:border-[#141413]"
+              className="w-full h-7 text-xs font-mono text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] px-2 focus:border-[var(--cta-bg)]"
             >
               {activeTable?.headers.map((h, i) => (
                 <option key={i} value={i}>
@@ -173,17 +175,21 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
             </select>
           </div>
           <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753] mb-1">
+            <label
+              htmlFor="column-mapper-skip"
+              className="block text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)] mb-1"
+            >
               Skip Rows
             </label>
             <input
+              id="column-mapper-skip"
               type="number"
               min={0}
               max={Math.max(0, request.initialTable.rawLineCount - 3)}
               step={1}
               value={skipRows}
               onChange={(e) => setSkipRows(Math.max(0, Number(e.target.value) || 0))}
-              className="w-full h-7 text-xs font-mono text-[#141413] bg-white border border-[#D4D4CE] rounded px-2 text-right focus:outline-none focus:border-[#141413]"
+              className="w-full h-7 text-xs font-mono text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] px-2 text-right focus:border-[var(--cta-bg)]"
             />
           </div>
         </div>
@@ -191,26 +197,31 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
         {/* Preview Table */}
         <div className="px-4 py-3">
           <div className="flex items-center justify-between mb-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[#575753]">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--ink-secondary)]">
               First {previewRows.length} Parsed Rows
             </span>
             {xCol === yCol && (
-              <span className="text-[11px] text-[#DC2626]">
+              <span role="alert" className="text-[11px] font-medium text-[var(--status-error)]">
                 Select two distinct columns for X and Y.
               </span>
             )}
           </div>
 
           {!activeTable ? (
-            <div className="p-3 text-xs text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded">
-              {activeParse && !activeParse.ok ? activeParse.error : 'Unable to parse table with current skip rows.'}
+            <div
+              role="alert"
+              className="p-3 text-xs text-[var(--status-error)] bg-[var(--status-error-bg)] border border-[var(--status-error)]/30 rounded-[var(--radius-control)]"
+            >
+              {activeParse && !activeParse.ok
+                ? activeParse.error
+                : 'Unable to parse table with current skip rows.'}
             </div>
           ) : (
-            <div className="overflow-x-auto border border-[#E4E4E0] rounded">
+            <div className="overflow-x-auto border border-[var(--border-hairline)] rounded-[var(--radius-control)]">
               <table className="w-full text-[11px] font-mono tabular-nums border-collapse">
                 <thead>
-                  <tr className="bg-[#F7F7F5] border-b border-[#E4E4E0] text-left text-[#575753]">
-                    <th className="py-1.5 px-2 font-medium w-9 text-[#8E8E88]">#</th>
+                  <tr className="bg-[var(--bg-inspector)] border-b border-[var(--border-hairline)] text-left text-[var(--ink-secondary)]">
+                    <th className="py-1.5 px-2 font-medium w-9 text-[var(--ink-muted)]">#</th>
                     {activeTable.headers.map((h, i) => {
                       const isX = i === xCol;
                       const isY = i === yCol;
@@ -219,20 +230,20 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
                           key={i}
                           className={`py-1.5 px-2 font-medium whitespace-nowrap ${
                             isX
-                              ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                              ? 'bg-[#EFF6FF] text-[var(--series-primary)]'
                               : isY
-                              ? 'bg-[#FEF2F2] text-[#B91C1C]'
-                              : 'text-[#575753]'
+                              ? 'bg-[var(--status-error-bg)] text-[var(--status-error)]'
+                              : 'text-[var(--ink-secondary)]'
                           }`}
                         >
                           <span className="inline-flex items-center gap-1">
                             {isX && (
-                              <span className="text-[9px] font-semibold uppercase px-1 bg-[#DBEAFE] text-[#1D4ED8] rounded">
+                              <span className="text-[9px] font-semibold uppercase px-1 bg-[#DBEAFE] text-[var(--series-primary)] rounded-[var(--radius-control)]">
                                 X
                               </span>
                             )}
                             {isY && (
-                              <span className="text-[9px] font-semibold uppercase px-1 bg-[#FEE2E2] text-[#B91C1C] rounded">
+                              <span className="text-[9px] font-semibold uppercase px-1 bg-[#FEE2E2] text-[var(--status-error)] rounded-[var(--radius-control)]">
                                 Y
                               </span>
                             )}
@@ -245,10 +256,10 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
                     })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E4E4E0]">
+                <tbody className="divide-y divide-[var(--border-hairline)]">
                   {previewRows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-[#FAFAF8]">
-                      <td className="py-1 px-2 text-[#8E8E88]">{rIdx + 1}</td>
+                    <tr key={rIdx} className="hover:bg-[var(--bg-subtle)]">
+                      <td className="py-1 px-2 text-[var(--ink-muted)]">{rIdx + 1}</td>
                       {row.map((val, cIdx) => {
                         const isX = cIdx === xCol;
                         const isY = cIdx === yCol;
@@ -257,10 +268,10 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
                             key={cIdx}
                             className={`py-1 px-2 whitespace-nowrap ${
                               isX
-                                ? 'bg-[#EFF6FF]/45 text-[#141413] font-medium'
+                                ? 'bg-[#EFF6FF]/45 text-[var(--ink-primary)] font-medium'
                                 : isY
-                                ? 'bg-[#FEF2F2]/45 text-[#141413] font-medium'
-                                : 'text-[#575753]'
+                                ? 'bg-[var(--status-error-bg)]/55 text-[var(--ink-primary)] font-medium'
+                                : 'text-[var(--ink-secondary)]'
                             }`}
                           >
                             {Number.isFinite(val) ? val : '—'}
@@ -276,11 +287,11 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-[#E4E4E0] bg-[#F7F7F5]">
+        <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-inspector)]">
           <button
             type="button"
             onClick={onClose}
-            className="h-7 px-3 text-xs font-medium text-[#575753] hover:text-[#141413] bg-white border border-[#D4D4CE] rounded transition-colors"
+            className="h-7 px-3 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] transition-colors"
           >
             Cancel
           </button>
@@ -288,7 +299,7 @@ export const ColumnMapperModal: React.FC<ColumnMapperModalProps> = ({ request, o
             type="button"
             disabled={!canConfirm}
             onClick={handleConfirm}
-            className="h-7 px-3.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors"
+            className="h-7 px-3.5 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors"
           >
             Import {activeTable ? `${activeTable.rows.length.toLocaleString()} pts` : ''}
           </button>

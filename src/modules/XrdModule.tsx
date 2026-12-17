@@ -47,7 +47,8 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
-import { DataTable, SplitPane } from '../components/ui';
+import { DataTable, FitQualityChip, ScientificCautionBanner, SplitPane } from '../components/ui';
+import { getXrdScientificCautions } from '../utils/fitDiagnostics';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../components/ToastProvider';
 import { useFileImport } from '../context/FileImportContext';
@@ -61,9 +62,26 @@ function defaultCrystalSystemForPreset(presetId: string | null): CrystalSystem {
   return 'cubic';
 }
 
-export const XrdModule: React.FC = () => {
+interface XrdModuleProps {
+  requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
+}
+
+export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setXrdState } = useWorkspace();
   const [dockTab, setDockTab] = useState<'fit' | 'wh' | 'lattice' | 'equations'>('fit');
+
+  useEffect(() => {
+    if (
+      requestedSubTab &&
+      requestedSubTab.moduleId === 'xrd' &&
+      (requestedSubTab.subTab === 'fit' ||
+        requestedSubTab.subTab === 'wh' ||
+        requestedSubTab.subTab === 'lattice' ||
+        requestedSubTab.subTab === 'equations')
+    ) {
+      setDockTab(requestedSubTab.subTab);
+    }
+  }, [requestedSubTab]);
   const xrdState = modules.xrd;
   const {
     datasets,
@@ -765,6 +783,28 @@ export const XrdModule: React.FC = () => {
     return s;
   }, [whPeaks, whResult]);
 
+  const handleSendAllWhRef = React.useRef(handleSendAllDetectedToWh);
+  handleSendAllWhRef.current = handleSendAllDetectedToWh;
+
+  useEffect(() => {
+    const onSendAllWh = () => {
+      handleSendAllWhRef.current();
+    };
+    window.addEventListener('phaselab:send-all-wh', onSendAllWh);
+    return () => window.removeEventListener('phaselab:send-all-wh', onSendAllWh);
+  }, []);
+
+  const xrdCautions = useMemo(
+    () => getXrdScientificCautions(modules.xrd, derived.xrd),
+    [modules.xrd, derived.xrd],
+  );
+  const activeFitR2 =
+    deconvPeakCount > 1 && deconvolution?.valid
+      ? deconvolution.fitRSquared
+      : peakAnalysis.valid
+        ? peakAnalysis.fitRSquared
+        : null;
+
   const libraryBadgeCount = loadedRefPhases.length + Math.max(0, datasets.length - 1);
 
   const analyzeInspector = (
@@ -876,7 +916,11 @@ export const XrdModule: React.FC = () => {
         </div>
       </InspectorAccordion>
 
-      <InspectorAccordion title="Peak Fit & Scherrer" defaultOpen>
+      <InspectorAccordion
+        title="Peak Fit & Scherrer"
+        defaultOpen
+        meta={<FitQualityChip rSquared={activeFitR2} />}
+      >
         <RangeControl
           label="Peak Window"
           unit="°"
@@ -945,13 +989,15 @@ export const XrdModule: React.FC = () => {
           <Plus className="w-3.5 h-3.5" aria-hidden="true" />
           <span>Add Fitted Peak to W-H Table</span>
         </button>
+
+        <ScientificCautionBanner cautions={xrdCautions} />
       </InspectorAccordion>
 
       <InspectorAccordion
         title="Instrument Constants"
         defaultOpen={false}
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             βᵢ {betaInst.toFixed(2)}° · K {shapeFactorK.toFixed(2)}
           </span>
         }
@@ -985,8 +1031,9 @@ export const XrdModule: React.FC = () => {
           id="xrd-shape-k"
           label="Scherrer Shape Factor (K)"
           value={shapeFactorK}
-          min={0.6}
+          min={0}
           max={1.2}
+          strictMin
           step={0.01}
           decimals={2}
           onChange={setShapeFactorK}
@@ -997,7 +1044,7 @@ export const XrdModule: React.FC = () => {
         title="Auto-Detect Peaks"
         defaultOpen={false}
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {detectedPeaks.length} found
           </span>
         }
@@ -1045,7 +1092,7 @@ export const XrdModule: React.FC = () => {
         title="Multi-Pattern Comparison"
         defaultOpen
         meta={
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {datasets.length}/3
           </span>
         }
@@ -1068,7 +1115,7 @@ export const XrdModule: React.FC = () => {
                   type="button"
                   onClick={() => handleRemoveComparison(slot.id)}
                   aria-label={`Remove comparison dataset ${slot.label}`}
-                  className="text-[#575753] hover:text-[#C81E1E] p-0.5"
+                  className="text-[var(--ink-secondary)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -1487,7 +1534,7 @@ export const XrdModule: React.FC = () => {
                                   setWhPeaks((prev) => prev.filter((item) => item.id !== pk.id))
                                 }
                                 aria-label={`Delete peak ${pk.label} at ${pk.twoTheta0.toFixed(2)} degrees`}
-                                className="text-[#8A8A84] hover:text-[#C81E1E] p-0.5"
+                                className="text-[var(--ink-muted)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
                               >
                                 <Trash2 className="w-3.5 h-3.5 inline" />
                               </button>
@@ -1501,7 +1548,7 @@ export const XrdModule: React.FC = () => {
                   {whResult.valid && (
                     <div className="grid grid-cols-3 border border-[#E4E4E0] rounded divide-x divide-[#E4E4E0] bg-[#FAFAF9]">
                       <div className="px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-wider text-[#8A8A84]">
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           Microstrain (ε)
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
@@ -1509,12 +1556,12 @@ export const XrdModule: React.FC = () => {
                             ? `${display.whMicrostrain}%`
                             : '—'}
                         </div>
-                        <div className="font-mono text-[10px] text-[#8A8A84]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
                           slope = {formatFixed(whResult.microstrain, 5)}
                         </div>
                       </div>
                       <div className="px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-wider text-[#8A8A84]">
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           W-H Crystallite Size
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
@@ -1522,18 +1569,18 @@ export const XrdModule: React.FC = () => {
                             ? `${display.whCrystalliteSize} nm`
                             : 'Intercept ≤ 0'}
                         </div>
-                        <div className="font-mono text-[10px] text-[#8A8A84]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
                           int = {formatFixed(whResult.intercept, 5)}
                         </div>
                       </div>
                       <div className="px-3 py-2">
-                        <div className="text-[10px] uppercase tracking-wider text-[#8A8A84]">
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           Linearity (R²)
                         </div>
                         <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
                           {formatR2(whResult.rSquared)}
                         </div>
-                        <div className="font-mono text-[10px] text-[#8A8A84]">
+                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
                           n = {whPeaks.length} reflections
                         </div>
                       </div>

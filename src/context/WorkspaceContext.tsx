@@ -34,12 +34,22 @@ import {
   type FtirWorkspaceState,
   type RamanWorkspaceState,
   type SampleMetadata,
+  type SaveLifecycleState,
   type StorageSaveStatus,
   type TaucWorkspaceState,
   type WorkspaceKpis,
   type WorkspaceModulesState,
   type XrdWorkspaceState,
 } from '../utils/workspace';
+import {
+  canRedoWorkspace,
+  canUndoWorkspace,
+  createWorkspaceHistory,
+  pushWorkspaceHistory,
+  redoWorkspaceHistory,
+  undoWorkspaceHistory,
+  type WorkspaceHistoryState,
+} from '../utils/workspaceHistory';
 
 declare global {
   interface Window {
@@ -48,6 +58,11 @@ declare global {
 }
 
 type StateUpdater<T> = T | ((prev: T) => T);
+
+export interface WorkspaceSnapshot {
+  sampleMetadata: SampleMetadata;
+  modules: WorkspaceModulesState;
+}
 
 interface WorkspaceContextValue {
   sampleMetadata: SampleMetadata;
@@ -58,6 +73,14 @@ interface WorkspaceContextValue {
   saveCustomRamanPhase: (phase: RruffReferencePhase) => void;
   deleteCustomRamanPhase: (id: string) => void;
   storageStatus: StorageSaveStatus;
+  saveLifecycle: SaveLifecycleState;
+  saveErrorDetail: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoCount: number;
+  redoCount: number;
+  undo: () => boolean;
+  redo: () => boolean;
   updateSampleMetadata: (patch: Partial<SampleMetadata>) => void;
   setXrdState: (updater: StateUpdater<XrdWorkspaceState>) => void;
   setRamanState: (updater: StateUpdater<RamanWorkspaceState>) => void;
@@ -91,28 +114,78 @@ function resolveInitialWorkspace(): {
   };
 }
 
+function deriveChangeCoalesceMeta<T extends object>(
+  moduleKey: string,
+  prev: T,
+  next: T,
+): { groupKey: string | null; coalesceMs: number } {
+  const prevRec = prev as Record<string, unknown>;
+  const nextRec = next as Record<string, unknown>;
+  const changedKeys: string[] = [];
+  for (const key of Object.keys(nextRec)) {
+    if (!Object.is(prevRec[key], nextRec[key])) {
+      changedKeys.push(key);
+    }
+  }
+  if (changedKeys.length === 0) {
+    return { groupKey: null, coalesceMs: 0 };
+  }
+  // Discrete dataset/preset/upload changes always record a distinct undo entry
+  if (
+    changedKeys.some(
+      (k) =>
+        k === 'datasets' ||
+        k === 'presetId' ||
+        k === 'uploaded' ||
+        k === 'uploadedPrimary' ||
+        k === 'uploadedDesOverride' ||
+        k === 'comparisons' ||
+        k === 'whPeaks' ||
+        k === 'loadedRefPhases' ||
+        k === 'loadedRefs',
+    )
+  ) {
+    return { groupKey: null, coalesceMs: 0 };
+  }
+  changedKeys.sort();
+  return {
+    groupKey: `${moduleKey}:${changedKeys.join(',')}`,
+    coalesceMs: 350,
+  };
+}
+
 export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialRef = useRef<ReturnType<typeof resolveInitialWorkspace> | null>(null);
   if (!initialRef.current) {
     initialRef.current = resolveInitialWorkspace();
   }
 
-  const [sampleMetadata, setSampleMetadata] = useState<SampleMetadata>(
-    initialRef.current.sampleMetadata
+  const [history, setHistory] = useState<WorkspaceHistoryState<WorkspaceSnapshot>>(() =>
+    createWorkspaceHistory({
+      sampleMetadata: initialRef.current!.sampleMetadata,
+      modules: initialRef.current!.modules,
+    }),
   );
-  const [modules, setModules] = useState<WorkspaceModulesState>(initialRef.current.modules);
+
+  const sampleMetadata = history.present.sampleMetadata;
+  const modules = history.present.modules;
+
   const [customRamanLibrary, setCustomRamanLibrary] = useState<RruffReferencePhase[]>(() =>
-    loadCustomRruffLibrary()
+    loadCustomRruffLibrary(),
   );
   const [storageStatus, setStorageStatus] = useState<StorageSaveStatus>(
-    initialRef.current.restored ? 'full' : 'idle'
+    initialRef.current.restored ? 'full' : 'idle',
   );
+  const [saveLifecycle, setSaveLifecycle] = useState<SaveLifecycleState>(
+    initialRef.current.restored ? 'saved' : 'saved',
+  );
+  const [saveErrorDetail, setSaveErrorDetail] = useState<string | null>(null);
 
   // Per-module memoized derivations — editing one module never recomputes the other four.
   const derivedXrd = useMemo(() => deriveXrdResults(modules.xrd), [modules.xrd]);
   const derivedRaman = useMemo(
     () => deriveRamanResults(modules.raman, customRamanLibrary),
-    [modules.raman, customRamanLibrary]
+    [modules.raman, customRamanLibrary],
   );
   const derivedFtir = useMemo(() => deriveFtirResults(modules.ftir), [modules.ftir]);
   const derivedTauc = useMemo(() => deriveTaucResults(modules.tauc), [modules.tauc]);
@@ -126,7 +199,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       tauc: derivedTauc.kpis,
       bet: derivedBet.kpis,
     }),
-    [derivedXrd.kpis, derivedRaman.kpis, derivedFtir.kpis, derivedTauc.kpis, derivedBet.kpis]
+    [derivedXrd.kpis, derivedRaman.kpis, derivedFtir.kpis, derivedTauc.kpis, derivedBet.kpis],
   );
 
   const derived = useMemo<DerivedWorkspaceResults>(
@@ -138,7 +211,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       bet: derivedBet,
       kpis,
     }),
-    [derivedXrd, derivedRaman, derivedFtir, derivedTauc, derivedBet, kpis]
+    [derivedXrd, derivedRaman, derivedFtir, derivedTauc, derivedBet, kpis],
   );
 
   // Runtime console / QA verification hook (zero visible UI)
@@ -146,6 +219,8 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   modulesRef.current = modules;
   const customRamanLibraryRef = useRef(customRamanLibrary);
   customRamanLibraryRef.current = customRamanLibrary;
+  const historyRef = useRef(history);
+  historyRef.current = history;
 
   useEffect(() => {
     window.__phaselabVerify = () =>
@@ -160,54 +235,154 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
-      if (initialRef.current?.restored) return;
+      if (initialRef.current?.restored) {
+        setSaveLifecycle('saved');
+        return;
+      }
     }
+
+    setSaveLifecycle('saving');
+    setSaveErrorDetail(null);
 
     const timer = window.setTimeout(() => {
       const status = saveWorkspaceToStorage({ sampleMetadata, modules, kpis });
       setStorageStatus(status);
+      if (status === 'full') {
+        setSaveLifecycle('saved');
+        setSaveErrorDetail(null);
+      } else if (status === 'settings-only') {
+        setSaveLifecycle('settings-only');
+        setSaveErrorDetail(
+          'Browser storage quota exceeded for raw uploaded arrays. Settings, fit windows, and KPIs were saved.',
+        );
+      } else if (status === 'error') {
+        setSaveLifecycle('error');
+        setSaveErrorDetail(
+          'Could not persist workspace to localStorage. Export .phaselab.json to keep a local copy.',
+        );
+      } else {
+        setSaveLifecycle('unsaved');
+        setSaveErrorDetail('Browser localStorage is disabled or unavailable.');
+      }
     }, 800);
 
     return () => window.clearTimeout(timer);
   }, [sampleMetadata, modules, kpis]);
 
   const updateSampleMetadata = useCallback((patch: Partial<SampleMetadata>) => {
-    setSampleMetadata((prev) => ({ ...prev, ...patch }));
+    setHistory((prev) => {
+      const nextMeta = { ...prev.present.sampleMetadata, ...patch };
+      const changed = Object.keys(patch).some(
+        (k) =>
+          !Object.is(
+            prev.present.sampleMetadata[k as keyof SampleMetadata],
+            nextMeta[k as keyof SampleMetadata],
+          ),
+      );
+      if (!changed) return prev;
+      return pushWorkspaceHistory(
+        prev,
+        { sampleMetadata: nextMeta, modules: prev.present.modules },
+        { groupKey: `meta:${Object.keys(patch).sort().join(',')}`, coalesceMs: 450 },
+      );
+    });
   }, []);
 
   const setXrdState = useCallback((updater: StateUpdater<XrdWorkspaceState>) => {
-    setModules((prev) => ({
-      ...prev,
-      xrd: typeof updater === 'function' ? updater(prev.xrd) : updater,
-    }));
+    setHistory((prev) => {
+      const prevXrd = prev.present.modules.xrd;
+      const nextXrd = typeof updater === 'function' ? updater(prevXrd) : updater;
+      if (Object.is(prevXrd, nextXrd)) return prev;
+      const meta = deriveChangeCoalesceMeta('xrd', prevXrd, nextXrd);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: { ...prev.present.modules, xrd: nextXrd },
+        },
+        meta,
+      );
+    });
   }, []);
 
   const setRamanState = useCallback((updater: StateUpdater<RamanWorkspaceState>) => {
-    setModules((prev) => ({
-      ...prev,
-      raman: typeof updater === 'function' ? updater(prev.raman) : updater,
-    }));
+    setHistory((prev) => {
+      const prevRaman = prev.present.modules.raman;
+      const nextRaman = typeof updater === 'function' ? updater(prevRaman) : updater;
+      if (Object.is(prevRaman, nextRaman)) return prev;
+      const meta = deriveChangeCoalesceMeta('raman', prevRaman, nextRaman);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: { ...prev.present.modules, raman: nextRaman },
+        },
+        meta,
+      );
+    });
   }, []);
 
   const setFtirState = useCallback((updater: StateUpdater<FtirWorkspaceState>) => {
-    setModules((prev) => ({
-      ...prev,
-      ftir: typeof updater === 'function' ? updater(prev.ftir) : updater,
-    }));
+    setHistory((prev) => {
+      const prevFtir = prev.present.modules.ftir;
+      const nextFtir = typeof updater === 'function' ? updater(prevFtir) : updater;
+      if (Object.is(prevFtir, nextFtir)) return prev;
+      const meta = deriveChangeCoalesceMeta('ftir', prevFtir, nextFtir);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: { ...prev.present.modules, ftir: nextFtir },
+        },
+        meta,
+      );
+    });
   }, []);
 
   const setTaucState = useCallback((updater: StateUpdater<TaucWorkspaceState>) => {
-    setModules((prev) => ({
-      ...prev,
-      tauc: typeof updater === 'function' ? updater(prev.tauc) : updater,
-    }));
+    setHistory((prev) => {
+      const prevTauc = prev.present.modules.tauc;
+      const nextTauc = typeof updater === 'function' ? updater(prevTauc) : updater;
+      if (Object.is(prevTauc, nextTauc)) return prev;
+      const meta = deriveChangeCoalesceMeta('tauc', prevTauc, nextTauc);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: { ...prev.present.modules, tauc: nextTauc },
+        },
+        meta,
+      );
+    });
   }, []);
 
   const setBetState = useCallback((updater: StateUpdater<BetWorkspaceState>) => {
-    setModules((prev) => ({
-      ...prev,
-      bet: typeof updater === 'function' ? updater(prev.bet) : updater,
-    }));
+    setHistory((prev) => {
+      const prevBet = prev.present.modules.bet;
+      const nextBet = typeof updater === 'function' ? updater(prevBet) : updater;
+      if (Object.is(prevBet, nextBet)) return prev;
+      const meta = deriveChangeCoalesceMeta('bet', prevBet, nextBet);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: { ...prev.present.modules, bet: nextBet },
+        },
+        meta,
+      );
+    });
+  }, []);
+
+  const undo = useCallback((): boolean => {
+    if (!canUndoWorkspace(historyRef.current)) return false;
+    setHistory((prev) => undoWorkspaceHistory(prev));
+    return true;
+  }, []);
+
+  const redo = useCallback((): boolean => {
+    if (!canRedoWorkspace(historyRef.current)) return false;
+    setHistory((prev) => redoWorkspaceHistory(prev));
+    return true;
   }, []);
 
   const saveCustomRamanPhase = useCallback((phase: RruffReferencePhase) => {
@@ -239,11 +414,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return { ok: false, error: parsed.error };
       }
       const { session } = parsed;
-      setSampleMetadata(session.sampleMetadata);
-      setModules(session.modules);
+      setHistory((prev) =>
+        pushWorkspaceHistory(
+          prev,
+          {
+            sampleMetadata: session.sampleMetadata,
+            modules: session.modules,
+          },
+          { coalesceMs: 0 },
+        ),
+      );
       return { ok: true, sampleName: session.sampleMetadata.sampleName };
     },
-    []
+    [],
   );
 
   const resetWorkspace = useCallback(() => {
@@ -256,8 +439,17 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       tauc: deriveTaucResults(freshModules.tauc).kpis,
       bet: deriveBetResults(freshModules.bet).kpis,
     };
-    setSampleMetadata(freshMeta);
-    setModules(freshModules);
+    // Push prior workspace snapshot onto Undo stack before resetting so Reset is undoable
+    setHistory((prev) =>
+      pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: freshMeta,
+          modules: freshModules,
+        },
+        { coalesceMs: 0 },
+      ),
+    );
     try {
       window.localStorage.removeItem(WORKSPACE_STORAGE_KEY);
     } catch {
@@ -269,7 +461,19 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       kpis: freshKpis,
     });
     setStorageStatus(status);
+    setSaveLifecycle(
+      status === 'full'
+        ? 'saved'
+        : status === 'settings-only'
+          ? 'settings-only'
+          : status === 'error'
+            ? 'error'
+            : 'unsaved',
+    );
   }, []);
+
+  const canUndo = canUndoWorkspace(history);
+  const canRedo = canRedoWorkspace(history);
 
   const value = useMemo<WorkspaceContextValue>(
     () => ({
@@ -281,6 +485,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveCustomRamanPhase,
       deleteCustomRamanPhase,
       storageStatus,
+      saveLifecycle,
+      saveErrorDetail,
+      canUndo,
+      canRedo,
+      undoCount: history.past.length,
+      redoCount: history.future.length,
+      undo,
+      redo,
       updateSampleMetadata,
       setXrdState,
       setRamanState,
@@ -300,6 +512,14 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       saveCustomRamanPhase,
       deleteCustomRamanPhase,
       storageStatus,
+      saveLifecycle,
+      saveErrorDetail,
+      canUndo,
+      canRedo,
+      history.past.length,
+      history.future.length,
+      undo,
+      redo,
       updateSampleMetadata,
       setXrdState,
       setRamanState,
@@ -309,7 +529,7 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       exportSessionFile,
       importSessionJson,
       resetWorkspace,
-    ]
+    ],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
@@ -322,3 +542,4 @@ export function useWorkspace(): WorkspaceContextValue {
   }
   return ctx;
 }
+

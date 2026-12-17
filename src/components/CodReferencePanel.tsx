@@ -399,7 +399,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
       title="COD Reference Search"
       action={
         <div className="flex items-center gap-1.5">
-          <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+          <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
             {loadedPhases.length}/3 loaded
           </span>
           <button
@@ -599,7 +599,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
               />
               <span>Unique Polymorphs Only</span>
             </label>
-            <span className="font-mono text-[10px] text-[#8A8A84] tabular-nums">
+            <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
               {displayedResults.length}/{rawResults.length}
             </span>
           </div>
@@ -620,7 +620,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
             </label>
             <div className="relative">
               <Filter
-                className="w-3 h-3 text-[#8A8A84] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-3 h-3 text-[var(--ink-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
@@ -629,7 +629,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 placeholder="Filter by space group, mineral, or COD ID..."
-                className="w-full h-7 pl-6 pr-2 text-[11px] bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[#8A8A84] focus:outline-none focus:border-[#18181B]"
+                className="w-full h-7 pl-6 pr-2 text-[11px] bg-white border border-[#D4D4CE] rounded text-[#141413] placeholder:text-[var(--ink-muted)] focus:outline-none focus:border-[#18181B]"
               />
             </div>
           </div>
@@ -714,7 +714,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                       </button>
                     </div>
 
-                    <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono text-[10px] text-[#8A8A84] tabular-nums">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
                       <div className="flex items-center gap-1 flex-wrap min-w-0">
                         <a
                           href={buildCodEntryUrl(entry.codId)}
@@ -792,7 +792,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-xs font-medium text-[#141413]">Load Local .cif</p>
-            <p className="text-[10px] font-mono text-[#8A8A84]">Drop CIF 1.1 or browse</p>
+            <p className="text-[10px] font-mono text-[var(--ink-muted)]">Drop CIF 1.1 or browse</p>
           </div>
           <button
             type="button"
@@ -855,11 +855,11 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                             <span>{match.scorePct}%</span>
                           </span>
                         )}
-                        <span className="font-mono text-[10px] text-[#8A8A84]">
+                        <span className="font-mono text-[10px] text-[var(--ink-muted)]">
                           {phase.spaceGroup}
                         </span>
                       </div>
-                      <div className="text-[10px] font-mono text-[#8A8A84] flex items-center gap-1.5 flex-wrap">
+                      <div className="text-[10px] font-mono text-[var(--ink-muted)] flex items-center gap-1.5 flex-wrap">
                         <span>{phase.peaks.length} sticks</span>
                         <span>·</span>
                         {phase.codId ? (
@@ -892,7 +892,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                       {phase.visible ? (
                         <Eye className="w-3.5 h-3.5" />
                       ) : (
-                        <EyeOff className="w-3.5 h-3.5 text-[#8A8A84]" />
+                        <EyeOff className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                       )}
                     </button>
                     <button
