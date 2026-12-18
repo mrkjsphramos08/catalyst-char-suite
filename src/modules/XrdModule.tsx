@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ListPlus, Plus, Trash2 } from 'lucide-react';
+import { ArrowRight, Crosshair, ListPlus, Plus, Trash2, X } from 'lucide-react';
 import { XRD_PRESETS } from '../data/presets';
 import {
   RADIATION_WAVELENGTHS,
@@ -15,6 +15,12 @@ import {
   type SavitzkyGolayWindow,
   type WhPeakEntry,
 } from '../math/xrd';
+import {
+  XRD_SUPPORT_PRESETS,
+  autoFitSupportSubtraction,
+  type SupportSourceMode,
+  type XrdSupportSubtractionState,
+} from '../math/xrdSubtraction';
 import { FORM_FACTOR_B_EFF } from '../math/cifXrd';
 import type { Point2D } from '../math/regression';
 import { formatFixed, formatR2 } from '../utils/formatters';
@@ -48,7 +54,7 @@ import {
   ModuleWorkbench,
   PinnedDatasetHeader,
 } from '../components/WorkbenchLayout';
-import { DataTable, FitQualityChip, ScientificCautionBanner, SplitPane } from '../components/ui';
+import { DataTable, FitQualityChip, NumberField, ScientificCautionBanner, SplitPane } from '../components/ui';
 import { getXrdScientificCautions } from '../utils/fitDiagnostics';
 import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../components/ToastProvider';
@@ -70,6 +76,7 @@ interface XrdModuleProps {
 export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setXrdState } = useWorkspace();
   const [dockTab, setDockTab] = useState<'fit' | 'wh' | 'lattice' | 'equations'>('fit');
+  const [inspectorTab, setInspectorTab] = useState<'analyze' | 'library'>('analyze');
 
   useEffect(() => {
     if (
@@ -110,6 +117,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     whPeaks,
     crystalSystem,
     loadedRefPhases,
+    supportSubtraction: supportSub,
   } = xrdState;
 
   const setDatasets = (u: XrdDatasetSlot[] | ((prev: XrdDatasetSlot[]) => XrdDatasetSlot[])) =>
@@ -145,6 +153,18 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       ...prev,
       loadedRefPhases: typeof u === 'function' ? u(prev.loadedRefPhases) : u,
     }));
+  const updateSupportSub = (
+    patch:
+      | Partial<XrdSupportSubtractionState>
+      | ((prev: XrdSupportSubtractionState) => XrdSupportSubtractionState)
+  ) =>
+    setXrdState((prev) => ({
+      ...prev,
+      supportSubtraction:
+        typeof patch === 'function'
+          ? patch(prev.supportSubtraction)
+          : { ...prev.supportSubtraction, ...patch },
+    }));
 
   const {
     activeLambda,
@@ -153,6 +173,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     primaryPreset,
     processedSlots,
     primaryPts,
+    supportSubtraction: derivedSub,
     dataBounds,
     crystallinity,
     detectedPeaks,
@@ -257,17 +278,49 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
   // Build SVG plot series
   const plotSeries = useMemo<PlotSeries[]>(() => {
-    const list: PlotSeries[] = processedSlots.map((item, idx) => ({
-      id: item.slot.id,
-      label:
-        idx === 0
-          ? item.slot.label
-          : `${item.slot.label}${verticalOffset > 0 ? ` (+${verticalOffset * idx}%)` : ''}`,
-      points: item.displayPts,
-      color: SERIES_COLORS[idx % SERIES_COLORS.length],
-      type: 'line',
-      strokeWidth: idx === 0 ? 1.65 : 1.4,
-    }));
+    const list: PlotSeries[] = [];
+    const showDxrdOverlays = derivedSub.active && derivedSub.ready && supportSub.showOverlay;
+
+    if (showDxrdOverlays && derivedSub.originalPoints.length > 0) {
+      list.push({
+        id: 'dxrd-original',
+        label: `${primarySlot.label} (Original)`,
+        points: derivedSub.originalPoints,
+        color: '#A1A19A',
+        type: 'line',
+        strokeWidth: 1.25,
+        opacity: 0.55,
+      });
+    }
+
+    if (showDxrdOverlays && derivedSub.scaledSupportPoints.length > 0) {
+      list.push({
+        id: 'dxrd-support',
+        label: `Support (k=${formatFixed(derivedSub.scale, 2)})`,
+        points: derivedSub.scaledSupportPoints,
+        color: '#B45309',
+        type: 'line',
+        strokeWidth: 1.3,
+        dashed: true,
+        opacity: 0.7,
+      });
+    }
+
+    processedSlots.forEach((item, idx) => {
+      list.push({
+        id: item.slot.id,
+        label:
+          idx === 0
+            ? derivedSub.active && derivedSub.ready
+              ? `${item.slot.label} (d-XRD)`
+              : item.slot.label
+            : `${item.slot.label}${verticalOffset > 0 ? ` (+${verticalOffset * idx}%)` : ''}`,
+        points: item.displayPts,
+        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        type: 'line',
+        strokeWidth: idx === 0 ? 1.7 : 1.4,
+      });
+    });
 
     if (showAmorphousHalo && crystallinity.valid && crystallinity.amorphousBaseline.length > 0) {
       list.push({
@@ -372,6 +425,9 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     return list;
   }, [
     processedSlots,
+    primarySlot.label,
+    derivedSub,
+    supportSub.showOverlay,
     verticalOffset,
     showAmorphousHalo,
     crystallinity,
@@ -384,24 +440,46 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     codStickSeriesList,
   ]);
 
-  // Provide slight negative Y headroom when rendering multi-peak residual trace near y = 0
+  // Provide negative Y headroom when rendering multi-peak residual trace or honest un-clamped d-XRD residuals
   const primaryYDomain = useMemo<[number, number] | undefined>(() => {
-    if (deconvPeakCount === 1 || !deconvolution?.valid || primaryPts.length === 0) {
+    const hasDeconvRes = deconvPeakCount > 1 && Boolean(deconvolution?.valid);
+    const hasDxrdNeg = derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals;
+    if ((!hasDeconvRes && !hasDxrdNeg) || primaryPts.length === 0) {
       return undefined;
     }
     let maxY = 0;
+    let minY = 0;
     for (const slot of processedSlots) {
       for (const p of slot.displayPts) {
+        if (Number.isFinite(p.y)) {
+          if (p.y > maxY) maxY = p.y;
+          if (p.y < minY) minY = p.y;
+        }
+      }
+    }
+    if (derivedSub.active && derivedSub.ready && supportSub.showOverlay) {
+      for (const p of derivedSub.originalPoints) {
+        if (Number.isFinite(p.y) && p.y > maxY) maxY = p.y;
+      }
+      for (const p of derivedSub.scaledSupportPoints) {
         if (Number.isFinite(p.y) && p.y > maxY) maxY = p.y;
       }
     }
-    let minRes = 0;
-    for (const r of deconvolution.residualCurve) {
-      if (r.y < minRes) minRes = r.y;
+    if (hasDeconvRes && deconvolution) {
+      for (const r of deconvolution.residualCurve) {
+        if (Number.isFinite(r.y) && r.y < minY) minY = r.y;
+      }
     }
-    const lowerFloor = Math.min(-maxY * 0.07, minRes * 1.25);
-    return [lowerFloor, maxY * 1.15];
-  }, [deconvPeakCount, deconvolution, primaryPts, processedSlots]);
+    const lowerFloor = Math.min(-maxY * 0.07, minY * 1.18);
+    return [lowerFloor, Math.max(1e-6, maxY) * 1.12];
+  }, [
+    deconvPeakCount,
+    deconvolution,
+    derivedSub,
+    supportSub.showOverlay,
+    primaryPts,
+    processedSlots,
+  ]);
 
   const handleAddCodPhase = (phase: Omit<LoadedReferencePhase, 'color'>) => {
     setLoadedRefPhases((prev) => {
@@ -609,6 +687,38 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const { showToast } = useToast();
   const { registerModuleDropHandler } = useFileImport();
 
+  const handleUploadSupportScan = (uploaded: UploadedDataset) => {
+    const label = uploaded.fileName.replace(/\.[^.]+$/, '');
+    updateSupportSub({
+      enabled: true,
+      sourceMode: 'scan',
+      presetId: null,
+      uploadedLabel: label,
+      uploadedPoints: uploaded.points,
+    });
+    showToast({ message: `Loaded bare-support scan "${label}"` });
+  };
+
+  const handleAutoFitSupport = () => {
+    if (!derivedSub.ready || derivedSub.preparedSupportPoints.length < 2) return;
+    const fit = autoFitSupportSubtraction(
+      derivedSub.originalPoints,
+      derivedSub.preparedSupportPoints,
+      {
+        anchorWindow: supportSub.useAnchorWindow
+          ? [supportSub.anchorMin, supportSub.anchorMax]
+          : null,
+        clampNegative: supportSub.clampNegative,
+      }
+    );
+    const nextScale = Math.max(0, Math.min(2, Number(fit.scale.toFixed(3))));
+    const nextShift = Math.max(-0.5, Math.min(0.5, Number(fit.shift.toFixed(3))));
+    updateSupportSub({ scale: nextScale, shiftDeg: nextShift });
+    showToast({
+      message: `Auto-fit d-XRD: k = ${formatFixed(nextScale, 3)}, Δ2θ = ${formatFixed(nextShift, 3)}°`,
+    });
+  };
+
   const handleUploadPrimaryRef = React.useRef(handleUploadPrimary);
   handleUploadPrimaryRef.current = handleUploadPrimary;
 
@@ -721,43 +831,77 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     },
   ];
 
-  const csvExport = useMemo(
-    () => ({
+  const csvExport = useMemo(() => {
+    const isDxrd = derivedSub.active && derivedSub.ready;
+    const metadata: Array<[string, string]> = [
+      ['Module', 'XRD Powder Diffraction'],
+      ['Primary Pattern', primarySlot.label],
+      ['Active Wavelength', `${activeRadLabel}`],
+      ['Savitzky-Golay Smoothing', sgWindow === 0 ? 'None' : `${sgWindow}-pt quadratic`],
+      ['Rachinger K-alpha2 Stripping', stripKAlpha2 ? 'Enabled' : 'Disabled'],
+      ['Baseline Subtraction', baselineMode],
+      ['Normalized (0-1)', normalize ? 'Yes' : 'No'],
+      ...(isDxrd
+        ? ([
+            [
+              'Support Subtraction (d-XRD)',
+              derivedSub.isExploratoryCif
+                ? `Active — Simulated CIF (Exploratory): ${derivedSub.sourceLabel}`
+                : `Active — Bare Support Scan: ${derivedSub.sourceLabel}`,
+            ],
+            ['Support Scale Factor (k)', derivedSub.scale.toFixed(4)],
+            ['Support 2theta Shift (deg)', derivedSub.shiftDeg.toFixed(4)],
+            ['Clamp Negative Values', supportSub.clampNegative ? 'Yes' : 'No'],
+          ] as Array<[string, string]>)
+        : []),
+      ['Crystallinity Index (%)', crystallinity.valid ? crystallinity.ciPct.toFixed(2) : 'N/A'],
+      ['Peak Window (2theta deg)', `${peakMin.toFixed(2)} - ${peakMax.toFixed(2)}`],
+      ['Peak Center 2theta_0 (deg)', peakAnalysis.valid ? peakAnalysis.twoTheta0.toFixed(4) : 'N/A'],
+      ['d-Spacing (A)', peakAnalysis.valid ? peakAnalysis.dSpacing.toFixed(5) : 'N/A'],
+      ['FWHM Observed (deg)', peakAnalysis.valid ? peakAnalysis.fwhmObs.toFixed(4) : 'N/A'],
+      ['FWHM Corrected (deg)', peakAnalysis.fwhmCorr !== null ? peakAnalysis.fwhmCorr.toFixed(4) : 'N/A'],
+      [
+        'Scherrer Crystallite Size D (nm)',
+        peakAnalysis.scherrerSizeNm !== null ? peakAnalysis.scherrerSizeNm.toFixed(2) : 'N/A',
+      ],
+      ['Profile Fit R^2', peakAnalysis.valid ? peakAnalysis.fitRSquared.toFixed(5) : 'N/A'],
+    ];
+
+    if (isDxrd) {
+      return {
+        filename: `phaselab_xrd_${sanitizeFilename(primarySlot.label)}_dxrd.csv`,
+        metadata,
+        headers: ['two_theta_deg', 'I_cat', 'k_I_sup', 'I_diff'],
+        rows: derivedSub.diffPoints.map((pt, i) => [
+          pt.x.toFixed(4),
+          (derivedSub.originalPoints[i]?.y ?? 0).toFixed(4),
+          (derivedSub.scaledSupportPoints[i]?.y ?? 0).toFixed(4),
+          pt.y.toFixed(4),
+        ]),
+      };
+    }
+
+    return {
       filename: `phaselab_xrd_${sanitizeFilename(primarySlot.label)}.csv`,
-      metadata: [
-        ['Module', 'XRD Powder Diffraction'],
-        ['Primary Pattern', primarySlot.label],
-        ['Active Wavelength', `${activeRadLabel}`],
-        ['Savitzky-Golay Smoothing', sgWindow === 0 ? 'None' : `${sgWindow}-pt quadratic`],
-        ['Rachinger K-alpha2 Stripping', stripKAlpha2 ? 'Enabled' : 'Disabled'],
-        ['Baseline Subtraction', baselineMode],
-        ['Normalized (0-1)', normalize ? 'Yes' : 'No'],
-        ['Crystallinity Index (%)', crystallinity.valid ? crystallinity.ciPct.toFixed(2) : 'N/A'],
-        ['Peak Window (2theta deg)', `${peakMin.toFixed(2)} - ${peakMax.toFixed(2)}`],
-        ['Peak Center 2theta_0 (deg)', peakAnalysis.valid ? peakAnalysis.twoTheta0.toFixed(4) : 'N/A'],
-        ['d-Spacing (A)', peakAnalysis.valid ? peakAnalysis.dSpacing.toFixed(5) : 'N/A'],
-        ['FWHM Observed (deg)', peakAnalysis.valid ? peakAnalysis.fwhmObs.toFixed(4) : 'N/A'],
-        ['FWHM Corrected (deg)', peakAnalysis.fwhmCorr !== null ? peakAnalysis.fwhmCorr.toFixed(4) : 'N/A'],
-        ['Scherrer Crystallite Size D (nm)', peakAnalysis.scherrerSizeNm !== null ? peakAnalysis.scherrerSizeNm.toFixed(2) : 'N/A'],
-        ['Profile Fit R^2', peakAnalysis.valid ? peakAnalysis.fitRSquared.toFixed(5) : 'N/A'],
-      ] as Array<[string, string]>,
+      metadata,
       headers: ['two_theta_deg', 'intensity_processed'],
       rows: primaryPts.map((p) => [p.x.toFixed(4), p.y.toFixed(4)]),
-    }),
-    [
-      primarySlot.label,
-      activeRadLabel,
-      sgWindow,
-      stripKAlpha2,
-      baselineMode,
-      normalize,
-      crystallinity,
-      peakMin,
-      peakMax,
-      peakAnalysis,
-      primaryPts,
-    ]
-  );
+    };
+  }, [
+    primarySlot.label,
+    activeRadLabel,
+    sgWindow,
+    stripKAlpha2,
+    baselineMode,
+    normalize,
+    derivedSub,
+    supportSub.clampNegative,
+    crystallinity,
+    peakMin,
+    peakMax,
+    peakAnalysis,
+    primaryPts,
+  ]);
 
   const whPlotSeries: PlotSeries[] = useMemo(() => {
     const s: PlotSeries[] = [
@@ -914,6 +1058,316 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               className="w-3.5 h-3.5"
             />
           </label>
+        </div>
+      </InspectorAccordion>
+
+      <InspectorAccordion
+        title="Support Subtraction"
+        storageKey="xrd_support_subtraction_dxrd"
+        defaultOpen={false}
+        meta={
+          derivedSub.active && derivedSub.ready ? (
+            <span
+              data-testid="xrd-dxrd-meta"
+              className="font-mono text-[10px] text-[var(--ink-primary)] tabular-nums whitespace-nowrap"
+            >
+              k={formatFixed(supportSub.scale, 2)} · Δ{formatFixed(supportSub.shiftDeg, 2)}°
+            </span>
+          ) : (
+            <span
+              data-testid="xrd-dxrd-meta"
+              className="font-mono text-[10px] text-[var(--ink-muted)] whitespace-nowrap"
+            >
+              d-XRD · Off
+            </span>
+          )
+        }
+      >
+        <div className="space-y-2.5">
+          <label className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer">
+            <span>Subtract Support (d-XRD)</span>
+            <input
+              type="checkbox"
+              data-testid="xrd-dxrd-toggle"
+              checked={supportSub.enabled}
+              onChange={(e) => updateSupportSub({ enabled: e.target.checked })}
+              className="w-3.5 h-3.5"
+            />
+          </label>
+
+          <div>
+            <span className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+              Support Source
+            </span>
+            <SegmentedControl<SupportSourceMode>
+              ariaLabel="Support subtraction source mode"
+              value={supportSub.sourceMode}
+              onChange={(mode) => updateSupportSub({ sourceMode: mode })}
+              options={[
+                { value: 'scan', label: 'Upload Scan' },
+                { value: 'cif', label: 'COD / .cif Sim' },
+              ]}
+            />
+          </div>
+
+          {supportSub.sourceMode === 'scan' ? (
+            <div className="space-y-2">
+              <div>
+                <label
+                  htmlFor="xrd-dxrd-preset"
+                  className="block text-[11px] text-[var(--ink-secondary)] mb-1"
+                >
+                  Blank Support Pattern
+                </label>
+                <select
+                  id="xrd-dxrd-preset"
+                  aria-label="Blank support preset"
+                  value={
+                    supportSub.uploadedPoints.length >= 2
+                      ? '__uploaded__'
+                      : supportSub.presetId ?? XRD_SUPPORT_PRESETS[0].id
+                  }
+                  onChange={(e) => {
+                    if (e.target.value === '__uploaded__') return;
+                    updateSupportSub({
+                      presetId: e.target.value,
+                      uploadedLabel: null,
+                      uploadedPoints: [],
+                    });
+                  }}
+                  className="w-full h-7 px-2 text-xs bg-[var(--bg-surface)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                >
+                  {supportSub.uploadedPoints.length >= 2 && (
+                    <option value="__uploaded__">
+                      Uploaded: {supportSub.uploadedLabel || 'Bare-Support Scan'}
+                    </option>
+                  )}
+                  {XRD_SUPPORT_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {supportSub.uploadedPoints.length >= 2 && (
+                <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-[var(--radius-control)]">
+                  <span className="truncate text-[var(--ink-secondary)]">
+                    {supportSub.uploadedLabel || 'Bare-Support Scan'} ({supportSub.uploadedPoints.length} pts)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSupportSub({
+                        presetId: XRD_SUPPORT_PRESETS[0].id,
+                        uploadedLabel: null,
+                        uploadedPoints: [],
+                      })
+                    }
+                    className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    aria-label="Clear uploaded bare-support scan"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              <DataUploader
+                label="Upload Bare-Support Scan"
+                hint=".xy, .csv, .tsv, .ras, .txt"
+                moduleHint="xrd"
+                onDataLoaded={handleUploadSupportScan}
+                compact
+              />
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {loadedRefPhases.length === 0 ? (
+                <div className="p-2.5 bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] space-y-2">
+                  <p className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                    No COD or local .cif reference phases loaded. Add a crystalline support phase
+                    from the Library &amp; Compare tab to simulate its powder profile.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="xrd-dxrd-goto-library"
+                    onClick={() => setInspectorTab('library')}
+                    className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-[var(--ink-primary)] bg-[var(--bg-inspector)] hover:bg-[var(--border-hairline)]/60 border border-[var(--border-control)] rounded-[var(--radius-control)] transition-colors"
+                  >
+                    <span>Search COD in Library</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label
+                      htmlFor="xrd-dxrd-cif-phase"
+                      className="block text-[11px] text-[var(--ink-secondary)] mb-1"
+                    >
+                      Reference Phase (COD / .cif)
+                    </label>
+                    <select
+                      id="xrd-dxrd-cif-phase"
+                      aria-label="COD or CIF support phase"
+                      value={supportSub.cifPhaseId ?? loadedRefPhases[0].id}
+                      onChange={(e) => updateSupportSub({ cifPhaseId: e.target.value })}
+                      className="w-full h-7 px-2 text-xs bg-[var(--bg-surface)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                    >
+                      {loadedRefPhases.map((phase) => (
+                        <option key={phase.id} value={phase.id}>
+                          {phase.codId
+                            ? `${phase.formula} (COD ${phase.codId})`
+                            : `${phase.formula} — ${phase.name}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="xrd-dxrd-sim-fwhm"
+                        className="block text-[11px] text-[var(--ink-secondary)]"
+                      >
+                        Sim. FWHM (°)
+                      </label>
+                      <NumberField
+                        id="xrd-dxrd-sim-fwhm"
+                        ariaLabel="Simulated CIF peak FWHM in degrees"
+                        value={Number(supportSub.simFwhm.toFixed(2))}
+                        min={0.05}
+                        max={3.0}
+                        step={0.05}
+                        unit="°"
+                        widthClass="w-full"
+                        onChange={(v) => updateSupportSub({ simFwhm: v })}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="xrd-dxrd-sim-eta"
+                        className="block text-[11px] text-[var(--ink-secondary)]"
+                      >
+                        Mixing η
+                      </label>
+                      <NumberField
+                        id="xrd-dxrd-sim-eta"
+                        ariaLabel="Simulated CIF Pseudo-Voigt mixing eta"
+                        value={Number(supportSub.simEta.toFixed(2))}
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        widthClass="w-full"
+                        onChange={(v) => updateSupportSub({ simEta: v })}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div
+                role="status"
+                data-testid="xrd-dxrd-cif-warning"
+                className="px-2.5 py-2 text-[11px] leading-relaxed bg-[var(--status-warn-bg)] border border-[var(--status-warn)]/30 text-[var(--status-warn)] rounded-[var(--radius-control)]"
+              >
+                Exploratory simulated subtraction — CIF intensities ignore amorphous halos,
+                preferred orientation, and lattice strain. Use a measured bare-support scan for
+                quantitative d-XRD.
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="xrd-dxrd-autofit"
+            onClick={handleAutoFitSupport}
+            disabled={!supportSub.enabled || !derivedSub.ready}
+            className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors"
+          >
+            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Auto-Fit k &amp; Δ2θ</span>
+          </button>
+
+          <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
+            <span>Anchor Window (Support-Only Region)</span>
+            <input
+              type="checkbox"
+              data-testid="xrd-dxrd-anchor-toggle"
+              checked={supportSub.useAnchorWindow}
+              onChange={(e) => updateSupportSub({ useAnchorWindow: e.target.checked })}
+              className="w-3.5 h-3.5"
+            />
+          </label>
+
+          {supportSub.useAnchorWindow && (
+            <RangeControl
+              label="Anchor Window"
+              unit="°"
+              minLimit={dataBounds.minX}
+              maxLimit={dataBounds.maxX}
+              minValue={supportSub.anchorMin}
+              maxValue={supportSub.anchorMax}
+              step={0.1}
+              decimals={2}
+              onChange={(lo, hi) => updateSupportSub({ anchorMin: lo, anchorMax: hi })}
+            />
+          )}
+
+          <NumericSlider
+            id="xrd-dxrd-scale"
+            label="Scale Factor (k)"
+            value={supportSub.scale}
+            min={0}
+            max={2}
+            step={0.01}
+            decimals={2}
+            onChange={(v) => updateSupportSub({ scale: v })}
+          />
+
+          <NumericSlider
+            id="xrd-dxrd-shift"
+            label="2θ Shift (Δ2θ)"
+            value={supportSub.shiftDeg}
+            min={-0.5}
+            max={0.5}
+            step={0.005}
+            unit="°"
+            decimals={3}
+            onChange={(v) => updateSupportSub({ shiftDeg: v })}
+          />
+
+          <div className="space-y-1.5 pt-0.5">
+            <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
+              <span>Show Original &amp; Support Overlay</span>
+              <input
+                type="checkbox"
+                data-testid="xrd-dxrd-overlay-toggle"
+                checked={supportSub.showOverlay}
+                onChange={(e) => updateSupportSub({ showOverlay: e.target.checked })}
+                className="w-3.5 h-3.5"
+              />
+            </label>
+
+            <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
+              <span>Clamp Negative Values</span>
+              <input
+                type="checkbox"
+                data-testid="xrd-dxrd-clamp-toggle"
+                checked={supportSub.clampNegative}
+                onChange={(e) => updateSupportSub({ clampNegative: e.target.checked })}
+                className="w-3.5 h-3.5"
+              />
+            </label>
+          </div>
+
+          {derivedSub.active && derivedSub.overSubtractionWarning && (
+            <InlineNotice
+              tone="warning"
+              title="Over-Subtraction"
+              message={derivedSub.overSubtractionWarning}
+            />
+          )}
         </div>
       </InspectorAccordion>
 
@@ -1749,6 +2203,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       analyzeTabContent={analyzeInspector}
       libraryTabContent={libraryInspector}
       libraryBadgeCount={libraryBadgeCount}
+      inspectorTab={inspectorTab}
+      onInspectorTabChange={setInspectorTab}
     >
       <KpiStrip items={kpiItems} />
 
@@ -1779,7 +2235,13 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               title="Powder X-Ray Diffraction Pattern"
               subtitle={`${primarySlot.label} · ${activeRadLabel}${
                 sgWindow > 0 ? ` · SG ${sgWindow}-pt` : ''
-              }${stripKAlpha2 ? ' · Kα₂ stripped' : ''}`}
+              }${stripKAlpha2 ? ' · Kα₂ stripped' : ''}${
+                derivedSub.active && derivedSub.ready
+                  ? ` · d-XRD (k=${formatFixed(derivedSub.scale, 2)}${
+                      derivedSub.isExploratoryCif ? ', CIF Sim' : ''
+                    })`
+                  : ''
+              }`}
               xLabel={`2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`}
               yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
               series={plotSeries}
@@ -1808,7 +2270,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 };
               })}
               guideLines={
-                deconvPeakCount > 1 && deconvolution?.valid
+                (deconvPeakCount > 1 && deconvolution?.valid) ||
+                (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals)
                   ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
                   : []
               }

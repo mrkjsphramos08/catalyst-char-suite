@@ -36,6 +36,12 @@ import {
 } from '../math/xrd';
 import { projectSticksToWavelength, type SimulatedStickPeak } from '../math/cifXrd';
 import {
+  XRD_SUPPORT_PRESETS,
+  evaluateSupportSubtraction,
+  simulateCifPattern,
+  type DerivedXrdSubtraction,
+} from '../math/xrdSubtraction';
+import {
   RAMAN_PRESETS,
   computeRamanBandRatio,
   deconvolveRamanWindow,
@@ -147,6 +153,7 @@ export interface DerivedXrdResults {
   primaryPreset: XrdPreset | null;
   processedSlots: ProcessedXrdSlot[];
   primaryPts: Point2D[];
+  supportSubtraction: DerivedXrdSubtraction;
   dataBounds: { minX: number; maxX: number };
   crystallinity: CrystallinityIndexResult;
   detectedPeaks: DetectedXrdPeak[];
@@ -182,8 +189,8 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
   };
   const primaryPreset = XRD_PRESETS.find((p) => p.id === primarySlot.presetId) ?? null;
 
-  const rawProcessed = s.datasets.map((slot) => {
-    let pts = slot.points;
+  const preprocessXrdPoints = (inputPts: Point2D[]): Point2D[] => {
+    let pts = inputPts;
     if (s.convertWavelength && s.sourceRad !== s.targetRad) {
       pts = convertPatternWavelength(pts, sourceLambda, activeLambda);
     }
@@ -199,14 +206,136 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     if (s.normalize) {
       pts = normalizePattern(pts);
     }
-    return { slot, pts };
-  });
+    return pts;
+  };
 
-  const primaryYs = rawProcessed[0]?.pts.map((p) => p.y) ?? [0, 1];
+  const rawProcessed = s.datasets.map((slot) => ({
+    slot,
+    pts: preprocessXrdPoints(slot.points),
+  }));
+
+  const originalPrimaryPts = rawProcessed[0]?.pts ?? [];
+
+  const dataBounds =
+    originalPrimaryPts.length === 0
+      ? { minX: 5, maxX: 90 }
+      : {
+          minX: Math.floor(Math.min(...originalPrimaryPts.map((p) => p.x))),
+          maxX: Math.ceil(Math.max(...originalPrimaryPts.map((p) => p.x))),
+        };
+
+  const projectedCodPhases = s.loadedRefPhases.map((phase) => ({
+    phase,
+    projected: projectSticksToWavelength(
+      phase.peaks,
+      activeLambda,
+      Math.max(1, dataBounds.minX),
+      Math.min(175, dataBounds.maxX)
+    ),
+  }));
+
+  const subCfg = s.supportSubtraction;
+  const supportSubtraction: DerivedXrdSubtraction = (() => {
+    const emptyInactive: DerivedXrdSubtraction = {
+      active: subCfg.enabled,
+      ready: false,
+      sourceMode: subCfg.sourceMode,
+      sourceLabel: '',
+      isExploratoryCif: subCfg.sourceMode === 'cif',
+      scale: subCfg.scale,
+      shiftDeg: subCfg.shiftDeg,
+      residualRms: 0,
+      negativeFraction: 0,
+      hasNegativeResiduals: false,
+      overSubtractionWarning: null,
+      originalPoints: originalPrimaryPts,
+      preparedSupportPoints: [],
+      scaledSupportPoints: [],
+      diffPoints: originalPrimaryPts,
+    };
+
+    if (!subCfg.enabled || originalPrimaryPts.length < 2) {
+      return emptyInactive;
+    }
+
+    let preparedSupportPoints: Point2D[] = [];
+    let sourceLabel = '';
+
+    if (subCfg.sourceMode === 'scan') {
+      if (subCfg.uploadedPoints.length >= 2) {
+        preparedSupportPoints = preprocessXrdPoints(subCfg.uploadedPoints);
+        sourceLabel = subCfg.uploadedLabel?.trim() || 'Uploaded Bare-Support Scan';
+      } else {
+        const preset =
+          XRD_SUPPORT_PRESETS.find((p) => p.id === subCfg.presetId) ?? XRD_SUPPORT_PRESETS[0];
+        if (preset && preset.points.length >= 2) {
+          preparedSupportPoints = preprocessXrdPoints(preset.points);
+          sourceLabel = preset.name;
+        }
+      }
+    } else {
+      const selectedCod =
+        projectedCodPhases.find((p) => p.phase.id === subCfg.cifPhaseId) ??
+        projectedCodPhases[0] ??
+        null;
+      if (selectedCod && selectedCod.projected.length > 0) {
+        const targetGrid = originalPrimaryPts.map((p) => p.x);
+        const simNorm100 = simulateCifPattern(selectedCod.projected, targetGrid, {
+          fwhmDeg: subCfg.simFwhm,
+          eta: subCfg.simEta,
+        });
+        let catMaxY = 0;
+        for (const p of originalPrimaryPts) {
+          if (p.y > catMaxY) catMaxY = p.y;
+        }
+        const ampScale = catMaxY > 1e-9 ? catMaxY / 100 : 1;
+        preparedSupportPoints = simNorm100.map((p) => ({ x: p.x, y: p.y * ampScale }));
+        sourceLabel = selectedCod.phase.codId
+          ? `${selectedCod.phase.formula} (COD ${selectedCod.phase.codId})`
+          : selectedCod.phase.name || selectedCod.phase.formula;
+      }
+    }
+
+    if (preparedSupportPoints.length < 2) {
+      return emptyInactive;
+    }
+
+    const evalRes = evaluateSupportSubtraction(originalPrimaryPts, preparedSupportPoints, {
+      scale: subCfg.scale,
+      shiftDeg: subCfg.shiftDeg,
+      clampNegative: subCfg.clampNegative,
+    });
+
+    return {
+      active: true,
+      ready: true,
+      sourceMode: subCfg.sourceMode,
+      sourceLabel,
+      isExploratoryCif: subCfg.sourceMode === 'cif',
+      scale: evalRes.scale,
+      shiftDeg: evalRes.shift,
+      residualRms: evalRes.residualRms,
+      negativeFraction: evalRes.negativeFraction,
+      hasNegativeResiduals: evalRes.hasNegativeResiduals,
+      overSubtractionWarning: evalRes.overSubtractionWarning,
+      originalPoints: originalPrimaryPts,
+      preparedSupportPoints,
+      scaledSupportPoints: evalRes.scaledSupportPoints,
+      diffPoints: evalRes.diffPoints,
+    };
+  })();
+
+  const effectiveRawProcessed = rawProcessed.map((item, idx) =>
+    idx === 0 && supportSubtraction.active && supportSubtraction.ready
+      ? { ...item, pts: supportSubtraction.diffPoints }
+      : item
+  );
+
+  const primaryYs = effectiveRawProcessed[0]?.pts.map((p) => p.y) ?? [0, 1];
   const spanY = Math.max(1e-6, Math.max(...primaryYs) - Math.min(...primaryYs));
   const offsetUnit = s.normalize ? 1.0 : spanY;
 
-  const processedSlots: ProcessedXrdSlot[] = rawProcessed.map((item, idx) => {
+  const processedSlots: ProcessedXrdSlot[] = effectiveRawProcessed.map((item, idx) => {
     const shift = idx * (s.verticalOffset / 100) * offsetUnit;
     return {
       ...item,
@@ -219,14 +348,6 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
   });
 
   const primaryPts = processedSlots[0]?.pts ?? [];
-
-  const dataBounds =
-    primaryPts.length === 0
-      ? { minX: 5, maxX: 90 }
-      : {
-          minX: Math.floor(Math.min(...primaryPts.map((p) => p.x))),
-          maxX: Math.ceil(Math.max(...primaryPts.map((p) => p.x))),
-        };
 
   const crystallinity = computeCrystallinityIndex(primaryPts);
 
@@ -268,16 +389,6 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
           shapeFactorK: s.shapeFactorK,
         })
       : null;
-
-  const projectedCodPhases = s.loadedRefPhases.map((phase) => ({
-    phase,
-    projected: projectSticksToWavelength(
-      phase.peaks,
-      activeLambda,
-      Math.max(1, dataBounds.minX),
-      Math.min(175, dataBounds.maxX)
-    ),
-  }));
 
   const expTwoThetas = detectedPeaks.map((p) => p.twoTheta);
   const phaseMatchScores: Record<string, PhaseMatchScore> = {};
@@ -426,6 +537,7 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     primaryPreset,
     processedSlots,
     primaryPts,
+    supportSubtraction,
     dataBounds,
     crystallinity,
     detectedPeaks,

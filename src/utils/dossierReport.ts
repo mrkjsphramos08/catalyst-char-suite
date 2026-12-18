@@ -323,6 +323,9 @@ export function buildSampleDossierReport(
   const x = derived.xrd.kpis;
   const xd = derived.xrd.display;
   const xm = modules.xrd;
+  const xrdSub = derived.xrd.supportSubtraction;
+  const xrdSubCfg = xm.supportSubtraction;
+  const isDxrdActive = xrdSub.active && xrdSub.ready;
   const xrdProfileLabel = formatProfileModelLabel(xm.profileModel, xm.eta);
   const xrdCorrLabel = formatCorrModeLabel(xm.corrMode);
   const lat = derived.xrd.latticeRefinement;
@@ -374,6 +377,28 @@ export function buildSampleDossierReport(
         : 'Native Pattern Radiation',
       status: 'ok',
     },
+    ...(isDxrdActive
+      ? [
+          {
+            id: 'xrd-dxrd',
+            moduleId: 'xrd' as const,
+            parameter: 'Support Subtraction (d-XRD)',
+            value: xrdSub.isExploratoryCif
+              ? `d-XRD active — ${xrdSub.sourceLabel} (Simulated CIF — Exploratory)`
+              : `d-XRD active — ${xrdSub.sourceLabel}`,
+            uncertainty: null,
+            unit: '—',
+            method: `${
+              xrdSub.isExploratoryCif ? 'Simulated CIF — Exploratory' : 'Measured / Blank Scan'
+            } · k = ${formatFixed(xrdSub.scale, 3)}, Δ2θ = ${formatFixed(xrdSub.shiftDeg, 3)}°`,
+            status: 'ok' as const,
+            note: xrdSub.isExploratoryCif
+              ? 'Simulated CIF — Exploratory (ignores amorphous halos, preferred orientation, and lattice strain)'
+              : undefined,
+            actionTarget: { tab: 'xrd' as const, subTab: 'fit' },
+          },
+        ]
+      : []),
     {
       id: 'xrd-two-theta',
       moduleId: 'xrd',
@@ -897,12 +922,20 @@ export function buildSampleDossierReport(
     {
       moduleId: 'xrd',
       pillarNumber: 1,
-      title: '1. Crystal Structure — XRD',
+      title: isDxrdActive
+        ? '1. Crystal Structure — XRD (d-XRD active)'
+        : '1. Crystal Structure — XRD',
       shortTitle: 'XRD',
       datasetName: x.datasetName,
       sourceType: x.sourceType,
       sourceBadgeLabel: x.sourceType === 'uploaded' ? 'Uploaded Data' : 'Demo / Preset Data',
       figureCaption: `Fig. 1 — ${x.radiationSource} XRD pattern${
+        isDxrdActive
+          ? ` (d-XRD active: ${xrdSub.sourceLabel}, k = ${formatFixed(xrdSub.scale, 2)}, Δ2θ = ${formatFixed(xrdSub.shiftDeg, 2)}°${
+              xrdSub.isExploratoryCif ? '; Simulated CIF — Exploratory' : ''
+            })`
+          : ''
+      }${
         x.primaryTwoThetaDeg !== null
           ? ` with ${xrdProfileLabel} fit at 2θ₀ = ${xd.twoTheta0}°`
           : ''
@@ -1013,6 +1046,46 @@ export function buildSampleDossierReport(
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Peak Window & Model', value: `[${formatFixed(xm.peakMin, 2)}, ${formatFixed(xm.peakMax, 2)}°] · ${xm.deconvPeakCount}-peak ${xrdProfileLabel}` },
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Scherrer Constants', value: `βᵢ = ${formatFixed(xm.betaInst, 2)}° · K = ${formatFixed(xm.shapeFactorK, 2)} · ${xm.corrMode}` },
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Lattice System & W-H Peaks', value: `${xm.crystalSystem} · ${xm.whPeaks.length} peaks` },
+    ...(isDxrdActive
+      ? [
+          {
+            moduleId: 'xrd' as const,
+            moduleLabel: 'XRD',
+            key: 'd-XRD Support Source',
+            value: `${xrdSub.sourceLabel} (${
+              xrdSub.isExploratoryCif ? 'Simulated CIF — Exploratory' : 'Experimental / Blank Scan'
+            })`,
+          },
+          {
+            moduleId: 'xrd' as const,
+            moduleLabel: 'XRD',
+            key: 'd-XRD Scale & Shift',
+            value: `k = ${formatFixed(xrdSub.scale, 3)} · Δ2θ = ${formatFixed(xrdSub.shiftDeg, 3)}° · Clamp Neg. ${
+              xrdSubCfg.clampNegative ? 'On' : 'Off'
+            }`,
+          },
+          ...(xrdSubCfg.useAnchorWindow
+            ? [
+                {
+                  moduleId: 'xrd' as const,
+                  moduleLabel: 'XRD',
+                  key: 'd-XRD Anchor Window',
+                  value: `[${formatFixed(xrdSubCfg.anchorMin, 2)}, ${formatFixed(xrdSubCfg.anchorMax, 2)}°]`,
+                },
+              ]
+            : []),
+          ...(xrdSub.isExploratoryCif
+            ? [
+                {
+                  moduleId: 'xrd' as const,
+                  moduleLabel: 'XRD',
+                  key: 'd-XRD CIF Simulation',
+                  value: `FWHM = ${formatFixed(xrdSubCfg.simFwhm, 2)}° · η = ${formatFixed(xrdSubCfg.simEta, 2)}`,
+                },
+              ]
+            : []),
+        ]
+      : []),
 
     // Raman
     { moduleId: 'raman', moduleLabel: 'Raman', key: 'Laser Excitation (λ_L)', value: `${rd.laserNm} nm (${rm.laserMode})` },

@@ -311,6 +311,8 @@ export interface ModuleWorkbenchProps {
   libraryBadgeCount?: number;
   libraryTabLabel?: string;
   defaultInspectorTab?: 'analyze' | 'library';
+  inspectorTab?: 'analyze' | 'library';
+  onInspectorTabChange?: (tab: 'analyze' | 'library') => void;
   children: React.ReactNode;
 }
 
@@ -321,9 +323,20 @@ export const ModuleWorkbench: React.FC<ModuleWorkbenchProps> = ({
   libraryBadgeCount = 0,
   libraryTabLabel = 'Library & Compare',
   defaultInspectorTab = 'analyze',
+  inspectorTab: controlledInspectorTab,
+  onInspectorTabChange,
   children,
 }) => {
-  const [inspectorTab, setInspectorTab] = useState<'analyze' | 'library'>(defaultInspectorTab);
+  const [uncontrolledInspectorTab, setUncontrolledInspectorTab] = useState<'analyze' | 'library'>(
+    defaultInspectorTab
+  );
+  const inspectorTab = controlledInspectorTab ?? uncontrolledInspectorTab;
+  const setInspectorTab = (next: 'analyze' | 'library') => {
+    if (controlledInspectorTab === undefined) {
+      setUncontrolledInspectorTab(next);
+    }
+    onInspectorTabChange?.(next);
+  };
   const [narrowCollapsed, setNarrowCollapsed] = useState(false);
   const analyzeTabRef = useRef<HTMLButtonElement | null>(null);
   const libraryTabRef = useRef<HTMLButtonElement | null>(null);

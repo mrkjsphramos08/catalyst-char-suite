@@ -9,6 +9,10 @@ import type {
   WhPeakEntry,
 } from '../math/xrd';
 import {
+  createDefaultSupportSubtractionState,
+  type XrdSupportSubtractionState,
+} from '../math/xrdSubtraction';
+import {
   RAMAN_PRESETS,
   type ModPolyDegree,
   type RamanBaselineMode,
@@ -102,7 +106,10 @@ export interface XrdWorkspaceState {
   whPeaks: WhPeakEntry[];
   crystalSystem: CrystalSystem;
   loadedRefPhases: LoadedReferencePhase[];
+  supportSubtraction: XrdSupportSubtractionState;
 }
+
+export { createDefaultSupportSubtractionState, type XrdSupportSubtractionState };
 
 export interface RamanDatasetSlot {
   id: string;
@@ -390,6 +397,7 @@ export function createDefaultXrdState(): XrdWorkspaceState {
     whPeaks: [],
     crystalSystem: initialPreset.id === 'licoo2' ? 'hexagonal' : 'cubic',
     loadedRefPhases: [],
+    supportSubtraction: createDefaultSupportSubtractionState(),
   };
 }
 
@@ -597,6 +605,13 @@ export function hydrateModulesState(
             : defaults.xrd.datasets,
         whPeaks: Array.isArray(xrdRaw.whPeaks) ? xrdRaw.whPeaks : [],
         loadedRefPhases: Array.isArray(xrdRaw.loadedRefPhases) ? xrdRaw.loadedRefPhases : [],
+        supportSubtraction: {
+          ...defaults.xrd.supportSubtraction,
+          ...(xrdRaw.supportSubtraction ?? {}),
+          uploadedPoints: Array.isArray(xrdRaw.supportSubtraction?.uploadedPoints)
+            ? xrdRaw.supportSubtraction.uploadedPoints
+            : [],
+        },
       }
     : defaults.xrd;
 
@@ -743,6 +758,9 @@ function buildStorageModulesPayload(
         }
         return slot;
       }),
+      supportSubtraction: stripUploaded
+        ? { ...modules.xrd.supportSubtraction, uploadedPoints: [] }
+        : modules.xrd.supportSubtraction,
     },
     raman: {
       ...modules.raman,
@@ -920,7 +938,7 @@ export function parseWorkspaceJson(rawText: string): ParseWorkspaceResult {
   }
 
   const record = obj as Record<string, unknown>;
-  if (record.schemaVersion !== WORKSPACE_SCHEMA_VERSION) {
+  if (record.schemaVersion !== WORKSPACE_SCHEMA_VERSION && record.schemaVersion !== '1.1') {
     return {
       ok: false,
       error: `Unsupported schemaVersion "${String(record.schemaVersion ?? 'missing')}". Expected "${WORKSPACE_SCHEMA_VERSION}".`,
