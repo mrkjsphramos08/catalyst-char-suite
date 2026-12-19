@@ -1,4 +1,4 @@
-const CACHE_NAME = 'phaselab-static-v1.0.0';
+const CACHE_NAME = 'phaselab-static-v1.2.0';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',

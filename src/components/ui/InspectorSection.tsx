@@ -5,6 +5,8 @@ export interface InspectorSectionProps {
   title: string;
   storageKey?: string;
   defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   meta?: React.ReactNode;
   children: React.ReactNode;
 }
@@ -25,11 +27,16 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
   title,
   storageKey,
   defaultOpen = true,
+  open: controlledOpen,
+  onOpenChange,
   meta,
   children,
 }) => {
   const fullKey = `phaselab_acc_${(storageKey ?? title).toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
-  const [open, setOpen] = useState<boolean>(() => readStoredOpen(fullKey, defaultOpen));
+  const [uncontrolledOpen, setUncontrolledOpen] = useState<boolean>(() =>
+    readStoredOpen(fullKey, defaultOpen)
+  );
+  const open = controlledOpen ?? uncontrolledOpen;
 
   useEffect(() => {
     try {
@@ -39,11 +46,19 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
     }
   }, [fullKey, open]);
 
+  const handleToggle = () => {
+    const next = !open;
+    if (controlledOpen === undefined) {
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
+
   return (
     <div className="border-b border-[var(--border-hairline)] last:border-b-0">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={handleToggle}
         aria-expanded={open}
         className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)] transition-colors"
       >

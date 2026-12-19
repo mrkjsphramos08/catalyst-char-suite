@@ -36,6 +36,14 @@ import {
 } from '../math/xrd';
 import { projectSticksToWavelength, type SimulatedStickPeak } from '../math/cifXrd';
 import {
+  applyXrdBaselineRemoval,
+  applyZeroOffsetCalibration,
+  cropXrdPattern,
+  getXrdYAxisLabel,
+  normalizeXrdIntensity,
+  type XrdNormalizationMode,
+} from '../math/xrdPreprocess';
+import {
   XRD_SUPPORT_PRESETS,
   evaluateSupportSubtraction,
   simulateCifPattern,
@@ -116,6 +124,7 @@ export interface ProcessedXrdSlot {
   pts: Point2D[];
   displayPts: Point2D[];
   shift: number;
+  visible: boolean;
 }
 
 export interface XrdRatioPeakOption {
@@ -133,10 +142,13 @@ export interface DerivedXrdDisplay {
   dSpacing: string;
   fwhmObs: string;
   fwhmCorr: string;
+  integralBreadth: string;
+  asymmetryIndex: string;
   scherrerSize: string;
   fitR2: string;
   deconvR2: string;
   activeR2: string;
+  fitRWp: string;
   crystallinityIndex: string;
   whCrystalliteSize: string;
   whMicrostrain: string;
@@ -149,12 +161,17 @@ export interface DerivedXrdResults {
   activeLambda: number;
   sourceLambda: number;
   activeRadLabel: string;
+  effectiveNormalizationMode: XrdNormalizationMode;
+  yAxisLabel: string;
   primarySlot: XrdDatasetSlot;
   primaryPreset: XrdPreset | null;
   processedSlots: ProcessedXrdSlot[];
   primaryPts: Point2D[];
+  preBaselinePrimaryPts: Point2D[];
+  fittedBaselinePoints: Point2D[];
   supportSubtraction: DerivedXrdSubtraction;
   dataBounds: { minX: number; maxX: number };
+  fullRawBounds: { minX: number; maxX: number };
   crystallinity: CrystallinityIndexResult;
   detectedPeaks: DetectedXrdPeak[];
   peakAnalysis: PeakAnalysisResult;
@@ -189,8 +206,35 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
   };
   const primaryPreset = XRD_PRESETS.find((p) => p.id === primarySlot.presetId) ?? null;
 
-  const preprocessXrdPoints = (inputPts: Point2D[]): Point2D[] => {
+  const effectiveNormalizationMode: XrdNormalizationMode =
+    s.normalizationMode && s.normalizationMode !== 'none'
+      ? s.normalizationMode
+      : s.normalize
+        ? 'minmax01'
+        : 'none';
+  const yAxisLabel = getXrdYAxisLabel(effectiveNormalizationMode, s.yScaleMode ?? 'linear');
+
+  // Raw uncropped bounds for Crop Range Reset / validation
+  const rawPrimaryPts = primarySlot.points;
+  const fullRawBounds =
+    rawPrimaryPts.length === 0
+      ? { minX: 5, maxX: 90 }
+      : {
+          minX: Math.floor(Math.min(...rawPrimaryPts.map((p) => p.x))),
+          maxX: Math.ceil(Math.max(...rawPrimaryPts.map((p) => p.x))),
+        };
+
+  const preprocessXrdPoints = (
+    inputPts: Point2D[],
+    applyCrop = true
+  ): { pts: Point2D[]; preBaselinePts: Point2D[]; baselinePts: Point2D[] } => {
     let pts = inputPts;
+    if (applyCrop && s.cropEnabled) {
+      pts = cropXrdPattern(pts, s.cropMin, s.cropMax);
+    }
+    if (Math.abs(s.zeroOffsetDeg ?? 0) > 1e-9) {
+      pts = applyZeroOffsetCalibration(pts, s.zeroOffsetDeg);
+    }
     if (s.convertWavelength && s.sourceRad !== s.targetRad) {
       pts = convertPatternWavelength(pts, sourceLambda, activeLambda);
     }
@@ -200,21 +244,72 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     if (s.stripKAlpha2) {
       pts = stripKAlpha2Rachinger(pts, activeRadSource);
     }
+
+    const preBaselineRaw = pts;
+    let baselineRaw: Point2D[] = [];
     if (s.baselineMode === 'piecewise-linear') {
-      pts = subtractPiecewiseLinearBaseline(pts);
+      const corrected = subtractPiecewiseLinearBaseline(pts);
+      baselineRaw = preBaselineRaw.map((p, idx) => ({
+        x: p.x,
+        y: p.y - (corrected[idx]?.y ?? 0),
+      }));
+      pts = corrected;
+    } else if (s.baselineMode === 'snip' || s.baselineMode === 'anchor-spline') {
+      const baseRes = applyXrdBaselineRemoval(pts, s.baselineMode, {
+        snipWindow: s.snipWindow ?? 24,
+        splineAnchors: s.splineAnchors ?? 10,
+      });
+      pts = baseRes.corrected;
+      baselineRaw = baseRes.baseline;
     }
-    if (s.normalize) {
+
+    let preBaselinePts = preBaselineRaw;
+    let baselinePts = baselineRaw;
+    if (effectiveNormalizationMode === 'minmax01') {
+      const ys = pts.map((p) => p.y);
+      const minY = ys.length > 0 ? Math.min(...ys) : 0;
+      const maxY = ys.length > 0 ? Math.max(...ys) : 1;
+      const span = maxY - minY;
       pts = normalizePattern(pts);
+      if (span > 1e-12) {
+        preBaselinePts = preBaselineRaw.map((p) => ({ x: p.x, y: (p.y - minY) / span }));
+        baselinePts = baselineRaw.map((p) => ({ x: p.x, y: (p.y - minY) / span }));
+      }
+    } else if (effectiveNormalizationMode === 'max100') {
+      let maxY = -Infinity;
+      for (const p of pts) if (p.y > maxY) maxY = p.y;
+      pts = normalizeXrdIntensity(pts, 'max100');
+      if (maxY > 1e-12) {
+        const factor = 100 / maxY;
+        preBaselinePts = preBaselineRaw.map((p) => ({ x: p.x, y: p.y * factor }));
+        baselinePts = baselineRaw.map((p) => ({ x: p.x, y: p.y * factor }));
+      }
+    } else if (effectiveNormalizationMode === 'area1') {
+      const sorted = [...pts].sort((a, b) => a.x - b.x);
+      let area = 0;
+      for (let i = 1; i < sorted.length; i++) {
+        const dx = sorted[i].x - sorted[i - 1].x;
+        if (dx > 0) area += 0.5 * (Math.max(0, sorted[i - 1].y) + Math.max(0, sorted[i].y)) * dx;
+      }
+      pts = normalizeXrdIntensity(pts, 'area1');
+      if (area > 1e-12) {
+        const inv = 1 / area;
+        preBaselinePts = preBaselineRaw.map((p) => ({ x: p.x, y: p.y * inv }));
+        baselinePts = baselineRaw.map((p) => ({ x: p.x, y: p.y * inv }));
+      }
     }
-    return pts;
+
+    return { pts, preBaselinePts, baselinePts };
   };
 
   const rawProcessed = s.datasets.map((slot) => ({
     slot,
-    pts: preprocessXrdPoints(slot.points),
+    ...preprocessXrdPoints(slot.points, true),
   }));
 
   const originalPrimaryPts = rawProcessed[0]?.pts ?? [];
+  const preBaselinePrimaryPts = rawProcessed[0]?.preBaselinePts ?? [];
+  const fittedBaselinePoints = rawProcessed[0]?.baselinePts ?? [];
 
   const dataBounds =
     originalPrimaryPts.length === 0
@@ -224,15 +319,23 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
           maxX: Math.ceil(Math.max(...originalPrimaryPts.map((p) => p.x))),
         };
 
-  const projectedCodPhases = s.loadedRefPhases.map((phase) => ({
-    phase,
-    projected: projectSticksToWavelength(
-      phase.peaks,
-      activeLambda,
-      Math.max(1, dataBounds.minX),
-      Math.min(175, dataBounds.maxX)
-    ),
-  }));
+  const projectedCodPhases = s.loadedRefPhases.map((phase) => {
+    const shiftPct = Number.isFinite(phase.latticeShiftPct) ? (phase.latticeShiftPct as number) : 0;
+    const shiftFactor = 1 + shiftPct / 100;
+    const shiftedPeaks =
+      Math.abs(shiftPct) > 1e-9
+        ? phase.peaks.map((pk) => ({ ...pk, d: pk.d * shiftFactor }))
+        : phase.peaks;
+    return {
+      phase,
+      projected: projectSticksToWavelength(
+        shiftedPeaks,
+        activeLambda,
+        Math.max(1, dataBounds.minX),
+        Math.min(175, dataBounds.maxX)
+      ),
+    };
+  });
 
   const subCfg = s.supportSubtraction;
   const supportSubtraction: DerivedXrdSubtraction = (() => {
@@ -244,8 +347,23 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
       isExploratoryCif: subCfg.sourceMode === 'cif',
       scale: subCfg.scale,
       shiftDeg: subCfg.shiftDeg,
+      displacementS: subCfg.displacementS ?? 0,
+      strainEps: subCfg.strainEps ?? 0,
+      driftB0: subCfg.driftB0 ?? 0,
+      driftB1: subCfg.driftB1 ?? 0,
+      widthBlurSigma: subCfg.widthBlurSigma ?? 0,
+      preNormMode: subCfg.preNormMode ?? 'none',
+      preNormFactor: 1,
+      alignmentModel: subCfg.alignmentModel ?? 'rigid',
+      viewMode: subCfg.viewMode ?? 'overlay',
+      rangeOnlyEnabled: Boolean(subCfg.rangeOnlyEnabled),
+      subRangeMin: subCfg.subRangeMin ?? 15,
+      subRangeMax: subCfg.subRangeMax ?? 65,
+      exclusionZones: subCfg.exclusionZones ?? [],
+      fitLinearDrift: Boolean(subCfg.fitLinearDrift),
       residualRms: 0,
       negativeFraction: 0,
+      deepNegativeRatio: 0,
       hasNegativeResiduals: false,
       overSubtractionWarning: null,
       originalPoints: originalPrimaryPts,
@@ -263,13 +381,13 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
 
     if (subCfg.sourceMode === 'scan') {
       if (subCfg.uploadedPoints.length >= 2) {
-        preparedSupportPoints = preprocessXrdPoints(subCfg.uploadedPoints);
+        preparedSupportPoints = preprocessXrdPoints(subCfg.uploadedPoints, false).pts;
         sourceLabel = subCfg.uploadedLabel?.trim() || 'Uploaded Bare-Support Scan';
       } else {
         const preset =
           XRD_SUPPORT_PRESETS.find((p) => p.id === subCfg.presetId) ?? XRD_SUPPORT_PRESETS[0];
         if (preset && preset.points.length >= 2) {
-          preparedSupportPoints = preprocessXrdPoints(preset.points);
+          preparedSupportPoints = preprocessXrdPoints(preset.points, false).pts;
           sourceLabel = preset.name;
         }
       }
@@ -303,6 +421,16 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     const evalRes = evaluateSupportSubtraction(originalPrimaryPts, preparedSupportPoints, {
       scale: subCfg.scale,
       shiftDeg: subCfg.shiftDeg,
+      displacementS: subCfg.alignmentModel === 'displacement-strain' ? (subCfg.displacementS ?? 0) : 0,
+      strainEps: subCfg.alignmentModel === 'displacement-strain' ? (subCfg.strainEps ?? 0) : 0,
+      driftB0: subCfg.fitLinearDrift ? (subCfg.driftB0 ?? 0) : 0,
+      driftB1: subCfg.fitLinearDrift ? (subCfg.driftB1 ?? 0) : 0,
+      widthBlurSigma: subCfg.widthBlurSigma ?? 0,
+      preNormMode: subCfg.preNormMode ?? 'none',
+      anchorWindow: subCfg.useAnchorWindow ? [subCfg.anchorMin, subCfg.anchorMax] : null,
+      rangeWindow: subCfg.rangeOnlyEnabled ? [subCfg.subRangeMin, subCfg.subRangeMax] : null,
+      rangeTaperDeg: subCfg.rangeTaperDeg ?? 0.5,
+      alignmentModel: subCfg.alignmentModel ?? 'rigid',
       clampNegative: subCfg.clampNegative,
     });
 
@@ -314,8 +442,23 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
       isExploratoryCif: subCfg.sourceMode === 'cif',
       scale: evalRes.scale,
       shiftDeg: evalRes.shift,
+      displacementS: evalRes.displacementS,
+      strainEps: evalRes.strainEps,
+      driftB0: evalRes.driftB0,
+      driftB1: evalRes.driftB1,
+      widthBlurSigma: evalRes.widthBlurSigma,
+      preNormMode: evalRes.preNormMode,
+      preNormFactor: evalRes.preNormFactor,
+      alignmentModel: evalRes.alignmentModel,
+      viewMode: subCfg.viewMode ?? 'overlay',
+      rangeOnlyEnabled: Boolean(subCfg.rangeOnlyEnabled),
+      subRangeMin: subCfg.subRangeMin ?? 15,
+      subRangeMax: subCfg.subRangeMax ?? 65,
+      exclusionZones: subCfg.exclusionZones ?? [],
+      fitLinearDrift: Boolean(subCfg.fitLinearDrift),
       residualRms: evalRes.residualRms,
       negativeFraction: evalRes.negativeFraction,
+      deepNegativeRatio: evalRes.deepNegativeRatio,
       hasNegativeResiduals: evalRes.hasNegativeResiduals,
       overSubtractionWarning: evalRes.overSubtractionWarning,
       originalPoints: originalPrimaryPts,
@@ -332,24 +475,58 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
   );
 
   const primaryYs = effectiveRawProcessed[0]?.pts.map((p) => p.y) ?? [0, 1];
-  const spanY = Math.max(1e-6, Math.max(...primaryYs) - Math.min(...primaryYs));
-  const offsetUnit = s.normalize ? 1.0 : spanY;
+  const primaryMaxY = primaryYs.length > 0 ? Math.max(...primaryYs) : 1;
+  const primaryMinY = primaryYs.length > 0 ? Math.min(...primaryYs) : 0;
+  const spanY = Math.max(1e-6, primaryMaxY - primaryMinY);
+  const offsetUnit =
+    effectiveNormalizationMode === 'minmax01'
+      ? 1.0
+      : effectiveNormalizationMode === 'max100'
+        ? 100
+        : spanY;
 
+  let visibleOrderIdx = 0;
   const processedSlots: ProcessedXrdSlot[] = effectiveRawProcessed.map((item, idx) => {
-    const shift = idx * (s.verticalOffset / 100) * offsetUnit;
+    const visible = idx === 0 ? true : item.slot.visible !== false;
+    let slotPts = item.pts;
+
+    // Optional per-scan normalization for secondary comparison traces
+    if (idx > 0 && item.slot.normMode === 'max100' && slotPts.length > 0) {
+      let maxSlotY = 0;
+      for (const p of slotPts) if (p.y > maxSlotY) maxSlotY = p.y;
+      if (maxSlotY > 1e-12) {
+        const targetPeak =
+          effectiveNormalizationMode === 'minmax01'
+            ? 1
+            : effectiveNormalizationMode === 'max100'
+              ? 100
+              : primaryMaxY > 1e-9
+                ? primaryMaxY
+                : 100;
+        const scaleFac = targetPeak / maxSlotY;
+        slotPts = slotPts.map((p) => ({ x: p.x, y: p.y * scaleFac }));
+      }
+    }
+
+    const orderIdx = visible ? visibleOrderIdx++ : 0;
+    const shift = visible ? orderIdx * (s.verticalOffset / 100) * offsetUnit : 0;
     return {
-      ...item,
+      slot: item.slot,
+      pts: slotPts,
       displayPts:
         shift === 0
-          ? item.pts
-          : item.pts.map((p) => ({ x: p.x, y: p.y + shift })),
+          ? slotPts
+          : slotPts.map((p) => ({ x: p.x, y: p.y + shift })),
       shift,
+      visible,
     };
   });
 
   const primaryPts = processedSlots[0]?.pts ?? [];
 
   const crystallinity = computeCrystallinityIndex(primaryPts);
+
+  const broadeningInput = s.scherrerBroadeningInput ?? 'fwhm';
 
   const detectedPeaks = detectXrdPeaks({
     points: primaryPts,
@@ -360,6 +537,7 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     shapeFactorK: s.shapeFactorK,
     model: s.profileModel,
     eta: s.eta,
+    broadeningInput,
   });
 
   const peakAnalysis = analyzePeakWindow({
@@ -372,6 +550,7 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     shapeFactorK: s.shapeFactorK,
     model: s.profileModel,
     eta: s.eta,
+    broadeningInput,
   });
 
   const deconvolution =
@@ -387,16 +566,19 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
           betaInstDeg: s.betaInst,
           correctionMode: s.corrMode,
           shapeFactorK: s.shapeFactorK,
+          broadeningInput,
         })
       : null;
 
   const expTwoThetas = detectedPeaks.map((p) => p.twoTheta);
+  const expRelInts = detectedPeaks.map((p) => p.relIntensityPct);
   const phaseMatchScores: Record<string, PhaseMatchScore> = {};
   for (const { phase, projected } of projectedCodPhases) {
     phaseMatchScores[phase.id] = computePhaseMatchScore(
       projected.map((st) => ({ twoTheta: st.twoTheta, intensity: st.intensity })),
       expTwoThetas,
-      0.25
+      0.25,
+      expRelInts
     );
   }
 
@@ -487,6 +669,13 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
       ? peakAnalysis.fitRSquared
       : null;
 
+  const activeRWpPct =
+    s.deconvPeakCount > 1 && deconvolution?.valid
+      ? deconvolution.rWpPct
+      : peakAnalysis.valid
+      ? peakAnalysis.rWpPct
+      : null;
+
   const kpis: XrdKpis = {
     datasetName: primarySlot.label,
     sourceType: primarySlot.presetId && !primarySlot.uploaded ? 'preset' : 'uploaded',
@@ -495,7 +684,9 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     dSpacingAngstrom: peakAnalysis.valid ? peakAnalysis.dSpacing : null,
     fwhmObsDeg: peakAnalysis.valid ? peakAnalysis.fwhmObs : null,
     fwhmCorrDeg: peakAnalysis.valid ? peakAnalysis.fwhmCorr : null,
+    integralBreadthDeg: peakAnalysis.valid ? peakAnalysis.integralBreadthDeg : null,
     fitRSquared: activeRSquared,
+    fitRWpPct: activeRWpPct,
     scherrerSizeNm: peakAnalysis.valid ? peakAnalysis.scherrerSizeNm : null,
     whCrystalliteSizeNm: whResult.valid ? whResult.crystalliteSizeNm : null,
     whMicrostrainPct:
@@ -517,10 +708,13 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     dSpacing: formatFixed(kpis.dSpacingAngstrom, 4),
     fwhmObs: formatFixed(kpis.fwhmObsDeg, 3),
     fwhmCorr: formatFixed(kpis.fwhmCorrDeg, 3),
+    integralBreadth: formatFixed(kpis.integralBreadthDeg ?? null, 3),
+    asymmetryIndex: formatFixed(peakAnalysis.valid ? (peakAnalysis.asymmetryIndex ?? null) : null, 2),
     scherrerSize: formatFixed(kpis.scherrerSizeNm, 1),
     fitR2: formatR2(peakAnalysis.valid ? peakAnalysis.fitRSquared : null),
     deconvR2: formatR2(deconvolution?.valid ? deconvolution.fitRSquared : null),
     activeR2: formatR2(activeRSquared),
+    fitRWp: formatFixed(activeRWpPct, 2),
     crystallinityIndex: formatFixed(kpis.crystallinityIndexPct, 1),
     whCrystalliteSize: formatFixed(kpis.whCrystalliteSizeNm, 1),
     whMicrostrain: formatFixed(kpis.whMicrostrainPct, 3),
@@ -533,12 +727,17 @@ export function deriveXrdResults(s: XrdWorkspaceState): DerivedXrdResults {
     activeLambda,
     sourceLambda,
     activeRadLabel,
+    effectiveNormalizationMode,
+    yAxisLabel,
     primarySlot,
     primaryPreset,
     processedSlots,
     primaryPts,
+    preBaselinePrimaryPts,
+    fittedBaselinePoints,
     supportSubtraction,
     dataBounds,
+    fullRawBounds,
     crystallinity,
     detectedPeaks,
     peakAnalysis,

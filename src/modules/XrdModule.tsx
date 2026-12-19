@@ -1,5 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Crosshair, ListPlus, Plus, Trash2, X } from 'lucide-react';
+import {
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Crosshair,
+  Download,
+  Eye,
+  EyeOff,
+  ListPlus,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { XRD_PRESETS } from '../data/presets';
 import {
   RADIATION_WAVELENGTHS,
@@ -7,18 +21,35 @@ import {
   convertTwoThetaWavelength,
   createWhPeakEntry,
   parseHklString,
-  type BaselineMode,
   type BroadeningCorrectionMode,
   type CrystalSystem,
-  type PeakProfileModel,
   type RadiationSource,
   type SavitzkyGolayWindow,
+  type ScherrerBroadeningInput,
   type WhPeakEntry,
+  type XrdPeakProfileModel,
 } from '../math/xrd';
 import {
+  XRD_CALIBRATION_STANDARDS,
+  getStandardTwoThetaForLambda,
+  inverseTransformXrdX,
+  transformXrdPointsX,
+  transformXrdX,
+  twoThetaToQ,
+  type XrdBaselineMode,
+  type XrdNormalizationMode,
+  type XrdXAxisMode,
+  type XrdYScaleMode,
+} from '../math/xrdPreprocess';
+import {
+  PRESET_METAL_EXCLUSION_ZONE,
   XRD_SUPPORT_PRESETS,
   autoFitSupportSubtraction,
+  type SupportAlignmentModel,
+  type SupportExclusionZone,
+  type SupportPreNormMode,
   type SupportSourceMode,
+  type SupportViewMode,
   type XrdSupportSubtractionState,
 } from '../math/xrdSubtraction';
 import { FORM_FACTOR_B_EFF } from '../math/cifXrd';
@@ -29,6 +60,7 @@ import {
   ScientificPlot,
   type PlotLegendToggle,
   type PlotSeries,
+  type PlotSplitLowerPane,
   type StickMetadata,
 } from '../components/ScientificPlot';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
@@ -61,8 +93,20 @@ import { useToast } from '../components/ToastProvider';
 import { useFileImport } from '../context/FileImportContext';
 import type { XrdDatasetSlot } from '../utils/workspace';
 
-const SERIES_COLORS = ['#1E3A5F', '#0F766E', '#B45309'];
+// Colorblind-safe 9-color archival palette (1 primary + up to 8 waterfall comparison scans)
+const SERIES_COLORS = [
+  '#1E3A5F',
+  '#0F766E',
+  '#B45309',
+  '#6D28D9',
+  '#C81E1E',
+  '#0369A1',
+  '#4D7C0F',
+  '#BE185D',
+  '#475569',
+];
 const DECONV_SUBPEAK_COLORS = ['#0F766E', '#B45309', '#6D28D9'];
+const MAX_COMPARISON_DATASETS = 9;
 
 function defaultCrystalSystemForPreset(presetId: string | null): CrystalSystem {
   if (presetId === 'licoo2') return 'hexagonal';
@@ -73,10 +117,32 @@ interface XrdModuleProps {
   requestedSubTab?: { moduleId: string; subTab: string; seq: number } | null;
 }
 
+function readAccordionStored(key: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
 export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const { modules, derived, setXrdState } = useWorkspace();
   const [dockTab, setDockTab] = useState<'fit' | 'wh' | 'lattice' | 'equations'>('fit');
   const [inspectorTab, setInspectorTab] = useState<'analyze' | 'library'>('analyze');
+  const [radPrepOpen, setRadPrepOpen] = useState<boolean>(() =>
+    readAccordionStored('phaselab_acc_radiation_preprocessing', true)
+  );
+  const [dxrdOpen, setDxrdOpen] = useState<boolean>(() =>
+    readAccordionStored('phaselab_acc_xrd_support_subtraction_dxrd', false)
+  );
+  const [showCalibratePopover, setShowCalibratePopover] = useState(false);
+  const [customStdTwoTheta, setCustomStdTwoTheta] = useState(28.443);
+  const [showAdvancedDxrd, setShowAdvancedDxrd] = useState(false);
+  const [deconvCopied, setDeconvCopied] = useState(false);
 
   useEffect(() => {
     if (
@@ -90,16 +156,28 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       setDockTab(requestedSubTab.subTab);
     }
   }, [requestedSubTab]);
+
   const xrdState = modules.xrd;
   const {
     datasets,
     sourceRad,
     convertWavelength,
     targetRad,
+    xAxisMode = 'twoTheta',
+    yScaleMode = 'linear',
+    cropEnabled = false,
+    cropMin = 10,
+    cropMax = 80,
+    zeroOffsetDeg = 0,
     sgWindow,
     stripKAlpha2,
     baselineMode,
+    snipWindow = 24,
+    splineAnchors = 10,
+    showFittedBaseline = false,
+    normalizationMode,
     normalize,
+    compareDisplayMode = 'overlay',
     verticalOffset,
     showRefSticks,
     showAmorphousHalo,
@@ -111,6 +189,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     eta,
     betaInst,
     corrMode,
+    scherrerBroadeningInput = 'fwhm',
+    showFitResidualSubAxis = false,
     shapeFactorK,
     ratioPeakAId,
     ratioPeakBId,
@@ -120,26 +200,63 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     supportSubtraction: supportSub,
   } = xrdState;
 
+  const effectiveNormMode: XrdNormalizationMode =
+    normalizationMode ?? (normalize ? 'minmax01' : 'none');
+
   const setDatasets = (u: XrdDatasetSlot[] | ((prev: XrdDatasetSlot[]) => XrdDatasetSlot[])) =>
     setXrdState((prev) => ({ ...prev, datasets: typeof u === 'function' ? u(prev.datasets) : u }));
   const setSourceRad = (v: RadiationSource) => setXrdState((p) => ({ ...p, sourceRad: v }));
   const setConvertWavelength = (v: boolean) => setXrdState((p) => ({ ...p, convertWavelength: v }));
   const setTargetRad = (v: RadiationSource) => setXrdState((p) => ({ ...p, targetRad: v }));
+  const setXAxisMode = (v: XrdXAxisMode) => setXrdState((p) => ({ ...p, xAxisMode: v }));
+  const setYScaleMode = (v: XrdYScaleMode) => setXrdState((p) => ({ ...p, yScaleMode: v }));
+  const setCropEnabled = (v: boolean) =>
+    setXrdState((p) => ({
+      ...p,
+      cropEnabled: v,
+      cropMin: v ? Math.max(fullRawBounds.minX, p.cropMin) : p.cropMin,
+      cropMax: v ? Math.min(fullRawBounds.maxX, p.cropMax) : p.cropMax,
+    }));
+  const setCropRange = (lo: number, hi: number) =>
+    setXrdState((p) => ({ ...p, cropMin: lo, cropMax: hi }));
+  const setZeroOffsetDeg = (v: number) =>
+    setXrdState((p) => ({ ...p, zeroOffsetDeg: Math.max(-2, Math.min(2, v)) }));
   const setSgWindow = (v: SavitzkyGolayWindow) => setXrdState((p) => ({ ...p, sgWindow: v }));
   const setStripKAlpha2 = (v: boolean) => setXrdState((p) => ({ ...p, stripKAlpha2: v }));
-  const setBaselineMode = (v: BaselineMode) => setXrdState((p) => ({ ...p, baselineMode: v }));
-  const setNormalize = (v: boolean) => setXrdState((p) => ({ ...p, normalize: v }));
-  const setVerticalOffset = (v: number) => setXrdState((p) => ({ ...p, verticalOffset: v }));
+  const setBaselineMode = (v: XrdBaselineMode) => setXrdState((p) => ({ ...p, baselineMode: v }));
+  const setSnipWindow = (v: number) => setXrdState((p) => ({ ...p, snipWindow: v }));
+  const setSplineAnchors = (v: number) => setXrdState((p) => ({ ...p, splineAnchors: v }));
+  const setShowFittedBaseline = (v: boolean) =>
+    setXrdState((p) => ({ ...p, showFittedBaseline: v }));
+  const setNormalizationMode = (v: XrdNormalizationMode) =>
+    setXrdState((p) => ({ ...p, normalizationMode: v, normalize: v === 'minmax01' }));
+  const setCompareDisplayMode = (mode: 'overlay' | 'waterfall') =>
+    setXrdState((p) => ({
+      ...p,
+      compareDisplayMode: mode,
+      verticalOffset:
+        mode === 'waterfall' ? (p.verticalOffset > 0 ? p.verticalOffset : 55) : 0,
+    }));
+  const setVerticalOffset = (v: number) =>
+    setXrdState((p) => ({
+      ...p,
+      verticalOffset: v,
+      compareDisplayMode: v > 0 ? 'waterfall' : 'overlay',
+    }));
   const setShowRefSticks = (v: boolean) => setXrdState((p) => ({ ...p, showRefSticks: v }));
   const setShowAmorphousHalo = (v: boolean) => setXrdState((p) => ({ ...p, showAmorphousHalo: v }));
   const setProminencePct = (v: number) => setXrdState((p) => ({ ...p, prominencePct: v }));
   const setPeakMin = (v: number) => setXrdState((p) => ({ ...p, peakMin: v }));
   const setPeakMax = (v: number) => setXrdState((p) => ({ ...p, peakMax: v }));
   const setDeconvPeakCount = (v: 1 | 2 | 3) => setXrdState((p) => ({ ...p, deconvPeakCount: v }));
-  const setProfileModel = (v: PeakProfileModel) => setXrdState((p) => ({ ...p, profileModel: v }));
+  const setProfileModel = (v: XrdPeakProfileModel) => setXrdState((p) => ({ ...p, profileModel: v }));
   const setEta = (v: number) => setXrdState((p) => ({ ...p, eta: v }));
   const setBetaInst = (v: number) => setXrdState((p) => ({ ...p, betaInst: v }));
   const setCorrMode = (v: BroadeningCorrectionMode) => setXrdState((p) => ({ ...p, corrMode: v }));
+  const setScherrerBroadeningInput = (v: ScherrerBroadeningInput) =>
+    setXrdState((p) => ({ ...p, scherrerBroadeningInput: v }));
+  const setShowFitResidualSubAxis = (v: boolean) =>
+    setXrdState((p) => ({ ...p, showFitResidualSubAxis: v }));
   const setShapeFactorK = (v: number) => setXrdState((p) => ({ ...p, shapeFactorK: v }));
   const setRatioPeakAId = (v: string | null) => setXrdState((p) => ({ ...p, ratioPeakAId: v }));
   const setRatioPeakBId = (v: string | null) => setXrdState((p) => ({ ...p, ratioPeakBId: v }));
@@ -169,12 +286,16 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const {
     activeLambda,
     activeRadLabel,
+    yAxisLabel,
     primarySlot,
     primaryPreset,
     processedSlots,
     primaryPts,
+    preBaselinePrimaryPts,
+    fittedBaselinePoints,
     supportSubtraction: derivedSub,
     dataBounds,
+    fullRawBounds,
     crystallinity,
     detectedPeaks,
     peakAnalysis,
@@ -190,7 +311,22 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     display,
   } = derived.xrd;
 
-  // Build built-in preset reference sticks converted to active display wavelength
+  const isSplitDxrd =
+    derivedSub.active && derivedSub.ready && (supportSub.viewMode ?? 'overlay') === 'split';
+
+  const visibleProcessedCount = useMemo(
+    () => processedSlots.filter((item) => item.visible).length,
+    [processedSlots]
+  );
+  const showWaterfallLabels =
+    !isSplitDxrd && (compareDisplayMode === 'waterfall' || verticalOffset > 0) && visibleProcessedCount >= 2;
+
+  const txPts = React.useCallback(
+    (pts: Point2D[]) => transformXrdPointsX(pts, xAxisMode, activeLambda),
+    [xAxisMode, activeLambda]
+  );
+
+  // Build built-in preset reference sticks converted to active display wavelength & active X-axis
   const refStickSeries = useMemo<PlotSeries | null>(() => {
     if (!showRefSticks || !primaryPreset) return null;
     const cuLambda = RADIATION_WAVELENGTHS.Cu.lambdaAngstrom;
@@ -198,9 +334,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     const stickLabels: string[] = [];
     const stickMeta: StickMetadata[] = [];
     for (const st of primaryPreset.referenceSticks) {
-      const xPos = convertTwoThetaWavelength(st.twoThetaCu, cuLambda, activeLambda);
-      if (xPos !== null && xPos >= dataBounds.minX && xPos <= dataBounds.maxX) {
-        points.push({ x: xPos, y: st.relIntensity });
+      const twoThetaPos = convertTwoThetaWavelength(st.twoThetaCu, cuLambda, activeLambda);
+      if (twoThetaPos !== null && twoThetaPos >= dataBounds.minX && twoThetaPos <= dataBounds.maxX) {
+        const xVal = transformXrdX(twoThetaPos, xAxisMode, activeLambda);
+        if (xVal === null) continue;
+        points.push({ x: xVal, y: st.relIntensity });
         stickLabels.push(st.hkl);
         stickMeta.push({
           formula: primaryPreset.shortName,
@@ -224,23 +362,34 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       includeInAutoScale: false,
       showInLegend: false,
     };
-  }, [showRefSticks, primaryPreset, activeLambda, dataBounds]);
+  }, [showRefSticks, primaryPreset, activeLambda, dataBounds, xAxisMode]);
 
   const codStickSeriesList = useMemo<PlotSeries[]>(() => {
     const out: PlotSeries[] = [];
     for (const { phase, projected } of projectedCodPhases) {
       if (!phase.visible || projected.length === 0) continue;
-      out.push({
-        id: phase.id,
-        label: phase.codId ? `${phase.formula} (COD ${phase.codId})` : `${phase.formula} (CIF)`,
-        points: projected.map((p) => ({ x: p.twoTheta, y: p.intensity / 100 })),
-        stickLabels: projected.map((p) => p.hkl),
-        stickMeta: projected.map((p) => ({
+      const pts: Point2D[] = [];
+      const labels: string[] = [];
+      const metas: StickMetadata[] = [];
+      for (const p of projected) {
+        const xVal = transformXrdX(p.twoTheta, xAxisMode, activeLambda);
+        if (xVal === null) continue;
+        pts.push({ x: xVal, y: p.intensity / 100 });
+        labels.push(p.hkl);
+        metas.push({
           formula: phase.formula,
           hkl: p.hkl,
           d: p.d,
           relIntensityPct: p.intensity,
-        })),
+        });
+      }
+      if (pts.length === 0) continue;
+      out.push({
+        id: phase.id,
+        label: phase.codId ? `${phase.formula} (COD ${phase.codId})` : `${phase.formula} (CIF)`,
+        points: pts,
+        stickLabels: labels,
+        stickMeta: metas,
         stickScale: phase.scale,
         color: phase.color,
         type: 'sticks',
@@ -251,7 +400,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       });
     }
     return out;
-  }, [projectedCodPhases]);
+  }, [projectedCodPhases, xAxisMode, activeLambda]);
 
   const legendToggleSeries = useMemo<PlotLegendToggle[]>(() => {
     const toggles: PlotLegendToggle[] = [];
@@ -276,16 +425,140 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     return toggles;
   }, [primaryPreset, showRefSticks, loadedRefPhases]);
 
-  // Build SVG plot series
+  // Build fit & deconvolution curve series (placed on main pane normally, or lower pane in Split Stack d-XRD)
+  const fitAndDeconvSeries = useMemo<PlotSeries[]>(() => {
+    const out: PlotSeries[] = [];
+    if (deconvPeakCount > 1 && deconvolution?.valid) {
+      out.push({
+        id: 'deconv-baseline',
+        label: 'Local Baseline',
+        points: txPts(deconvolution.baselineCurve),
+        color: '#8A8A84',
+        type: 'line',
+        strokeWidth: 1.1,
+        dashed: true,
+        showInLegend: false,
+        includeInAutoScale: false,
+      });
+
+      deconvolution.components.forEach((comp, idx) => {
+        out.push({
+          id: `deconv-sub-${comp.index}`,
+          label: `Peak ${comp.index} (${comp.twoTheta0.toFixed(2)}°)`,
+          points: txPts(comp.curve),
+          color: DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length],
+          type: 'line',
+          strokeWidth: 1.4,
+          dashed: true,
+          opacity: 0.9,
+          includeInAutoScale: false,
+        });
+      });
+
+      out.push({
+        id: 'deconv-composite',
+        label: `Composite (${deconvPeakCount}-Peak Fit)`,
+        points: txPts(deconvolution.compositeCurve),
+        color: '#C81E1E',
+        type: 'line',
+        strokeWidth: 2,
+        includeInAutoScale: false,
+      });
+
+      if (!showFitResidualSubAxis && !isSplitDxrd && deconvolution.residualCurve.length > 0) {
+        out.push({
+          id: 'deconv-residual',
+          label: 'Residual (I_obs − I_fit)',
+          points: txPts(deconvolution.residualCurve),
+          color: '#575753',
+          type: 'line',
+          strokeWidth: 1.1,
+          opacity: 0.85,
+          includeInAutoScale: false,
+        });
+      }
+    } else if (peakAnalysis.valid && peakAnalysis.fittedCurve.length > 0) {
+      out.push({
+        id: 'peak-baseline',
+        label: 'Local Baseline',
+        points: txPts(peakAnalysis.baselineCurve),
+        color: '#8A8A84',
+        type: 'line',
+        strokeWidth: 1.1,
+        dashed: true,
+        showInLegend: false,
+        includeInAutoScale: false,
+      });
+      const profileLabel =
+        profileModel === 'gaussian'
+          ? 'Gaussian'
+          : profileModel === 'lorentzian'
+          ? 'Lorentzian'
+          : profileModel === 'split-pseudo-voigt'
+          ? `Split P-Voigt (η=${eta.toFixed(2)})`
+          : `P-Voigt (η=${eta.toFixed(2)})`;
+      out.push({
+        id: 'peak-fit',
+        label: `${profileLabel} Fit`,
+        points: txPts(peakAnalysis.fittedCurve),
+        color: '#C81E1E',
+        type: 'line',
+        strokeWidth: 2,
+        includeInAutoScale: false,
+      });
+    }
+    return out;
+  }, [
+    deconvPeakCount,
+    deconvolution,
+    peakAnalysis,
+    profileModel,
+    eta,
+    showFitResidualSubAxis,
+    isSplitDxrd,
+    txPts,
+  ]);
+
+  // Build SVG plot series for primary (or upper split) pane
   const plotSeries = useMemo<PlotSeries[]>(() => {
     const list: PlotSeries[] = [];
+
+    if (isSplitDxrd) {
+      // Upper pane of Split Stack: Raw Catalyst I_cat + Scaled Support k·I_sup
+      if (derivedSub.originalPoints.length > 0) {
+        list.push({
+          id: 'dxrd-upper-original',
+          label: `${primarySlot.label} (I_cat)`,
+          points: txPts(derivedSub.originalPoints),
+          color: '#1E3A5F',
+          type: 'line',
+          strokeWidth: 1.65,
+        });
+      }
+      if (derivedSub.scaledSupportPoints.length > 0) {
+        list.push({
+          id: 'dxrd-upper-support',
+          label: `Support (k=${formatFixed(derivedSub.scale, 2)})`,
+          points: txPts(derivedSub.scaledSupportPoints),
+          color: '#B45309',
+          type: 'line',
+          strokeWidth: 1.4,
+          dashed: true,
+          opacity: 0.85,
+        });
+      }
+      if (refStickSeries) list.push(refStickSeries);
+      for (const cs of codStickSeriesList) list.push(cs);
+      return list;
+    }
+
     const showDxrdOverlays = derivedSub.active && derivedSub.ready && supportSub.showOverlay;
 
     if (showDxrdOverlays && derivedSub.originalPoints.length > 0) {
       list.push({
         id: 'dxrd-original',
         label: `${primarySlot.label} (Original)`,
-        points: derivedSub.originalPoints,
+        points: txPts(derivedSub.originalPoints),
         color: '#A1A19A',
         type: 'line',
         strokeWidth: 1.25,
@@ -297,7 +570,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       list.push({
         id: 'dxrd-support',
         label: `Support (k=${formatFixed(derivedSub.scale, 2)})`,
-        points: derivedSub.scaledSupportPoints,
+        points: txPts(derivedSub.scaledSupportPoints),
         color: '#B45309',
         type: 'line',
         strokeWidth: 1.3,
@@ -306,19 +579,62 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       });
     }
 
+    // Optional pre-baseline raw trace + fitted baseline overlay (SNIP / Anchor Spline / Piecewise)
+    if (
+      showFittedBaseline &&
+      baselineMode !== 'none' &&
+      !(derivedSub.active && derivedSub.ready) &&
+      preBaselinePrimaryPts.length > 0 &&
+      fittedBaselinePoints.length > 0
+    ) {
+      list.push({
+        id: 'xrd-pre-baseline',
+        label: `${primarySlot.label} (Pre-Baseline)`,
+        points: txPts(preBaselinePrimaryPts),
+        color: '#A1A19A',
+        type: 'line',
+        strokeWidth: 1.15,
+        opacity: 0.62,
+      });
+      const baseLabel =
+        baselineMode === 'snip'
+          ? `SNIP Baseline (m=${snipWindow})`
+          : baselineMode === 'anchor-spline'
+          ? `Spline Baseline (${splineAnchors} pts)`
+          : 'Piecewise Baseline';
+      list.push({
+        id: 'xrd-fitted-baseline',
+        label: baseLabel,
+        points: txPts(fittedBaselinePoints),
+        color: '#B45309',
+        type: 'line',
+        strokeWidth: 1.5,
+        dashed: true,
+        opacity: 0.9,
+      });
+    }
+
     processedSlots.forEach((item, idx) => {
+      if (!item.visible) return;
+      const isActiveDxrdPrimary = idx === 0 && derivedSub.active && derivedSub.ready;
+      const traceColor = item.slot.color || SERIES_COLORS[idx % SERIES_COLORS.length];
       list.push({
         id: item.slot.id,
         label:
           idx === 0
-            ? derivedSub.active && derivedSub.ready
+            ? isActiveDxrdPrimary
               ? `${item.slot.label} (d-XRD)`
               : item.slot.label
             : `${item.slot.label}${verticalOffset > 0 ? ` (+${verticalOffset * idx}%)` : ''}`,
-        points: item.displayPts,
-        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        rightMarginLabel: showWaterfallLabels ? item.slot.label : undefined,
+        points: txPts(item.displayPts),
+        color: traceColor,
         type: 'line',
         strokeWidth: idx === 0 ? 1.7 : 1.4,
+        negativeFill:
+          isActiveDxrdPrimary && !supportSub.clampNegative && yScaleMode !== 'log'
+            ? 'rgba(200, 30, 30, 0.14)'
+            : undefined,
       });
     });
 
@@ -326,7 +642,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       list.push({
         id: 'amorphous-halo',
         label: 'Amorphous Halo Baseline',
-        points: crystallinity.amorphousBaseline,
+        points: txPts(crystallinity.amorphousBaseline),
         color: '#6D28D9',
         type: 'line',
         strokeWidth: 1.25,
@@ -336,82 +652,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       });
     }
 
-    if (deconvPeakCount > 1 && deconvolution?.valid) {
-      list.push({
-        id: 'deconv-baseline',
-        label: 'Local Baseline',
-        points: deconvolution.baselineCurve,
-        color: '#8A8A84',
-        type: 'line',
-        strokeWidth: 1.1,
-        dashed: true,
-        showInLegend: false,
-        includeInAutoScale: false,
-      });
-
-      deconvolution.components.forEach((comp, idx) => {
-        list.push({
-          id: `deconv-sub-${comp.index}`,
-          label: `Peak ${comp.index} (${comp.twoTheta0.toFixed(2)}°)`,
-          points: comp.curve,
-          color: DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length],
-          type: 'line',
-          strokeWidth: 1.4,
-          dashed: true,
-          opacity: 0.9,
-          includeInAutoScale: false,
-        });
-      });
-
-      list.push({
-        id: 'deconv-composite',
-        label: `Composite (${deconvPeakCount}-Peak Fit)`,
-        points: deconvolution.compositeCurve,
-        color: '#C81E1E',
-        type: 'line',
-        strokeWidth: 2,
-        includeInAutoScale: false,
-      });
-
-      if (deconvolution.residualCurve.length > 0) {
-        list.push({
-          id: 'deconv-residual',
-          label: 'Residual (I_obs − I_fit)',
-          points: deconvolution.residualCurve,
-          color: '#575753',
-          type: 'line',
-          strokeWidth: 1.1,
-          opacity: 0.85,
-          includeInAutoScale: false,
-        });
-      }
-    } else if (peakAnalysis.valid && peakAnalysis.fittedCurve.length > 0) {
-      list.push({
-        id: 'peak-baseline',
-        label: 'Local Baseline',
-        points: peakAnalysis.baselineCurve,
-        color: '#8A8A84',
-        type: 'line',
-        strokeWidth: 1.1,
-        dashed: true,
-        showInLegend: false,
-        includeInAutoScale: false,
-      });
-      list.push({
-        id: 'peak-fit',
-        label: `${
-          profileModel === 'gaussian'
-            ? 'Gaussian'
-            : profileModel === 'lorentzian'
-            ? 'Lorentzian'
-            : `P-Voigt (η=${eta.toFixed(2)})`
-        } Fit`,
-        points: peakAnalysis.fittedCurve,
-        color: '#C81E1E',
-        type: 'line',
-        strokeWidth: 2,
-        includeInAutoScale: false,
-      });
+    for (const fs of fitAndDeconvSeries) {
+      list.push(fs);
     }
 
     if (refStickSeries) {
@@ -424,25 +666,88 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
     return list;
   }, [
+    isSplitDxrd,
     processedSlots,
     primarySlot.label,
     derivedSub,
     supportSub.showOverlay,
+    supportSub.clampNegative,
+    showFittedBaseline,
+    baselineMode,
+    snipWindow,
+    splineAnchors,
+    preBaselinePrimaryPts,
+    fittedBaselinePoints,
     verticalOffset,
+    showWaterfallLabels,
+    yScaleMode,
     showAmorphousHalo,
     crystallinity,
-    deconvPeakCount,
-    deconvolution,
-    peakAnalysis,
-    profileModel,
-    eta,
+    fitAndDeconvSeries,
     refStickSeries,
     codStickSeriesList,
+    txPts,
   ]);
+
+  // Synchronized Lower Pane for d-XRD Split Stack
+  const splitLowerPane = useMemo<PlotSplitLowerPane | undefined>(() => {
+    if (!isSplitDxrd || derivedSub.diffPoints.length === 0) return undefined;
+    const diffSeries: PlotSeries[] = [
+      {
+        id: 'dxrd-split-diff',
+        label: `${primarySlot.label} (I_diff)`,
+        points: txPts(derivedSub.diffPoints),
+        color: '#1E3A5F',
+        type: 'line',
+        strokeWidth: 1.7,
+        negativeFill:
+          !supportSub.clampNegative && yScaleMode !== 'log'
+            ? 'rgba(200, 30, 30, 0.14)'
+            : undefined,
+      },
+      ...fitAndDeconvSeries,
+    ];
+    return {
+      title: `Difference Pattern (I_diff = I_cat − ${formatFixed(derivedSub.scale, 2)}·I_sup${
+        derivedSub.fitLinearDrift ? ' − drift' : ''
+      })`,
+      yLabel: 'I_diff',
+      yScale: yScaleMode,
+      series: diffSeries,
+      guideLines: [{ axis: 'y', value: 0, color: '#8A8A84', dashed: true }],
+    };
+  }, [
+    isSplitDxrd,
+    derivedSub,
+    primarySlot.label,
+    supportSub.clampNegative,
+    yScaleMode,
+    fitAndDeconvSeries,
+    txPts,
+  ]);
+
+  // Residual sub-axis series when toggled in Peak Fit (only when not in Split Stack)
+  const residualSubAxisSeries = useMemo(() => {
+    if (!showFitResidualSubAxis || isSplitDxrd) return undefined;
+    const rawRes =
+      deconvPeakCount > 1 && deconvolution?.valid
+        ? deconvolution.residualCurve
+        : peakAnalysis.valid
+        ? peakAnalysis.residualCurve
+        : [];
+    if (rawRes.length < 2) return undefined;
+    return {
+      points: txPts(rawRes),
+      label: 'Residual (I_obs − I_fit)',
+      color: '#575753',
+    };
+  }, [showFitResidualSubAxis, isSplitDxrd, deconvPeakCount, deconvolution, peakAnalysis, txPts]);
 
   // Provide negative Y headroom when rendering multi-peak residual trace or honest un-clamped d-XRD residuals
   const primaryYDomain = useMemo<[number, number] | undefined>(() => {
-    const hasDeconvRes = deconvPeakCount > 1 && Boolean(deconvolution?.valid);
+    if (yScaleMode === 'log' || isSplitDxrd) return undefined;
+    const hasDeconvRes =
+      deconvPeakCount > 1 && Boolean(deconvolution?.valid) && !showFitResidualSubAxis;
     const hasDxrdNeg = derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals;
     if ((!hasDeconvRes && !hasDxrdNeg) || primaryPts.length === 0) {
       return undefined;
@@ -450,6 +755,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     let maxY = 0;
     let minY = 0;
     for (const slot of processedSlots) {
+      if (!slot.visible) continue;
       for (const p of slot.displayPts) {
         if (Number.isFinite(p.y)) {
           if (p.y > maxY) maxY = p.y;
@@ -473,8 +779,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     const lowerFloor = Math.min(-maxY * 0.07, minY * 1.18);
     return [lowerFloor, Math.max(1e-6, maxY) * 1.12];
   }, [
+    yScaleMode,
+    isSplitDxrd,
     deconvPeakCount,
     deconvolution,
+    showFitResidualSubAxis,
     derivedSub,
     supportSub.showOverlay,
     primaryPts,
@@ -488,7 +797,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       const color =
         REFERENCE_PHASE_COLORS.find((c) => !usedColors.has(c)) ??
         REFERENCE_PHASE_COLORS[prev.length % REFERENCE_PHASE_COLORS.length];
-      return [...prev, { ...phase, color }];
+      return [...prev, { ...phase, color, latticeShiftPct: 0 }];
     });
   };
 
@@ -501,6 +810,12 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const handleUpdateCodPhaseScale = (id: string, scale: number) => {
     setLoadedRefPhases((prev) =>
       prev.map((p) => (p.id === id ? { ...p, scale } : p))
+    );
+  };
+
+  const handleUpdateCodPhaseShift = (id: string, latticeShiftPct: number) => {
+    setLoadedRefPhases((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, latticeShiftPct } : p))
     );
   };
 
@@ -535,7 +850,6 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       setCrystalSystem(inferredSys);
     }
 
-    // If W-H table is currently empty, auto-populate from detected peaks first so Index W-H always works in one click
     let baseEntries = whPeaks;
     if (baseEntries.length === 0 && detectedPeaks.length > 0) {
       const built: WhPeakEntry[] = [];
@@ -590,6 +904,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         presetId: preset.id,
         uploaded: null,
         points: preset.points,
+        visible: true,
+        color: SERIES_COLORS[0],
       },
       ...prev.slice(1),
     ]);
@@ -616,6 +932,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         presetId: null,
         uploaded,
         points: uploaded.points,
+        visible: true,
+        color: SERIES_COLORS[0],
       },
       ...prev.slice(1),
     ]);
@@ -634,39 +952,71 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   };
 
   const handleAddComparisonPreset = (presetId: string) => {
-    if (datasets.length >= 3) return;
+    if (datasets.length >= MAX_COMPARISON_DATASETS) return;
     const preset = XRD_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
+    const nextColor = SERIES_COLORS[datasets.length % SERIES_COLORS.length];
     setDatasets((prev) => [
       ...prev,
       {
-        id: `slot-${Date.now()}`,
+        id: `slot-${Date.now()}-${prev.length}`,
         label: preset.shortName,
         presetId: preset.id,
         uploaded: null,
         points: preset.points,
+        visible: true,
+        color: nextColor,
+        normMode: 'raw',
       },
     ]);
-    if (verticalOffset === 0) setVerticalOffset(35);
+    if (verticalOffset === 0) {
+      setXrdState((p) => ({ ...p, verticalOffset: 45, compareDisplayMode: 'waterfall' }));
+    }
   };
 
   const handleUploadComparison = (uploaded: UploadedDataset) => {
-    if (datasets.length >= 3) return;
+    if (datasets.length >= MAX_COMPARISON_DATASETS) return;
+    const nextColor = SERIES_COLORS[datasets.length % SERIES_COLORS.length];
     setDatasets((prev) => [
       ...prev,
       {
-        id: `slot-${Date.now()}`,
+        id: `slot-${Date.now()}-${prev.length}`,
         label: uploaded.fileName.replace(/\.[^.]+$/, ''),
         presetId: null,
         uploaded,
         points: uploaded.points,
+        visible: true,
+        color: nextColor,
+        normMode: 'raw',
       },
     ]);
-    if (verticalOffset === 0) setVerticalOffset(35);
+    if (verticalOffset === 0) {
+      setXrdState((p) => ({ ...p, verticalOffset: 45, compareDisplayMode: 'waterfall' }));
+    }
   };
 
   const handleRemoveComparison = (id: string) => {
     setDatasets((prev) => prev.filter((d) => d.id !== id));
+  };
+
+  const handleToggleDatasetVisible = (id: string) => {
+    setDatasets((prev) =>
+      prev.map((d, idx) => (idx === 0 || d.id !== id ? d : { ...d, visible: d.visible === false }))
+    );
+  };
+
+  const handleUpdateDatasetLabel = (id: string, label: string) => {
+    setDatasets((prev) => prev.map((d) => (d.id === id ? { ...d, label } : d)));
+  };
+
+  const handleToggleDatasetNorm = (id: string) => {
+    setDatasets((prev) =>
+      prev.map((d, idx) =>
+        idx === 0 || d.id !== id
+          ? d
+          : { ...d, normMode: d.normMode === 'max100' ? 'raw' : 'max100' }
+      )
+    );
   };
 
   const handleAddWhPeak = () => {
@@ -687,6 +1037,22 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const { showToast } = useToast();
   const { registerModuleDropHandler } = useFileImport();
 
+  const handleCalibrateToStandard = (targetTwoTheta: number, standardName: string) => {
+    if (!peakAnalysis.valid) {
+      showToast({ message: 'Fit a valid reference peak first to auto-calibrate Δ2θ.' });
+      return;
+    }
+    const delta = targetTwoTheta - peakAnalysis.twoTheta0;
+    const nextOffset = Math.max(-2, Math.min(2, Number((zeroOffsetDeg + delta).toFixed(4))));
+    setZeroOffsetDeg(nextOffset);
+    setShowCalibratePopover(false);
+    showToast({
+      message: `Calibrated to ${standardName} (${targetTwoTheta.toFixed(3)}°): Δ2θ_cal = ${
+        nextOffset >= 0 ? '+' : ''
+      }${nextOffset.toFixed(3)}°`,
+    });
+  };
+
   const handleUploadSupportScan = (uploaded: UploadedDataset) => {
     const label = uploaded.fileName.replace(/\.[^.]+$/, '');
     updateSupportSub({
@@ -705,18 +1071,71 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       derivedSub.originalPoints,
       derivedSub.preparedSupportPoints,
       {
+        preNormMode: supportSub.preNormMode ?? 'none',
+        alignmentModel: supportSub.alignmentModel ?? 'rigid',
+        fitLinearDrift: Boolean(supportSub.fitLinearDrift),
+        widthBlurSigma: supportSub.widthBlurSigma ?? 0,
         anchorWindow: supportSub.useAnchorWindow
           ? [supportSub.anchorMin, supportSub.anchorMax]
           : null,
+        rangeWindow: supportSub.rangeOnlyEnabled
+          ? [supportSub.subRangeMin, supportSub.subRangeMax]
+          : null,
+        exclusionZones: supportSub.exclusionZones ?? [],
         clampNegative: supportSub.clampNegative,
       }
     );
     const nextScale = Math.max(0, Math.min(2, Number(fit.scale.toFixed(3))));
     const nextShift = Math.max(-0.5, Math.min(0.5, Number(fit.shift.toFixed(3))));
-    updateSupportSub({ scale: nextScale, shiftDeg: nextShift });
-    showToast({
-      message: `Auto-fit d-XRD: k = ${formatFixed(nextScale, 3)}, Δ2θ = ${formatFixed(nextShift, 3)}°`,
+    updateSupportSub({
+      scale: nextScale,
+      shiftDeg: nextShift,
+      displacementS: Number(fit.displacementS.toFixed(4)),
+      strainEps: Number(fit.strainEps.toFixed(5)),
+      driftB0: Number(fit.driftB0.toFixed(4)),
+      driftB1: Number(fit.driftB1.toFixed(5)),
     });
+    showToast({
+      message: `Auto-fit d-XRD: k = ${formatFixed(nextScale, 3)}, Δ2θ = ${formatFixed(nextShift, 3)}°${
+        supportSub.alignmentModel === 'displacement-strain'
+          ? `, s = ${fit.displacementS.toFixed(3)}°`
+          : ''
+      }`,
+    });
+  };
+
+  const handleAddExclusionZone = (zone?: SupportExclusionZone) => {
+    updateSupportSub((prev) => {
+      const existing = prev.exclusionZones ?? [];
+      if (existing.length >= 3) return prev;
+      const newZone: SupportExclusionZone = zone ?? {
+        id: `zone-${Date.now()}`,
+        label: `Mask ${existing.length + 1}`,
+        min: Math.max(dataBounds.minX, Number((peakMin - 1).toFixed(1))),
+        max: Math.min(dataBounds.maxX, Number((peakMax + 1).toFixed(1))),
+      };
+      // Avoid duplicate metal preset if already present
+      if (zone && existing.some((z) => Math.abs(z.min - zone.min) < 0.2 && Math.abs(z.max - zone.max) < 0.2)) {
+        return prev;
+      }
+      return { ...prev, exclusionZones: [...existing, { ...newZone, id: `zone-${Date.now()}-${existing.length}` }] };
+    });
+  };
+
+  const handleUpdateExclusionZone = (id: string, field: 'min' | 'max', value: number) => {
+    updateSupportSub((prev) => ({
+      ...prev,
+      exclusionZones: (prev.exclusionZones ?? []).map((z) =>
+        z.id === id ? { ...z, [field]: value } : z
+      ),
+    }));
+  };
+
+  const handleRemoveExclusionZone = (id: string) => {
+    updateSupportSub((prev) => ({
+      ...prev,
+      exclusionZones: (prev.exclusionZones ?? []).filter((z) => z.id !== id),
+    }));
   };
 
   const handleUploadPrimaryRef = React.useRef(handleUploadPrimary);
@@ -787,6 +1206,62 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     );
   };
 
+  const handleCopyDeconvCsv = () => {
+    if (!deconvolution?.valid) return;
+    const headers = ['Peak', 'two_theta_deg', 'd_A', 'height', 'fwhm_deg', 'beta_int_deg', 'area', 'area_pct', 'D_nm'];
+    const rows = deconvolution.components.map((c) => [
+      `Peak ${c.index}`,
+      c.twoTheta0.toFixed(4),
+      c.dSpacing.toFixed(5),
+      c.amplitude.toFixed(2),
+      c.fwhmObs.toFixed(4),
+      c.integralBreadthDeg.toFixed(4),
+      c.area.toFixed(2),
+      c.areaPct.toFixed(2),
+      c.scherrerSizeNm !== null ? c.scherrerSizeNm.toFixed(2) : '',
+    ]);
+    const csvText = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(csvText).catch(() => {});
+    }
+    setDeconvCopied(true);
+    setTimeout(() => setDeconvCopied(false), 1800);
+    showToast({ message: 'Copied deconvolution table CSV to clipboard' });
+  };
+
+  const handleExportDeconvCsv = () => {
+    if (!deconvolution?.valid) return;
+    const lines: string[] = [
+      '# Module: XRD Multi-Peak Deconvolution',
+      `# Dataset: ${primarySlot.label}`,
+      `# Profile Model: ${profileModel}`,
+      `# Fit Window (deg): ${peakMin.toFixed(2)} - ${peakMax.toFixed(2)}`,
+      `# R^2: ${deconvolution.fitRSquared.toFixed(5)}`,
+      `# R_wp (%): ${deconvolution.rWpPct.toFixed(2)}`,
+      'peak,two_theta_deg,d_A,height,fwhm_deg,beta_int_deg,area,area_pct,scherrer_D_nm',
+      ...deconvolution.components.map((c) =>
+        [
+          `Peak ${c.index}`,
+          c.twoTheta0.toFixed(4),
+          c.dSpacing.toFixed(5),
+          c.amplitude.toFixed(2),
+          c.fwhmObs.toFixed(4),
+          c.integralBreadthDeg.toFixed(4),
+          c.area.toFixed(2),
+          c.areaPct.toFixed(2),
+          c.scherrerSizeNm !== null ? c.scherrerSizeNm.toFixed(2) : '',
+        ].join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `phaselab_xrd_${sanitizeFilename(primarySlot.label)}_deconvolution.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const kpiItems: KpiItem[] = [
     {
       label: 'Peak Center (2θ₀)',
@@ -794,9 +1269,9 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       unit: '°',
       detail:
         deconvPeakCount > 1 && deconvolution?.valid
-          ? `${deconvPeakCount}-Pk R² = ${display.deconvR2}`
+          ? `R² ${display.deconvR2} · R_wp ${display.fitRWp}%`
           : peakAnalysis.valid
-          ? `Fit R² = ${display.fitR2}`
+          ? `R² ${display.fitR2} · R_wp ${display.fitRWp}%`
           : undefined,
       tone: 'accent',
     },
@@ -812,14 +1287,16 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       unit: '°',
       detail:
         peakAnalysis.fwhmCorr !== null
-          ? `β_corr = ${display.fwhmCorr}°`
-          : `β_inst = ${formatFixed(betaInst, 2)}°`,
+          ? `β_c ${display.fwhmCorr}° · β_int ${display.integralBreadth}°`
+          : `β_int ${display.integralBreadth}°`,
     },
     {
       label: 'Scherrer Size (D)',
       value: display.scherrerSize,
       unit: 'nm',
-      detail: `K = ${formatFixed(shapeFactorK, 2)} · ${corrMode === 'gaussian' ? 'Gauss' : 'Linear'}`,
+      detail: `K=${formatFixed(shapeFactorK, 2)} · ${
+        scherrerBroadeningInput === 'integral-breadth' ? 'β_int' : 'FWHM'
+      } · ${corrMode === 'gaussian' ? 'Gauss' : 'Lin'}`,
       tone: peakAnalysis.scherrerSizeNm !== null ? 'good' : 'warn',
     },
     {
@@ -837,10 +1314,14 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       ['Module', 'XRD Powder Diffraction'],
       ['Primary Pattern', primarySlot.label],
       ['Active Wavelength', `${activeRadLabel}`],
+      ['Display X-Axis', xAxisMode],
+      ['Display Y-Scale', yScaleMode],
+      ['Crop Range (2theta deg)', cropEnabled ? `${cropMin.toFixed(2)} - ${cropMax.toFixed(2)}` : 'Full Range'],
+      ['Zero-Offset Calibration (deg)', `${zeroOffsetDeg.toFixed(4)}`],
       ['Savitzky-Golay Smoothing', sgWindow === 0 ? 'None' : `${sgWindow}-pt quadratic`],
       ['Rachinger K-alpha2 Stripping', stripKAlpha2 ? 'Enabled' : 'Disabled'],
       ['Baseline Subtraction', baselineMode],
-      ['Normalized (0-1)', normalize ? 'Yes' : 'No'],
+      ['Intensity Normalization', effectiveNormMode],
       ...(isDxrd
         ? ([
             [
@@ -849,6 +1330,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 ? `Active — Simulated CIF (Exploratory): ${derivedSub.sourceLabel}`
                 : `Active — Bare Support Scan: ${derivedSub.sourceLabel}`,
             ],
+            ['Support Pre-Normalization', derivedSub.preNormMode],
+            ['Support Alignment Model', derivedSub.alignmentModel],
             ['Support Scale Factor (k)', derivedSub.scale.toFixed(4)],
             ['Support 2theta Shift (deg)', derivedSub.shiftDeg.toFixed(4)],
             ['Clamp Negative Values', supportSub.clampNegative ? 'Yes' : 'No'],
@@ -856,15 +1339,18 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         : []),
       ['Crystallinity Index (%)', crystallinity.valid ? crystallinity.ciPct.toFixed(2) : 'N/A'],
       ['Peak Window (2theta deg)', `${peakMin.toFixed(2)} - ${peakMax.toFixed(2)}`],
+      ['Peak Profile Model', profileModel],
       ['Peak Center 2theta_0 (deg)', peakAnalysis.valid ? peakAnalysis.twoTheta0.toFixed(4) : 'N/A'],
       ['d-Spacing (A)', peakAnalysis.valid ? peakAnalysis.dSpacing.toFixed(5) : 'N/A'],
       ['FWHM Observed (deg)', peakAnalysis.valid ? peakAnalysis.fwhmObs.toFixed(4) : 'N/A'],
+      ['Integral Breadth beta_int (deg)', peakAnalysis.valid ? peakAnalysis.integralBreadthDeg.toFixed(4) : 'N/A'],
       ['FWHM Corrected (deg)', peakAnalysis.fwhmCorr !== null ? peakAnalysis.fwhmCorr.toFixed(4) : 'N/A'],
       [
         'Scherrer Crystallite Size D (nm)',
         peakAnalysis.scherrerSizeNm !== null ? peakAnalysis.scherrerSizeNm.toFixed(2) : 'N/A',
       ],
       ['Profile Fit R^2', peakAnalysis.valid ? peakAnalysis.fitRSquared.toFixed(5) : 'N/A'],
+      ['Profile Fit R_wp (%)', peakAnalysis.valid ? peakAnalysis.rWpPct.toFixed(2) : 'N/A'],
     ];
 
     if (isDxrd) {
@@ -890,15 +1376,22 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   }, [
     primarySlot.label,
     activeRadLabel,
+    xAxisMode,
+    yScaleMode,
+    cropEnabled,
+    cropMin,
+    cropMax,
+    zeroOffsetDeg,
     sgWindow,
     stripKAlpha2,
     baselineMode,
-    normalize,
+    effectiveNormMode,
     derivedSub,
     supportSub.clampNegative,
     crystallinity,
     peakMin,
     peakMax,
+    profileModel,
     peakAnalysis,
     primaryPts,
   ]);
@@ -954,7 +1447,12 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
   const analyzeInspector = (
     <>
-      <InspectorAccordion title="Radiation & Preprocessing" defaultOpen>
+      <InspectorAccordion
+        title="Radiation & Preprocessing"
+        defaultOpen
+        open={radPrepOpen}
+        onOpenChange={setRadPrepOpen}
+      >
         <div className="space-y-2">
           <div>
             <span className="block text-[11px] text-[#575753] mb-1">Source Wavelength (λ₁)</span>
@@ -970,7 +1468,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             />
           </div>
 
-          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+          <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
             <span>Convert 2θ via Bragg&apos;s Law</span>
             <input
               type="checkbox"
@@ -998,6 +1496,146 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             </div>
           )}
 
+          {/* Active 2θ Crop Range */}
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
+              <span>Active 2θ Crop Range</span>
+              <input
+                type="checkbox"
+                data-testid="xrd-crop-toggle"
+                checked={cropEnabled}
+                onChange={(e) => setCropEnabled(e.target.checked)}
+                className="w-3.5 h-3.5"
+              />
+            </label>
+            {cropEnabled && (
+              <div className="space-y-1.5 pl-2 border-l border-[var(--border-hairline)]">
+                <RangeControl
+                  label="Crop Window"
+                  unit="°"
+                  minLimit={fullRawBounds.minX}
+                  maxLimit={fullRawBounds.maxX}
+                  minValue={cropMin}
+                  maxValue={cropMax}
+                  step={0.5}
+                  decimals={1}
+                  onChange={setCropRange}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCropRange(fullRawBounds.minX, fullRawBounds.maxX);
+                    setCropEnabled(false);
+                  }}
+                  className="inline-flex items-center gap-1 h-6 px-2 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  <span>Reset Full Range</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Zero-Offset Calibration (Δ2θ_cal) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="xrd-zero-offset" className="text-[11px] text-[#575753]">
+                Zero-Offset (Δ2θ_cal)
+              </label>
+              <button
+                type="button"
+                data-testid="xrd-calibrate-btn"
+                onClick={() => setShowCalibratePopover((prev) => !prev)}
+                className="inline-flex items-center gap-1 h-6 px-2 text-[10.5px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+              >
+                <Crosshair className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />
+                <span>Align Std</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <NumberField
+                id="xrd-zero-offset"
+                ariaLabel="Zero-offset calibration in degrees"
+                value={Number(zeroOffsetDeg.toFixed(3))}
+                min={-2.0}
+                max={2.0}
+                step={0.005}
+                unit="°"
+                widthClass="flex-1"
+                onChange={setZeroOffsetDeg}
+              />
+              {Math.abs(zeroOffsetDeg) > 1e-6 && (
+                <button
+                  type="button"
+                  onClick={() => setZeroOffsetDeg(0)}
+                  aria-label="Reset zero-offset to 0 degrees"
+                  className="h-7 px-2 text-[11px] font-mono text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+                >
+                  0°
+                </button>
+              )}
+            </div>
+
+            {showCalibratePopover && (
+              <div
+                data-testid="xrd-calibrate-popover"
+                className="p-2 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] space-y-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                    Align Fitted Peak ({display.twoTheta0}°)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalibratePopover(false)}
+                    aria-label="Close calibration standards"
+                    className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-1">
+                  {XRD_CALIBRATION_STANDARDS.map((std) => {
+                    const targetTt = getStandardTwoThetaForLambda(std, activeLambda);
+                    if (targetTt === null) return null;
+                    return (
+                      <button
+                        key={std.id}
+                        type="button"
+                        onClick={() => handleCalibrateToStandard(targetTt, std.label)}
+                        className="flex items-center justify-between h-6 px-2 text-[11px] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] text-[var(--ink-primary)]"
+                      >
+                        <span className="font-medium">{std.label}</span>
+                        <span className="font-mono text-[10.5px] text-[var(--ink-secondary)] tabular-nums">
+                          {targetTt.toFixed(3)}°
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1 pt-0.5">
+                  <NumberField
+                    ariaLabel="Custom calibration standard 2-theta in degrees"
+                    value={customStdTwoTheta}
+                    min={5}
+                    max={140}
+                    step={0.01}
+                    unit="°"
+                    widthClass="flex-1"
+                    onChange={setCustomStdTwoTheta}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCalibrateToStandard(customStdTwoTheta, 'Custom Std')}
+                    className="h-7 px-2 text-[11px] font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] rounded-[var(--radius-control)]"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div>
             <span className="block text-[11px] text-[#575753] mb-1">
               Savitzky-Golay Smoothing (Quadratic)
@@ -1015,7 +1653,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             />
           </div>
 
-          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+          <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
             <span>Strip K-alpha2 doublet</span>
             <input
               type="checkbox"
@@ -1025,20 +1663,86 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             />
           </label>
 
-          <div>
-            <span className="block text-[11px] text-[#575753] mb-1">Baseline Subtraction</span>
-            <SegmentedControl
-              ariaLabel="Baseline subtraction mode"
+          {/* Background Removal */}
+          <div className="space-y-1.5">
+            <label htmlFor="xrd-baseline-mode" className="block text-[11px] text-[#575753]">
+              Background Removal
+            </label>
+            <select
+              id="xrd-baseline-mode"
+              data-testid="xrd-baseline-mode"
+              aria-label="Background removal mode"
               value={baselineMode}
-              onChange={setBaselineMode}
-              options={[
-                { value: 'none', label: 'None' },
-                { value: 'piecewise-linear', label: 'Piecewise Linear' },
-              ]}
-            />
+              onChange={(e) => setBaselineMode(e.target.value as XrdBaselineMode)}
+              className="w-full h-7 px-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
+            >
+              <option value="none">None</option>
+              <option value="piecewise-linear">Piecewise Linear</option>
+              <option value="snip">SNIP (Amorphous Halo)</option>
+              <option value="anchor-spline">Anchor Spline (PCHIP)</option>
+            </select>
+
+            {baselineMode === 'snip' && (
+              <NumericSlider
+                id="xrd-snip-window"
+                label="SNIP Window (m)"
+                value={snipWindow}
+                min={8}
+                max={60}
+                step={2}
+                decimals={0}
+                onChange={setSnipWindow}
+              />
+            )}
+
+            {baselineMode === 'anchor-spline' && (
+              <NumericSlider
+                id="xrd-spline-anchors"
+                label="Spline Anchors"
+                value={splineAnchors}
+                min={6}
+                max={16}
+                step={1}
+                decimals={0}
+                onChange={setSplineAnchors}
+              />
+            )}
+
+            {baselineMode !== 'none' && (
+              <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
+                <span>Show Fitted Baseline</span>
+                <input
+                  type="checkbox"
+                  data-testid="xrd-show-baseline-toggle"
+                  checked={showFittedBaseline}
+                  onChange={(e) => setShowFittedBaseline(e.target.checked)}
+                  className="w-3.5 h-3.5"
+                />
+              </label>
+            )}
           </div>
 
-          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+          {/* Intensity Normalization */}
+          <div>
+            <label htmlFor="xrd-norm-mode" className="block text-[11px] text-[#575753] mb-1">
+              Intensity Normalization
+            </label>
+            <select
+              id="xrd-norm-mode"
+              data-testid="xrd-norm-mode"
+              aria-label="Intensity normalization mode"
+              value={effectiveNormMode}
+              onChange={(e) => setNormalizationMode(e.target.value as XrdNormalizationMode)}
+              className="w-full h-7 px-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
+            >
+              <option value="none">None (Raw Counts)</option>
+              <option value="max100">Max = 100 (%)</option>
+              <option value="minmax01">Min–Max (0–1)</option>
+              <option value="area1">Total Area = 1</option>
+            </select>
+          </div>
+
+          <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
             <span>Reference (hkl) Stick Overlay</span>
             <input
               type="checkbox"
@@ -1049,7 +1753,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             />
           </label>
 
-          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
+          <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[#141413] cursor-pointer">
             <span>Show Amorphous Halo (CI)</span>
             <input
               type="checkbox"
@@ -1065,6 +1769,13 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         title="Support Subtraction"
         storageKey="xrd_support_subtraction_dxrd"
         defaultOpen={false}
+        open={dxrdOpen}
+        onOpenChange={(nextOpen) => {
+          setDxrdOpen(nextOpen);
+          if (nextOpen && radPrepOpen) {
+            setRadPrepOpen(false);
+          }
+        }}
         meta={
           derivedSub.active && derivedSub.ready ? (
             <span
@@ -1084,7 +1795,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         }
       >
         <div className="space-y-2.5">
-          <label className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--ink-primary)] cursor-pointer">
+          <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs font-medium text-[var(--ink-primary)] cursor-pointer">
             <span>Subtract Support (d-XRD)</span>
             <input
               type="checkbox"
@@ -1104,7 +1815,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               value={supportSub.sourceMode}
               onChange={(mode) => updateSupportSub({ sourceMode: mode })}
               options={[
-                { value: 'scan', label: 'Upload Scan' },
+                { value: 'scan', label: 'Measured Scan' },
                 { value: 'cif', label: 'COD / .cif Sim' },
               ]}
             />
@@ -1164,7 +1875,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                         uploadedPoints: [],
                       })
                     }
-                    className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                     aria-label="Clear uploaded bare-support scan"
                   >
                     <X className="w-3 h-3" aria-hidden="true" />
@@ -1278,6 +1989,46 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             </div>
           )}
 
+          {/* View Mode & Pre-Normalization */}
+          <div className="grid grid-cols-1 gap-2">
+            <div>
+              <span className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                Display View Mode
+              </span>
+              <SegmentedControl<SupportViewMode>
+                ariaLabel="Difference XRD display view mode"
+                value={supportSub.viewMode ?? 'overlay'}
+                onChange={(mode) => updateSupportSub({ viewMode: mode })}
+                options={[
+                  { value: 'overlay', label: 'Overlay' },
+                  { value: 'split', label: 'Split Stack' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="xrd-dxrd-prenorm"
+                className="block text-[11px] text-[var(--ink-secondary)] mb-1"
+              >
+                Pre-Normalization
+              </label>
+              <select
+                id="xrd-dxrd-prenorm"
+                data-testid="xrd-dxrd-prenorm"
+                aria-label="Support pre-normalization mode"
+                value={supportSub.preNormMode ?? 'none'}
+                onChange={(e) => updateSupportSub({ preNormMode: e.target.value as SupportPreNormMode })}
+                className="w-full h-7 px-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
+              >
+                <option value="none">None (Raw Counts)</option>
+                <option value="max100">Max = 100</option>
+                <option value="area1">Total Area = 1</option>
+                <option value="anchorMax">Anchor-Region Max</option>
+              </select>
+            </div>
+          </div>
+
           <button
             type="button"
             data-testid="xrd-dxrd-autofit"
@@ -1286,33 +2037,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors"
           >
             <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Auto-Fit k &amp; Δ2θ</span>
+            <span>
+              Auto-Fit k &amp; {supportSub.alignmentModel === 'displacement-strain' ? 'Alignment' : 'Δ2θ'}
+            </span>
           </button>
-
-          <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
-            <span>Anchor Window (Support-Only Region)</span>
-            <input
-              type="checkbox"
-              data-testid="xrd-dxrd-anchor-toggle"
-              checked={supportSub.useAnchorWindow}
-              onChange={(e) => updateSupportSub({ useAnchorWindow: e.target.checked })}
-              className="w-3.5 h-3.5"
-            />
-          </label>
-
-          {supportSub.useAnchorWindow && (
-            <RangeControl
-              label="Anchor Window"
-              unit="°"
-              minLimit={dataBounds.minX}
-              maxLimit={dataBounds.maxX}
-              minValue={supportSub.anchorMin}
-              maxValue={supportSub.anchorMax}
-              step={0.1}
-              decimals={2}
-              onChange={(lo, hi) => updateSupportSub({ anchorMin: lo, anchorMax: hi })}
-            />
-          )}
 
           <NumericSlider
             id="xrd-dxrd-scale"
@@ -1337,19 +2065,21 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             onChange={(v) => updateSupportSub({ shiftDeg: v })}
           />
 
-          <div className="space-y-1.5 pt-0.5">
-            <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
-              <span>Show Original &amp; Support Overlay</span>
-              <input
-                type="checkbox"
-                data-testid="xrd-dxrd-overlay-toggle"
-                checked={supportSub.showOverlay}
-                onChange={(e) => updateSupportSub({ showOverlay: e.target.checked })}
-                className="w-3.5 h-3.5"
-              />
-            </label>
+          <div className="space-y-1 pt-0.5">
+            {(supportSub.viewMode ?? 'overlay') === 'overlay' && (
+              <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+                <span>Show Original &amp; Support Overlay</span>
+                <input
+                  type="checkbox"
+                  data-testid="xrd-dxrd-overlay-toggle"
+                  checked={supportSub.showOverlay}
+                  onChange={(e) => updateSupportSub({ showOverlay: e.target.checked })}
+                  className="w-3.5 h-3.5"
+                />
+              </label>
+            )}
 
-            <label className="flex items-center justify-between gap-2 text-xs text-[var(--ink-primary)] cursor-pointer">
+            <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
               <span>Clamp Negative Values</span>
               <input
                 type="checkbox"
@@ -1361,10 +2091,200 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             </label>
           </div>
 
+          {/* Collapsible Advanced Alignment & Masking Sub-Drawer */}
+          <div className="border border-[var(--border-hairline)] rounded-[var(--radius-control)] bg-[var(--bg-canvas)] overflow-hidden">
+            <button
+              type="button"
+              data-testid="xrd-dxrd-advanced-toggle"
+              aria-expanded={showAdvancedDxrd}
+              onClick={() => setShowAdvancedDxrd((prev) => !prev)}
+              className="w-full min-h-[28px] px-2.5 py-1 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-subtle)]"
+            >
+              <span className="inline-flex items-center gap-1">
+                {showAdvancedDxrd ? (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Advanced Alignment &amp; Masking</span>
+              </span>
+              {((supportSub.exclusionZones?.length ?? 0) > 0 ||
+                supportSub.alignmentModel === 'displacement-strain' ||
+                supportSub.fitLinearDrift ||
+                supportSub.rangeOnlyEnabled ||
+                (supportSub.widthBlurSigma ?? 0) > 0) && (
+                <span className="font-mono text-[10px] text-[var(--ink-primary)]">Active</span>
+              )}
+            </button>
+
+            {showAdvancedDxrd && (
+              <div className="p-2.5 space-y-2.5 border-t border-[var(--border-hairline)]">
+                <div>
+                  <span className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    Alignment Model
+                  </span>
+                  <SegmentedControl<SupportAlignmentModel>
+                    ariaLabel="Support alignment model"
+                    value={supportSub.alignmentModel ?? 'rigid'}
+                    onChange={(mode) => updateSupportSub({ alignmentModel: mode })}
+                    options={[
+                      { value: 'rigid', label: 'Rigid Δ2θ₀' },
+                      { value: 'displacement-strain', label: 'Displ. + Strain' },
+                    ]}
+                  />
+                  {supportSub.alignmentModel === 'displacement-strain' && (
+                    <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-[var(--ink-secondary)] tabular-nums">
+                      <span>s·cosθ: {(supportSub.displacementS ?? 0).toFixed(3)}°</span>
+                      <span>ε·tanθ: {((supportSub.strainEps ?? 0) * 100).toFixed(2)}%</span>
+                    </div>
+                  )}
+                </div>
+
+                <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+                  <span>Linear Background Drift (+ b₀ + b₁·2θ)</span>
+                  <input
+                    type="checkbox"
+                    data-testid="xrd-dxrd-drift-toggle"
+                    checked={Boolean(supportSub.fitLinearDrift)}
+                    onChange={(e) => updateSupportSub({ fitLinearDrift: e.target.checked })}
+                    className="w-3.5 h-3.5"
+                  />
+                </label>
+
+                <NumericSlider
+                  id="xrd-dxrd-blur"
+                  label="Width-Match Blur (σ)"
+                  value={supportSub.widthBlurSigma ?? 0}
+                  min={0}
+                  max={0.2}
+                  step={0.005}
+                  unit="°"
+                  decimals={3}
+                  onChange={(v) => updateSupportSub({ widthBlurSigma: v })}
+                />
+
+                <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+                  <span>Range-Only Subtraction</span>
+                  <input
+                    type="checkbox"
+                    data-testid="xrd-dxrd-rangeonly-toggle"
+                    checked={Boolean(supportSub.rangeOnlyEnabled)}
+                    onChange={(e) => updateSupportSub({ rangeOnlyEnabled: e.target.checked })}
+                    className="w-3.5 h-3.5"
+                  />
+                </label>
+
+                {supportSub.rangeOnlyEnabled && (
+                  <RangeControl
+                    label="Subtract Range"
+                    unit="°"
+                    minLimit={dataBounds.minX}
+                    maxLimit={dataBounds.maxX}
+                    minValue={supportSub.subRangeMin ?? 15}
+                    maxValue={supportSub.subRangeMax ?? 65}
+                    step={0.5}
+                    decimals={1}
+                    onChange={(lo, hi) => updateSupportSub({ subRangeMin: lo, subRangeMax: hi })}
+                  />
+                )}
+
+                <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+                  <span>Anchor Window (Support-Only)</span>
+                  <input
+                    type="checkbox"
+                    data-testid="xrd-dxrd-anchor-toggle"
+                    checked={supportSub.useAnchorWindow}
+                    onChange={(e) => updateSupportSub({ useAnchorWindow: e.target.checked })}
+                    className="w-3.5 h-3.5"
+                  />
+                </label>
+
+                {supportSub.useAnchorWindow && (
+                  <RangeControl
+                    label="Anchor Window"
+                    unit="°"
+                    minLimit={dataBounds.minX}
+                    maxLimit={dataBounds.maxX}
+                    minValue={supportSub.anchorMin}
+                    maxValue={supportSub.anchorMax}
+                    step={0.1}
+                    decimals={2}
+                    onChange={(lo, hi) => updateSupportSub({ anchorMin: lo, anchorMax: hi })}
+                  />
+                )}
+
+                {/* Active-Phase Exclusion Zones */}
+                <div className="space-y-1.5 pt-1 border-t border-[var(--border-hairline)]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11px] text-[var(--ink-secondary)]">
+                      Exclusion Zones ({supportSub.exclusionZones?.length ?? 0}/3)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={(supportSub.exclusionZones?.length ?? 0) >= 3}
+                      onClick={() => handleAddExclusionZone()}
+                      className="h-6 px-2 text-[10.5px] font-medium text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] disabled:opacity-45 rounded-[var(--radius-control)]"
+                    >
+                      + Add Zone
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="xrd-dxrd-preset-metal-mask"
+                    disabled={(supportSub.exclusionZones?.length ?? 0) >= 3}
+                    onClick={() => handleAddExclusionZone(PRESET_METAL_EXCLUSION_ZONE)}
+                    className="w-full h-6 px-2 text-[10.5px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] bg-[var(--bg-subtle)] hover:bg-[var(--bg-hover)] border border-[var(--border-hairline)] disabled:opacity-45 rounded-[var(--radius-control)] text-left truncate"
+                  >
+                    + Exclude Pt/Cu/Ni Active Region (38–52°)
+                  </button>
+
+                  {(supportSub.exclusionZones ?? []).map((zone) => (
+                    <div
+                      key={zone.id}
+                      className="flex items-center gap-1 text-[11px] bg-[var(--bg-subtle)] px-1.5 py-1 rounded-[var(--radius-control)] border border-[var(--border-hairline)]"
+                    >
+                      <input
+                        type="number"
+                        aria-label={`Exclusion zone ${zone.label} minimum 2-theta`}
+                        value={zone.min}
+                        step={0.5}
+                        onChange={(e) =>
+                          handleUpdateExclusionZone(zone.id, 'min', Number(e.target.value))
+                        }
+                        className="w-14 h-6 px-1 font-mono text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded text-right tabular-nums"
+                      />
+                      <span className="text-[var(--ink-muted)]">–</span>
+                      <input
+                        type="number"
+                        aria-label={`Exclusion zone ${zone.label} maximum 2-theta`}
+                        value={zone.max}
+                        step={0.5}
+                        onChange={(e) =>
+                          handleUpdateExclusionZone(zone.id, 'max', Number(e.target.value))
+                        }
+                        className="w-14 h-6 px-1 font-mono text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded text-right tabular-nums"
+                      />
+                      <span className="text-[10px] text-[var(--ink-muted)] flex-1 truncate">°</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveExclusionZone(zone.id)}
+                        aria-label={`Remove exclusion zone ${zone.label}`}
+                        className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-muted)] hover:text-[var(--status-error)]"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           {derivedSub.active && derivedSub.overSubtractionWarning && (
             <InlineNotice
               tone="warning"
-              title="Over-Subtraction"
+              title="Over-Subtraction / Alignment"
               message={derivedSub.overSubtractionWarning}
             />
           )}
@@ -1407,19 +2327,20 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
 
         <div>
           <span className="block text-[11px] text-[#575753] mb-1">Peak Profile Model</span>
-          <SegmentedControl
+          <SegmentedControl<XrdPeakProfileModel>
             ariaLabel="Peak profile model"
             value={profileModel}
             onChange={setProfileModel}
             options={[
-              { value: 'gaussian', label: 'Gaussian' },
-              { value: 'lorentzian', label: 'Lorentzian' },
+              { value: 'gaussian', label: 'Gauss' },
+              { value: 'lorentzian', label: 'Lorentz' },
               { value: 'pseudo-voigt', label: 'P-Voigt' },
+              { value: 'split-pseudo-voigt', label: 'Split PV' },
             ]}
           />
         </div>
 
-        {profileModel === 'pseudo-voigt' && (
+        {(profileModel === 'pseudo-voigt' || profileModel === 'split-pseudo-voigt') && (
           <NumericSlider
             id="xrd-eta"
             label="Lorentzian Mixing (η)"
@@ -1431,6 +2352,40 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             onChange={setEta}
           />
         )}
+
+        {profileModel === 'split-pseudo-voigt' &&
+          peakAnalysis.valid &&
+          peakAnalysis.fwhmLeft !== undefined &&
+          peakAnalysis.fwhmRight !== undefined && (
+            <div
+              data-testid="xrd-split-pv-readout"
+              className="grid grid-cols-3 gap-1 px-2 py-1.5 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] font-mono text-[10.5px] tabular-nums"
+            >
+              <div>
+                <span className="block text-[9.5px] text-[var(--ink-muted)] font-sans">FWHM_L</span>
+                <span className="text-[var(--ink-primary)]">{peakAnalysis.fwhmLeft.toFixed(3)}°</span>
+              </div>
+              <div>
+                <span className="block text-[9.5px] text-[var(--ink-muted)] font-sans">FWHM_R</span>
+                <span className="text-[var(--ink-primary)]">{peakAnalysis.fwhmRight.toFixed(3)}°</span>
+              </div>
+              <div>
+                <span className="block text-[9.5px] text-[var(--ink-muted)] font-sans">Asym (L/R)</span>
+                <span className="text-[var(--ink-primary)]">{display.asymmetryIndex}</span>
+              </div>
+            </div>
+          )}
+
+        <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+          <span>Show Fit Residual Sub-Axis</span>
+          <input
+            type="checkbox"
+            data-testid="xrd-show-residual-toggle"
+            checked={showFitResidualSubAxis}
+            onChange={(e) => setShowFitResidualSubAxis(e.target.checked)}
+            className="w-3.5 h-3.5"
+          />
+        </label>
 
         <button
           type="button"
@@ -1478,6 +2433,19 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
             options={[
               { value: 'gaussian', label: 'Gaussian √(β²−βᵢ²)' },
               { value: 'linear', label: 'Linear (β−βᵢ)' },
+            ]}
+          />
+        </div>
+
+        <div>
+          <span className="block text-[11px] text-[#575753] mb-1">Scherrer Broadening Input</span>
+          <SegmentedControl<ScherrerBroadeningInput>
+            ariaLabel="Scherrer broadening input metric"
+            value={scherrerBroadeningInput}
+            onChange={setScherrerBroadeningInput}
+            options={[
+              { value: 'fwhm', label: 'FWHM (β)' },
+              { value: 'integral-breadth', label: 'Integral (β_int)' },
             ]}
           />
         </div>
@@ -1539,50 +2507,110 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         onAddPhase={handleAddCodPhase}
         onTogglePhaseVisible={handleToggleCodPhase}
         onUpdatePhaseScale={handleUpdateCodPhaseScale}
+        onUpdatePhaseShift={handleUpdateCodPhaseShift}
         onRemovePhase={handleRemoveCodPhase}
         onIndexWhWithPhase={handleIndexWhWithPhase}
       />
 
       <InspectorAccordion
-        title="Multi-Pattern Comparison"
+        title="Multi-Scan Waterfall Stack"
         defaultOpen
         meta={
           <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-            {datasets.length}/3
+            {datasets.length}/{MAX_COMPARISON_DATASETS}
           </span>
         }
       >
-        {datasets.length > 1 && (
-          <div className="space-y-1.5">
-            {datasets.slice(1).map((slot, i) => (
+        <div>
+          <span className="block text-[11px] text-[#575753] mb-1">Stack Display Mode</span>
+          <SegmentedControl<'overlay' | 'waterfall'>
+            ariaLabel="Multi-scan comparison display mode"
+            value={compareDisplayMode}
+            onChange={setCompareDisplayMode}
+            options={[
+              { value: 'overlay', label: 'Overlay' },
+              { value: 'waterfall', label: 'Waterfall Stack' },
+            ]}
+          />
+        </div>
+
+        <NumericSlider
+          id="xrd-offset"
+          label="Vertical Waterfall Offset"
+          value={verticalOffset}
+          min={0}
+          max={150}
+          step={5}
+          unit="%"
+          decimals={0}
+          onChange={setVerticalOffset}
+        />
+
+        <div className="space-y-1.5" data-testid="xrd-waterfall-scan-list">
+          {datasets.map((slot, idx) => {
+            const isPrimary = idx === 0;
+            const isVisible = isPrimary ? true : slot.visible !== false;
+            const dotColor = slot.color || SERIES_COLORS[idx % SERIES_COLORS.length];
+            return (
               <div
                 key={slot.id}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white border border-[#E4E4E0] rounded text-xs"
+                className="flex items-center gap-1.5 px-2 py-1 bg-[var(--bg-canvas)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] text-xs"
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-xs shrink-0"
-                    style={{ backgroundColor: SERIES_COLORS[(i + 1) % SERIES_COLORS.length] }}
-                  />
-                  <span className="truncate font-medium text-[#141413]">{slot.label}</span>
-                </div>
                 <button
                   type="button"
-                  onClick={() => handleRemoveComparison(slot.id)}
-                  aria-label={`Remove comparison dataset ${slot.label}`}
-                  className="text-[var(--ink-secondary)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
+                  disabled={isPrimary}
+                  onClick={() => handleToggleDatasetVisible(slot.id)}
+                  aria-label={`${isVisible ? 'Hide' : 'Show'} scan ${slot.label}`}
+                  title={isPrimary ? 'Primary scan is always visible' : isVisible ? 'Hide scan' : 'Show scan'}
+                  className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-35 rounded"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {isVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                 </button>
+                <span
+                  className="w-2.5 h-2.5 rounded-xs shrink-0"
+                  style={{ backgroundColor: dotColor }}
+                />
+                <input
+                  type="text"
+                  aria-label={`Label for scan ${idx + 1}`}
+                  value={slot.label}
+                  onChange={(e) => handleUpdateDatasetLabel(slot.id, e.target.value)}
+                  className="flex-1 min-w-0 h-6 px-1.5 text-[11px] font-medium text-[var(--ink-primary)] bg-transparent hover:bg-[var(--bg-subtle)] focus:bg-[var(--bg-canvas)] border border-transparent focus:border-[var(--border-control)] rounded focus:outline-none"
+                />
+                {!isPrimary && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDatasetNorm(slot.id)}
+                      title="Toggle per-scan normalization (Raw vs. Peak = 100%)"
+                      className={`h-6 px-1.5 text-[10px] font-mono rounded border transition-colors shrink-0 ${
+                        slot.normMode === 'max100'
+                          ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] border-[var(--cta-bg)]'
+                          : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-control)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      {slot.normMode === 'max100' ? '100%' : 'Raw'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveComparison(slot.id)}
+                      aria-label={`Remove comparison dataset ${slot.label}`}
+                      className="text-[var(--ink-secondary)] hover:text-[var(--status-error)] min-w-[24px] min-h-[24px] inline-flex items-center justify-center rounded-[var(--radius-control)]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </div>
 
-        {datasets.length < 3 && (
-          <div className="space-y-2">
+        {datasets.length < MAX_COMPARISON_DATASETS && (
+          <div className="space-y-2 pt-1">
             <select
               aria-label="Add comparison preset"
+              data-testid="xrd-add-comparison-preset"
               defaultValue=""
               onChange={(e) => {
                 if (e.target.value) {
@@ -1590,10 +2618,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   e.target.value = '';
                 }
               }}
-              className="w-full h-7 px-2 text-xs bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+              className="w-full h-7 px-2 text-xs bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
             >
               <option value="" disabled>
-                + Add comparison preset...
+                + Add scan preset (up to 8 extra)...
               </option>
               {XRD_PRESETS.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -1602,37 +2630,14 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               ))}
             </select>
             <DataUploader
-              label="Upload Comparison Pattern"
-              hint="Overlay up to 3 datasets"
+              label="Upload Comparison Scan"
+              hint="Stack up to 9 scans"
               moduleHint="xrd"
               onDataLoaded={handleUploadComparison}
               compact
             />
           </div>
         )}
-
-        <div className="space-y-2 pt-1">
-          <NumericSlider
-            id="xrd-offset"
-            label="Vertical Waterfall Offset"
-            value={verticalOffset}
-            min={0}
-            max={120}
-            step={5}
-            unit="%"
-            decimals={0}
-            onChange={setVerticalOffset}
-          />
-          <label className="flex items-center justify-between gap-2 text-xs text-[#141413] cursor-pointer">
-            <span>Normalize Intensity (0–1)</span>
-            <input
-              type="checkbox"
-              checked={normalize}
-              onChange={(e) => setNormalize(e.target.checked)}
-              className="w-3.5 h-3.5"
-            />
-          </label>
-        </div>
       </InspectorAccordion>
     </>
   );
@@ -1652,16 +2657,41 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                     Multi-Peak Deconvolution ({deconvPeakCount} Components)
                   </h3>
                   <p className="text-[11px] font-mono text-[var(--ink-secondary)]">
-                    Levenberg-Marquardt decomposition · [{peakMin.toFixed(2)}°, {peakMax.toFixed(2)}°]
+                    Levenberg-Marquardt ({profileModel}) · [{peakMin.toFixed(2)}°, {peakMax.toFixed(2)}°]
                   </p>
                 </div>
-                <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
-                  <span>
-                    R² = <strong className="text-[var(--ink-primary)]">{display.deconvR2}</strong>
-                  </span>
-                  <span>
-                    RMSE = <strong className="text-[var(--ink-primary)]">{formatFixed(deconvolution.rmseIntensity, 2)}</strong>
-                  </span>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <div className="flex items-center gap-2.5 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                    <span>
+                      R² = <strong className="text-[var(--ink-primary)]">{display.deconvR2}</strong>
+                    </span>
+                    <span>
+                      R_wp = <strong className="text-[var(--ink-primary)]">{formatFixed(deconvolution.rWpPct, 2)}%</strong>
+                    </span>
+                    <span>
+                      RMSE = <strong className="text-[var(--ink-primary)]">{formatFixed(deconvolution.rmseIntensity, 2)}</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleCopyDeconvCsv}
+                      data-testid="xrd-deconv-copy-csv"
+                      className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+                    >
+                      <Copy className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />
+                      <span>{deconvCopied ? 'Copied' : 'Copy CSV'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportDeconvCsv}
+                      data-testid="xrd-deconv-export-csv"
+                      className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)]"
+                    >
+                      <Download className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />
+                      <span>CSV</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1669,13 +2699,15 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[var(--border-hairline)] text-[10.5px] tracking-[0.02em] text-[var(--ink-secondary)] bg-[var(--bg-canvas)]">
-                      <th className="py-1.5 pl-4 pr-2 font-medium">Component</th>
+                      <th className="py-1.5 pl-4 pr-2 font-medium">Peak</th>
                       <th className="py-1.5 px-2 font-medium text-right">2θ₀ (°)</th>
                       <th className="py-1.5 px-2 font-medium text-right">d (Å)</th>
+                      <th className="py-1.5 px-2 font-medium text-right">Height</th>
                       <th className="py-1.5 px-2 font-medium text-right">FWHM (°)</th>
-                      <th className="py-1.5 px-2 font-medium text-right">η</th>
+                      <th className="py-1.5 px-2 font-medium text-right">β_int (°)</th>
                       <th className="py-1.5 px-2 font-medium text-right">Area</th>
-                      <th className="py-1.5 pl-2 pr-4 font-medium text-right">% Area</th>
+                      <th className="py-1.5 px-2 font-medium text-right">% Area</th>
+                      <th className="py-1.5 pl-2 pr-4 font-medium text-right">D (nm)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-hairline)] font-mono text-xs tabular-nums text-[var(--ink-primary)]">
@@ -1693,13 +2725,19 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                         </td>
                         <td className="py-1.5 px-2 text-right">{comp.twoTheta0.toFixed(3)}</td>
                         <td className="py-1.5 px-2 text-right">{comp.dSpacing.toFixed(4)}</td>
+                        <td className="py-1.5 px-2 text-right text-[var(--ink-secondary)]">
+                          {comp.amplitude.toFixed(1)}
+                        </td>
                         <td className="py-1.5 px-2 text-right">{comp.fwhmObs.toFixed(3)}</td>
                         <td className="py-1.5 px-2 text-right text-[var(--ink-secondary)]">
-                          {comp.eta.toFixed(2)}
+                          {comp.integralBreadthDeg.toFixed(3)}
                         </td>
                         <td className="py-1.5 px-2 text-right">{comp.area.toFixed(1)}</td>
-                        <td className="py-1.5 pl-2 pr-4 text-right font-semibold">
+                        <td className="py-1.5 px-2 text-right font-semibold">
                           {comp.areaPct.toFixed(1)}%
+                        </td>
+                        <td className="py-1.5 pl-2 pr-4 text-right">
+                          {comp.scherrerSizeNm !== null ? comp.scherrerSizeNm.toFixed(1) : '—'}
                         </td>
                       </tr>
                     ))}
@@ -1888,74 +2926,80 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     {
       id: 'wh',
       label: `Williamson-Hall (${whPeaks.length})`,
+      flush: true,
       content: (
-        <section data-testid="xrd-wh-section" className="space-y-3">
+        <section
+          data-testid="xrd-wh-section"
+          className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
+        >
           {whPeaks.length === 0 ? (
-            <InlineEmptyBar
-              message="No peaks in Williamson-Hall table yet. Populate detected peaks automatically or add the active fitted peak."
-              actionLabel={
-                detectedPeaks.length > 0 ? 'Send All Detected Peaks →' : 'Add Fitted Peak'
-              }
-              onAction={detectedPeaks.length > 0 ? handleSendAllDetectedToWh : handleAddWhPeak}
-              disabled={
-                detectedPeaks.length === 0 &&
-                (!peakAnalysis.valid || peakAnalysis.fwhmCorr === null)
-              }
-            />
+            <div className="p-4">
+              <InlineEmptyBar
+                message="No peaks in Williamson-Hall table yet. Populate detected peaks automatically or add the active fitted peak."
+                actionLabel={
+                  detectedPeaks.length > 0 ? 'Send All Detected Peaks →' : 'Add Fitted Peak'
+                }
+                onAction={detectedPeaks.length > 0 ? handleSendAllDetectedToWh : handleAddWhPeak}
+                disabled={
+                  detectedPeaks.length === 0 &&
+                  (!peakAnalysis.valid || peakAnalysis.fwhmCorr === null)
+                }
+              />
+            </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-[#575753]">
-                  Edit <span className="font-mono text-[#141413]">(h, k, l)</span> indices below to feed ordinary least-squares lattice parameter refinement.
+              <div className="h-8 px-3 py-1 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] flex items-center justify-between gap-2 shrink-0">
+                <p className="text-[11px] text-[var(--ink-secondary)] truncate min-w-0">
+                  Edit <span className="font-mono text-[var(--ink-primary)]">(h, k, l)</span> indices below to feed least-squares lattice refinement.
                 </p>
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={handleSendAllDetectedToWh}
                     disabled={detectedPeaks.length === 0}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-[#141413] bg-white hover:bg-[#EFEFEC] border border-[#D4D4CE] disabled:opacity-45 rounded transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors whitespace-nowrap"
                   >
-                    <ListPlus className="w-3.5 h-3.5 text-[#575753]" aria-hidden="true" />
+                    <ListPlus className="w-3 h-3 text-[var(--ink-secondary)]" aria-hidden="true" />
                     <span>Send All to W-H</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleAddWhPeak}
                     disabled={!peakAnalysis.valid || peakAnalysis.fwhmCorr === null}
-                    className="inline-flex items-center gap-1 h-7 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 h-6 px-2 text-[11px] font-medium text-[var(--cta-fg)] bg-[var(--cta-bg)] hover:bg-[var(--cta-hover)] disabled:opacity-45 rounded-[var(--radius-control)] transition-colors whitespace-nowrap"
                   >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <Plus className="w-3 h-3" aria-hidden="true" />
                     <span>Add Fitted Peak</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setWhPeaks([])}
-                    className="h-7 px-2.5 text-xs font-medium text-[#575753] hover:text-[#C81E1E] border border-[#D4D4CE] rounded bg-white whitespace-nowrap"
+                    className="h-6 px-2 text-[11px] font-medium text-[var(--ink-secondary)] hover:text-[var(--status-error)] border border-[var(--border-control)] rounded-[var(--radius-control)] bg-[var(--bg-canvas)] whitespace-nowrap"
                   >
                     Clear ({whPeaks.length})
                   </button>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-                <div className="xl:col-span-7 space-y-3">
-                  <div className="border border-[#E4E4E0] rounded overflow-x-auto">
+              <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-[var(--border-hairline)] overflow-hidden">
+                <div className="xl:col-span-7 min-h-0 flex flex-col overflow-hidden">
+                  <div className="flex-1 min-h-0 overflow-auto">
                     <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-[#E4E4E0] bg-[#FAFAF9] text-[10.5px] tracking-[0.02em] text-[#575753]">
-                          <th className="py-1.5 pl-3 pr-2 font-medium">h k l</th>
-                          <th className="py-1.5 px-1.5 font-medium text-right">2θ₀ (°)</th>
-                          <th className="py-1.5 px-1.5 font-medium text-right">d (Å)</th>
-                          <th className="py-1.5 px-1.5 font-medium text-right">β_obs</th>
-                          <th className="py-1.5 px-1.5 font-medium text-right">β_corr</th>
-                          <th className="py-1.5 px-1.5 font-medium text-right">D (nm)</th>
-                          <th className="py-1.5 pl-1.5 pr-3 font-medium text-right">Del</th>
+                      <thead className="sticky top-0 z-10 bg-[var(--bg-subtle)]">
+                        <tr className="border-b border-[var(--border-hairline)] text-[10.5px] tracking-[0.02em] text-[var(--ink-secondary)]">
+                          <th className="py-1 pl-3 pr-2 font-medium">h k l</th>
+                          <th className="py-1 px-1.5 font-medium text-right">2θ₀ (°)</th>
+                          <th className="py-1 px-1.5 font-medium text-right">d (Å)</th>
+                          <th className="py-1 px-1.5 font-medium text-right">β_obs</th>
+                          <th className="py-1 px-1.5 font-medium text-right">β_corr</th>
+                          <th className="py-1 px-1.5 font-medium text-right">D (nm)</th>
+                          <th className="py-1 pl-1.5 pr-3 font-medium text-right">Del</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#E4E4E0] font-mono text-xs tabular-nums text-[#141413]">
+                      <tbody className="divide-y divide-[var(--border-hairline)] font-mono text-xs tabular-nums text-[var(--ink-primary)]">
                         {whPeaks.map((pk) => (
-                          <tr key={pk.id} className="hover:bg-[#FAFAF9]">
-                            <td className="py-1.5 pl-3 pr-2">
+                          <tr key={pk.id} className="hover:bg-[var(--bg-subtle)]">
+                            <td className="py-1 pl-3 pr-2">
                               <div className="inline-flex items-center gap-0.5">
                                 {(['h', 'k', 'l'] as const).map((axis) => (
                                   <input
@@ -1968,21 +3012,21 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                                     onChange={(e) =>
                                       handleUpdateWhPeakHkl(pk.id, axis, e.target.value)
                                     }
-                                    className="w-8 h-6 px-1 text-center font-mono text-[11px] bg-white border border-[#D4D4CE] rounded text-[#141413] focus:outline-none focus:border-[#18181B]"
+                                    className="w-8 h-6 px-1 text-center font-mono text-[11px] bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] text-[var(--ink-primary)] focus:outline-none focus:border-[var(--cta-bg)]"
                                   />
                                 ))}
                               </div>
                             </td>
-                            <td className="py-1.5 px-1.5 text-right">{pk.twoTheta0.toFixed(2)}</td>
-                            <td className="py-1.5 px-1.5 text-right text-[#575753]">
+                            <td className="py-1 px-1.5 text-right">{pk.twoTheta0.toFixed(2)}</td>
+                            <td className="py-1 px-1.5 text-right text-[var(--ink-secondary)]">
                               {pk.dSpacing.toFixed(4)}
                             </td>
-                            <td className="py-1.5 px-1.5 text-right">{pk.fwhmObs.toFixed(3)}</td>
-                            <td className="py-1.5 px-1.5 text-right">{pk.fwhmCorr.toFixed(3)}</td>
-                            <td className="py-1.5 px-1.5 text-right font-semibold">
+                            <td className="py-1 px-1.5 text-right">{pk.fwhmObs.toFixed(3)}</td>
+                            <td className="py-1 px-1.5 text-right">{pk.fwhmCorr.toFixed(3)}</td>
+                            <td className="py-1 px-1.5 text-right font-semibold">
                               {pk.scherrerSizeNm.toFixed(1)}
                             </td>
-                            <td className="py-1.5 pl-1.5 pr-3 text-right">
+                            <td className="py-1 pl-1.5 pr-3 text-right">
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2001,12 +3045,12 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   </div>
 
                   {whResult.valid && (
-                    <div className="grid grid-cols-3 border border-[#E4E4E0] rounded divide-x divide-[#E4E4E0] bg-[#FAFAF9]">
-                      <div className="px-3 py-2">
+                    <div className="shrink-0 grid grid-cols-3 border-t border-[var(--border-hairline)] divide-x divide-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+                      <div className="px-3 py-1.5">
                         <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           Microstrain (ε)
                         </div>
-                        <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
+                        <div className="font-mono tabular-nums text-xs font-semibold text-[var(--ink-primary)]">
                           {whResult.microstrainPercent !== null
                             ? `${display.whMicrostrain}%`
                             : '—'}
@@ -2015,11 +3059,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                           slope = {formatFixed(whResult.microstrain, 5)}
                         </div>
                       </div>
-                      <div className="px-3 py-2">
+                      <div className="px-3 py-1.5">
                         <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           W-H Crystallite Size
                         </div>
-                        <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
+                        <div className="font-mono tabular-nums text-xs font-semibold text-[var(--ink-primary)]">
                           {whResult.crystalliteSizeNm !== null
                             ? `${display.whCrystalliteSize} nm`
                             : 'Intercept ≤ 0'}
@@ -2028,11 +3072,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                           int = {formatFixed(whResult.intercept, 5)}
                         </div>
                       </div>
-                      <div className="px-3 py-2">
+                      <div className="px-3 py-1.5">
                         <div className="text-[10px] uppercase tracking-wider text-[var(--ink-muted)]">
                           Linearity (R²)
                         </div>
-                        <div className="font-mono tabular-nums text-sm font-semibold text-[#141413] mt-0.5">
+                        <div className="font-mono tabular-nums text-xs font-semibold text-[var(--ink-primary)]">
                           {formatR2(whResult.rSquared)}
                         </div>
                         <div className="font-mono text-[10px] text-[var(--ink-muted)]">
@@ -2043,16 +3087,19 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   )}
                 </div>
 
-                <div className="xl:col-span-5">
+                <div className="xl:col-span-5 min-h-[165px] flex-1 flex flex-col overflow-hidden bg-[var(--bg-canvas)]">
                   {whPeaks.length >= 2 ? (
                     <ScientificPlot
+                      frameless
+                      fillHeight
                       title="Williamson-Hall Plot"
                       xLabel="4 sin(θ)"
                       yLabel="β · cos(θ) (rad)"
                       series={whPlotSeries}
-                      height={240}
+                      height={195}
                       xTickDecimals={2}
                       yTickDecimals={4}
+                      testId="xrd-wh-plot"
                       svgFilename="phaselab_williamson_hall.svg"
                       csvExport={{
                         filename: 'phaselab_williamson_hall.csv',
@@ -2085,9 +3132,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                       }}
                     />
                   ) : (
-                    <InlineEmptyBar
-                      message={`Add at least 2 reflections (${whPeaks.length}/2 added) to plot β·cos(θ) vs. 4·sin(θ).`}
-                    />
+                    <div className="p-3">
+                      <InlineEmptyBar
+                        message={`Add at least 2 reflections (${whPeaks.length}/2 added) to plot β·cos(θ) vs. 4·sin(θ).`}
+                      />
+                    </div>
                   )}
                 </div>
               </div>
@@ -2234,61 +3283,169 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               fillHeight
               title="Powder X-Ray Diffraction Pattern"
               subtitle={`${primarySlot.label} · ${activeRadLabel}${
-                sgWindow > 0 ? ` · SG ${sgWindow}-pt` : ''
-              }${stripKAlpha2 ? ' · Kα₂ stripped' : ''}${
+                Math.abs(zeroOffsetDeg) > 1e-4
+                  ? ` · Δ2θ ${zeroOffsetDeg >= 0 ? '+' : ''}${zeroOffsetDeg.toFixed(3)}°`
+                  : ''
+              }${sgWindow > 0 ? ` · SG ${sgWindow}-pt` : ''}${
+                stripKAlpha2 ? ' · Kα₂ stripped' : ''
+              }${
+                baselineMode !== 'none'
+                  ? ` · ${
+                      baselineMode === 'snip'
+                        ? `SNIP(m=${snipWindow})`
+                        : baselineMode === 'anchor-spline'
+                        ? `Spline(${splineAnchors})`
+                        : 'Piecewise'
+                    }`
+                  : ''
+              }${
                 derivedSub.active && derivedSub.ready
                   ? ` · d-XRD (k=${formatFixed(derivedSub.scale, 2)}${
                       derivedSub.isExploratoryCif ? ', CIF Sim' : ''
                     })`
                   : ''
               }`}
-              xLabel={`2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`}
-              yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
+              headerRight={
+                <div className="flex items-center gap-1.5">
+                  <div
+                    role="group"
+                    aria-label="X-axis coordinate"
+                    className="inline-flex items-center rounded-[var(--radius-control)] border border-[var(--border-control)] bg-[var(--bg-subtle)] p-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'twoTheta', label: '2θ' },
+                        { id: 'd', label: 'd' },
+                        { id: 'q', label: 'Q' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`xrd-xaxis-${opt.id}`}
+                        aria-pressed={xAxisMode === opt.id}
+                        onClick={() => setXAxisMode(opt.id)}
+                        className={`min-h-[24px] min-w-[24px] inline-flex items-center justify-center px-1.5 text-[10.5px] font-mono rounded-[2px] transition-colors ${
+                          xAxisMode === opt.id
+                            ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] font-semibold'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Y-axis intensity scale"
+                    className="inline-flex items-center rounded-[var(--radius-control)] border border-[var(--border-control)] bg-[var(--bg-subtle)] p-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'linear', label: 'Lin' },
+                        { id: 'sqrt', label: '√I' },
+                        { id: 'log', label: 'Log' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`xrd-yscale-${opt.id}`}
+                        aria-pressed={yScaleMode === opt.id}
+                        onClick={() => setYScaleMode(opt.id)}
+                        className={`min-h-[24px] min-w-[24px] inline-flex items-center justify-center px-1.5 text-[10.5px] font-mono rounded-[2px] transition-colors ${
+                          yScaleMode === opt.id
+                            ? 'bg-[var(--cta-bg)] text-[var(--cta-fg)] font-semibold'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              }
+              xLabel={
+                xAxisMode === 'd'
+                  ? 'd-spacing (Å, descending)'
+                  : xAxisMode === 'q'
+                  ? 'Scattering Vector Q (Å⁻¹)'
+                  : `2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`
+              }
+              yLabel={yAxisLabel}
+              yScale={yScaleMode}
+              reverseX={xAxisMode === 'd'}
+              xTickDecimals={xAxisMode === 'twoTheta' ? 1 : 2}
               series={plotSeries}
               legendToggleSeries={legendToggleSeries}
+              splitLowerPane={splitLowerPane}
+              residualSeries={residualSubAxisSeries}
               height={425}
               defaultYDomain={primaryYDomain}
-              highlightRange={
-                peakMax > peakMin
-                  ? { min: peakMin, max: peakMax, label: 'Peak Fit Window' }
-                  : undefined
-              }
+              highlightRange={(() => {
+                if (peakMax <= peakMin) return undefined;
+                const x1 = transformXrdX(peakMin, xAxisMode, activeLambda);
+                const x2 = transformXrdX(peakMax, xAxisMode, activeLambda);
+                if (x1 === null || x2 === null) return undefined;
+                return {
+                  min: Math.min(x1, x2),
+                  max: Math.max(x1, x2),
+                  label: 'Peak Fit Window',
+                };
+              })()}
               onRangeSelect={(lo, hi) => {
-                setPeakMin(Math.max(dataBounds.minX, lo));
-                setPeakMax(Math.min(dataBounds.maxX, hi));
+                const tt1 = inverseTransformXrdX(lo, xAxisMode, activeLambda);
+                const tt2 = inverseTransformXrdX(hi, xAxisMode, activeLambda);
+                if (tt1 === null || tt2 === null) return;
+                const minTt = Math.min(tt1, tt2);
+                const maxTt = Math.max(tt1, tt2);
+                setPeakMin(Number(Math.max(dataBounds.minX, minTt).toFixed(2)));
+                setPeakMax(Number(Math.min(dataBounds.maxX, maxTt).toFixed(2)));
               }}
               rangeSelectLabel="Select Fit Window"
-              formatCrosshairX={(twoTheta) => {
-                const d = computeDSpacing(twoTheta, activeLambda);
-                return `2θ = ${twoTheta.toFixed(2)}° · d = ${d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'} Å`;
+              formatCrosshairX={(xVal) => {
+                const tt = inverseTransformXrdX(xVal, xAxisMode, activeLambda);
+                if (tt === null || !Number.isFinite(tt)) return `${xVal.toFixed(3)}`;
+                const d = computeDSpacing(tt, activeLambda);
+                const q = twoThetaToQ(tt, activeLambda);
+                return `2θ: ${tt.toFixed(2)}° · d: ${
+                  d !== null && Number.isFinite(d) ? d.toFixed(3) : '—'
+                } Å · Q: ${q !== null && Number.isFinite(q) ? q.toFixed(3) : '—'} Å⁻¹`;
               }}
-              snapPeaks={detectedPeaks.map((pk) => {
-                const hkl = matchNearestHkl(pk.twoTheta, 0.3);
-                return {
-                  x: pk.twoTheta,
-                  label: hkl ? `${hkl} ${pk.twoTheta.toFixed(2)}°` : `${pk.twoTheta.toFixed(2)}°`,
-                };
-              })}
+              snapPeaks={detectedPeaks
+                .map((pk) => {
+                  const xPos = transformXrdX(pk.twoTheta, xAxisMode, activeLambda);
+                  if (xPos === null) return null;
+                  const hkl = matchNearestHkl(pk.twoTheta, 0.3);
+                  return {
+                    x: xPos,
+                    label: hkl ? `${hkl} ${pk.twoTheta.toFixed(2)}°` : `${pk.twoTheta.toFixed(2)}°`,
+                  };
+                })
+                .filter((v): v is { x: number; label: string } => v !== null)}
               guideLines={
-                (deconvPeakCount > 1 && deconvolution?.valid) ||
-                (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals)
+                !isSplitDxrd &&
+                yScaleMode !== 'log' &&
+                ((deconvPeakCount > 1 && deconvolution?.valid && !showFitResidualSubAxis) ||
+                  (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals))
                   ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
                   : []
               }
-              annotations={
-                deconvPeakCount === 1 && peakAnalysis.valid
-                  ? [
-                      {
-                        x: peakAnalysis.twoTheta0,
-                        y:
-                          (peakAnalysis.baselineLeft.y + peakAnalysis.baselineRight.y) / 2 +
-                          peakAnalysis.amplitude,
-                        label: `2θ₀ = ${peakAnalysis.twoTheta0.toFixed(2)}°`,
-                        color: '#C81E1E',
-                      },
-                    ]
-                  : []
-              }
+              annotations={(() => {
+                if (isSplitDxrd || deconvPeakCount !== 1 || !peakAnalysis.valid) return [];
+                const xPos = transformXrdX(peakAnalysis.twoTheta0, xAxisMode, activeLambda);
+                if (xPos === null) return [];
+                return [
+                  {
+                    x: xPos,
+                    y:
+                      (peakAnalysis.baselineLeft.y + peakAnalysis.baselineRight.y) / 2 +
+                      peakAnalysis.amplitude,
+                    label: `2θ₀ = ${peakAnalysis.twoTheta0.toFixed(2)}°`,
+                    color: '#C81E1E',
+                  },
+                ];
+              })()}
               svgFilename={`phaselab_xrd_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="xrd-primary-plot"

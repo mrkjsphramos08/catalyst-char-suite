@@ -45,6 +45,10 @@ export interface PlotSeries {
   stickLabels?: string[];
   stickMeta?: StickMetadata[];
   stickScale?: number; // 0.1 to 1.0 height multiplier inside stick sub-band
+  /** Optional fill color for shading negative excursions below y = 0 (e.g. d-XRD misalignment lobes) */
+  negativeFill?: string;
+  /** Optional short label rendered in the right margin of a Waterfall Stack trace (included in PNG/SVG export) */
+  rightMarginLabel?: string;
   includeInAutoScale?: boolean;
   showInLegend?: boolean;
 }
@@ -102,6 +106,15 @@ export interface PlotExportCsvConfig {
   rows: Array<Array<string | number>>;
 }
 
+export interface PlotSplitLowerPane {
+  title?: string;
+  yLabel: string;
+  series: PlotSeries[];
+  guideLines?: PlotGuideLine[];
+  defaultYDomain?: [number, number];
+  yScale?: 'linear' | 'sqrt' | 'log';
+}
+
 export interface ScientificPlotProps {
   title: string;
   subtitle?: string;
@@ -112,6 +125,7 @@ export interface ScientificPlotProps {
   fillHeight?: boolean;
   reverseX?: boolean;
   xScale?: 'linear' | 'log';
+  yScale?: 'linear' | 'sqrt' | 'log';
   visibleSpectrumBar?: boolean;
   highlightRange?: {
     min: number;
@@ -124,6 +138,7 @@ export interface ScientificPlotProps {
   guideLines?: PlotGuideLine[];
   snapPeaks?: PlotSnapPeak[];
   residualSeries?: PlotResidualSeries;
+  splitLowerPane?: PlotSplitLowerPane;
   legendToggleSeries?: PlotLegendToggle[];
   defaultXDomain?: [number, number];
   defaultYDomain?: [number, number];
@@ -200,6 +215,59 @@ function formatTickValue(val: number, forcedDecimals?: number): string {
   return Number(val.toFixed(3)).toString();
 }
 
+function signedSqrtY(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return val < 0 ? -Math.sqrt(-val) : Math.sqrt(val);
+}
+
+function inverseSignedSqrtY(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return val < 0 ? -(val * val) : val * val;
+}
+
+function generateSqrtTicks(min: number, max: number, targetTicks = 5): number[] {
+  const sMin = signedSqrtY(min);
+  const sMax = signedSqrtY(max);
+  if (!Number.isFinite(sMin) || !Number.isFinite(sMax) || sMax <= sMin) return [min];
+  const rawSqrtTicks = generateTicks(sMin, sMax, targetTicks);
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const st of rawSqrtTicks) {
+    const inv = inverseSignedSqrtY(st);
+    const cleaned =
+      Math.abs(inv) < 1e-9
+        ? 0
+        : Math.abs(inv) >= 10
+          ? Math.round(inv)
+          : Number(inv.toPrecision(3));
+    if (!seen.has(cleaned) && cleaned >= min - 1e-6 && cleaned <= max + 1e-6) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out.length >= 2 ? out : [min, max];
+}
+
+function generateLogYTicks(min: number, max: number): number[] {
+  const safeMin = Math.max(1e-6, min);
+  const safeMax = Math.max(safeMin * 1.1, max);
+  const minExp = Math.floor(Math.log10(safeMin));
+  const maxExp = Math.ceil(Math.log10(safeMax));
+  const decades = maxExp - minExp;
+  const multipliers = decades <= 2 ? [1, 2, 5] : [1];
+  const ticks: number[] = [];
+  for (let exp = minExp; exp <= maxExp; exp++) {
+    const base = Math.pow(10, exp);
+    for (const m of multipliers) {
+      const val = Number((m * base).toPrecision(6));
+      if (val >= safeMin * 0.999 && val <= safeMax * 1.001) {
+        ticks.push(val);
+      }
+    }
+  }
+  return ticks.length >= 2 ? ticks : [safeMin, safeMax];
+}
+
 export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   title,
   subtitle,
@@ -210,6 +278,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   fillHeight = false,
   reverseX = false,
   xScale = 'linear',
+  yScale = 'linear',
   visibleSpectrumBar = false,
   highlightRange,
   shadedBands = [],
@@ -217,6 +286,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   guideLines = [],
   snapPeaks = [],
   residualSeries,
+  splitLowerPane,
   legendToggleSeries = [],
   defaultXDomain,
   defaultYDomain,
@@ -335,21 +405,50 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     return () => ro.disconnect();
   }, [fillHeight]);
 
-  // Compute automatic data bounds
+  // Reset zoomed axes automatically when axis coordinate representation changes
+  useEffect(() => {
+    setCustomX(null);
+  }, [xLabel, reverseX, xScale]);
+
+  useEffect(() => {
+    setCustomY(null);
+  }, [yScale]);
+
+  const hasSplitLowerPane = Boolean(
+    splitLowerPane && splitLowerPane.series.some((s) => s.points.length > 0)
+  );
+  const splitYScale: 'linear' | 'sqrt' | 'log' = splitLowerPane?.yScale ?? yScale;
+
+  // Compute automatic data bounds (including log floor and clipped-negative flag)
   const autoBounds = useMemo(() => {
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
+    let minPosY = Infinity;
+    let hasClippedLogNegatives = false;
 
-    for (const s of series) {
+    const scanSeriesList = hasSplitLowerPane && splitLowerPane
+      ? [...series, ...splitLowerPane.series]
+      : series;
+
+    for (const s of scanSeriesList) {
       if (s.includeInAutoScale === false || s.type === 'sticks') continue;
       for (const p of s.points) {
         if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
         if (p.x < minX) minX = p.x;
         if (p.x > maxX) maxX = p.x;
+      }
+    }
+
+    for (const s of series) {
+      if (s.includeInAutoScale === false || s.type === 'sticks') continue;
+      for (const p of s.points) {
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
         if (p.y < minY) minY = p.y;
         if (p.y > maxY) maxY = p.y;
+        if (p.y > 0 && p.y < minPosY) minPosY = p.y;
+        if (p.y <= 0) hasClippedLogNegatives = true;
       }
     }
 
@@ -364,19 +463,84 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
     const spanX = maxX - minX || 1;
     const spanY = maxY - minY || 1;
+    const logFloor =
+      maxY > 50
+        ? 1
+        : maxY > 5
+          ? 0.1
+          : Math.max(1e-4, Number.isFinite(minPosY) ? minPosY * 0.5 : 1e-3);
 
     const xDom: [number, number] = defaultXDomain ?? (
       xScale === 'log'
         ? [Math.max(0.5, minX * 0.92), Math.max(minX * 1.2, maxX * 1.08)]
         : [minX - spanX * 0.02, maxX + spanX * 0.02]
     );
-    const yDom: [number, number] = defaultYDomain ?? [
-      minY >= 0 && minY < spanY * 0.12 ? 0 : minY - spanY * 0.06,
-      maxY + spanY * 0.15,
-    ];
+    const yDom: [number, number] = defaultYDomain ?? (
+      yScale === 'log'
+        ? [
+            Math.max(logFloor, Number.isFinite(minPosY) ? Math.min(minPosY * 0.85, maxY * 0.1) : logFloor),
+            Math.max(logFloor * 10, maxY * 1.35),
+          ]
+        : [
+            minY >= 0 && minY < spanY * 0.12 ? 0 : minY - spanY * 0.06,
+            maxY + spanY * 0.15,
+          ]
+    );
 
-    return { xDom, yDom };
-  }, [series, defaultXDomain, defaultYDomain, xScale]);
+    return {
+      xDom,
+      yDom,
+      logFloor,
+      hasClippedLogNegatives: yScale === 'log' && hasClippedLogNegatives,
+    };
+  }, [series, defaultXDomain, defaultYDomain, xScale, yScale, hasSplitLowerPane, splitLowerPane]);
+
+  const splitLowerBounds = useMemo(() => {
+    if (!hasSplitLowerPane || !splitLowerPane) {
+      return { yDom: [0, 1] as [number, number], logFloor: 1, hasClippedLogNegatives: false };
+    }
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minPosY = Infinity;
+    let hasClippedLogNegatives = false;
+    for (const s of splitLowerPane.series) {
+      if (s.includeInAutoScale === false || s.type === 'sticks') continue;
+      for (const p of s.points) {
+        if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+        if (p.y > 0 && p.y < minPosY) minPosY = p.y;
+        if (p.y <= 0) hasClippedLogNegatives = true;
+      }
+    }
+    if (!Number.isFinite(minY) || !Number.isFinite(maxY)) {
+      minY = 0;
+      maxY = 1;
+    }
+    const spanY = maxY - minY || 1;
+    const logFloor =
+      maxY > 50
+        ? 1
+        : maxY > 5
+          ? 0.1
+          : Math.max(1e-4, Number.isFinite(minPosY) ? minPosY * 0.5 : 1e-3);
+    const yDom: [number, number] = splitLowerPane.defaultYDomain ?? (
+      splitYScale === 'log'
+        ? [
+            Math.max(logFloor, Number.isFinite(minPosY) ? Math.min(minPosY * 0.85, maxY * 0.1) : logFloor),
+            Math.max(logFloor * 10, maxY * 1.35),
+          ]
+        : [
+            minY >= 0 && minY < spanY * 0.12 ? 0 : minY - spanY * 0.08,
+            maxY + spanY * 0.14,
+          ]
+    );
+    return {
+      yDom,
+      logFloor,
+      hasClippedLogNegatives: splitYScale === 'log' && hasClippedLogNegatives,
+    };
+  }, [hasSplitLowerPane, splitLowerPane, splitYScale]);
 
   const xDomain = customX ?? autoBounds.xDom;
   const yDomain = customY ?? autoBounds.yDom;
@@ -393,18 +557,35 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     : 0;
 
   const hasResidualSubBand = Boolean(
-    residualSeries && residualSeries.points.length >= 2
+    !hasSplitLowerPane && residualSeries && residualSeries.points.length >= 2
   );
   const residualBandH = hasResidualSubBand
     ? Math.min(82, Math.max(54, Math.floor(effectiveHeight * 0.17)))
     : 0;
 
+  const hasRightMarginLabels = useMemo(
+    () => series.some((s) => Boolean(s.rightMarginLabel) && s.points.length > 0),
+    [series]
+  );
+
   const spectrumBarH = visibleSpectrumBar ? 8 : 0;
-  const margin = { top: 24, right: 24, bottom: visibleSpectrumBar ? 62 : 52, left: 68 };
+  const margin = {
+    top: 24,
+    right: hasRightMarginLabels ? 116 : 24,
+    bottom: visibleSpectrumBar ? 62 : 52,
+    left: 68,
+  };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(120, effectiveHeight - margin.top - margin.bottom);
-  const plotH = Math.max(84, totalPlotH - residualBandH - stickBandH);
-  const residualTop = margin.top + plotH;
+  const availableMainH = Math.max(84, totalPlotH - residualBandH - stickBandH);
+  const splitGap = hasSplitLowerPane ? 10 : 0;
+  const splitLowerH = hasSplitLowerPane ? Math.max(76, Math.floor((availableMainH - splitGap) * 0.48)) : 0;
+  const plotH = hasSplitLowerPane
+    ? Math.max(84, availableMainH - splitGap - splitLowerH)
+    : availableMainH;
+  const splitLowerTop = margin.top + plotH + splitGap;
+  const splitLowerBottom = splitLowerTop + splitLowerH;
+  const residualTop = hasSplitLowerPane ? splitLowerBottom : margin.top + plotH;
   const residualBottom = residualTop + residualBandH;
   const stickTop = residualBottom;
   const stickBottom = margin.top + totalPlotH;
@@ -456,12 +637,47 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     [xDomain, plotW, margin.left, reverseX, xScale]
   );
 
+  const transformMainY = useCallback(
+    (y: number) => {
+      if (yScale === 'sqrt') return signedSqrtY(y);
+      if (yScale === 'log') return Math.log10(Math.max(autoBounds.logFloor, y));
+      return y;
+    },
+    [yScale, autoBounds.logFloor]
+  );
+
+  const inverseTransformMainY = useCallback(
+    (ty: number) => {
+      if (yScale === 'sqrt') return inverseSignedSqrtY(ty);
+      if (yScale === 'log') return Math.pow(10, ty);
+      return ty;
+    },
+    [yScale]
+  );
+
   const mapY = useCallback(
     (y: number) => {
-      const span = yDomain[1] - yDomain[0] || 1;
-      return margin.top + plotH - ((y - yDomain[0]) / span) * plotH;
+      const t0 = transformMainY(yDomain[0]);
+      const t1 = transformMainY(yDomain[1]);
+      const span = t1 - t0 || 1;
+      return margin.top + plotH - ((transformMainY(y) - t0) / span) * plotH;
     },
-    [yDomain, plotH, margin.top]
+    [yDomain, plotH, margin.top, transformMainY]
+  );
+
+  const mapSplitY = useCallback(
+    (y: number) => {
+      const tr = (v: number) => {
+        if (splitYScale === 'sqrt') return signedSqrtY(v);
+        if (splitYScale === 'log') return Math.log10(Math.max(splitLowerBounds.logFloor, v));
+        return v;
+      };
+      const t0 = tr(splitLowerBounds.yDom[0]);
+      const t1 = tr(splitLowerBounds.yDom[1]);
+      const span = t1 - t0 || 1;
+      return splitLowerTop + splitLowerH - ((tr(y) - t0) / span) * splitLowerH;
+    },
+    [splitLowerBounds, splitLowerTop, splitLowerH, splitYScale]
   );
 
   const unmapX = useCallback(
@@ -484,10 +700,13 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const unmapY = useCallback(
     (py: number) => {
-      const span = yDomain[1] - yDomain[0] || 1;
-      return yDomain[0] + ((margin.top + plotH - py) / plotH) * span;
+      const t0 = transformMainY(yDomain[0]);
+      const t1 = transformMainY(yDomain[1]);
+      const span = t1 - t0 || 1;
+      const tVal = t0 + ((margin.top + plotH - py) / plotH) * span;
+      return inverseTransformMainY(tVal);
     },
-    [yDomain, plotH, margin.top]
+    [yDomain, plotH, margin.top, transformMainY, inverseTransformMainY]
   );
 
   // Display-only LTTB downsampling for large datasets (> 2,500 pts).
@@ -616,10 +835,21 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         : generateTicks(xDomain[0], xDomain[1], Math.max(4, Math.floor(plotW / 105))),
     [xDomain, plotW, xScale]
   );
-  const yTicks = useMemo(
-    () => generateTicks(yDomain[0], yDomain[1], Math.max(4, Math.floor(plotH / 56))),
-    [yDomain, plotH]
-  );
+  const yTicks = useMemo(() => {
+    const count = Math.max(4, Math.floor(plotH / 56));
+    if (yScale === 'sqrt') return generateSqrtTicks(yDomain[0], yDomain[1], count);
+    if (yScale === 'log') return generateLogYTicks(yDomain[0], yDomain[1]);
+    return generateTicks(yDomain[0], yDomain[1], count);
+  }, [yDomain, plotH, yScale]);
+
+  const splitYTicks = useMemo(() => {
+    if (!hasSplitLowerPane) return [];
+    const count = Math.max(3, Math.floor(splitLowerH / 46));
+    const [d0, d1] = splitLowerBounds.yDom;
+    if (splitYScale === 'sqrt') return generateSqrtTicks(d0, d1, count);
+    if (splitYScale === 'log') return generateLogYTicks(d0, d1);
+    return generateTicks(d0, d1, count);
+  }, [hasSplitLowerPane, splitLowerH, splitLowerBounds.yDom, splitYScale]);
 
   const clipId = useMemo(
     () => `plot-clip-${Math.random().toString(36).slice(2, 9)}`,
@@ -915,11 +1145,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const rect = svg.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    const interactiveBottom = hasSplitLowerPane ? splitLowerBottom : margin.top + plotH;
     if (
       px < margin.left ||
       px > margin.left + plotW ||
       py < margin.top ||
-      py > margin.top + plotH
+      py > interactiveBottom
     ) {
       return;
     }
@@ -969,18 +1200,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const rect = svg.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    const interactiveBottom = hasSplitLowerPane ? splitLowerBottom : margin.top + plotH;
     if (
       px < margin.left ||
       px > margin.left + plotW ||
       py < margin.top ||
-      py > margin.top + plotH
+      py > interactiveBottom
     ) {
       return;
     }
     e.preventDefault();
     const factor = e.deltaY > 0 ? 1.12 : 0.89;
     const cursorX = unmapX(px);
-    const cursorY = unmapY(py);
     if (xScale === 'log') {
       const logC = Math.log10(Math.max(1e-6, cursorX));
       const log0 = Math.log10(Math.max(1e-6, xDomain[0]));
@@ -995,10 +1226,14 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         cursorX + (xDomain[1] - cursorX) * factor,
       ]);
     }
-    setCustomY([
-      cursorY - (cursorY - yDomain[0]) * factor,
-      cursorY + (yDomain[1] - cursorY) * factor,
-    ]);
+    // Keep Y-zoom on upper pane (or linear Y); in split lower pane keep Y auto-scaled while zooming synchronized X
+    if (py <= margin.top + plotH && yScale === 'linear') {
+      const cursorY = unmapY(py);
+      setCustomY([
+        cursorY - (cursorY - yDomain[0]) * factor,
+        cursorY + (yDomain[1] - cursorY) * factor,
+      ]);
+    }
   };
 
   const wheelHandlerRef = useRef(handleNativeWheel);
@@ -1014,10 +1249,14 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     };
   }, []);
 
-  const legendItems = useMemo(
-    () => series.filter((s) => s.showInLegend !== false && s.points.length > 0),
-    [series]
-  );
+  const legendItems = useMemo(() => {
+    const main = series.filter((s) => s.showInLegend !== false && s.points.length > 0);
+    if (hasSplitLowerPane && splitLowerPane) {
+      const lower = splitLowerPane.series.filter((s) => s.showInLegend !== false && s.points.length > 0);
+      return [...main, ...lower];
+    }
+    return main;
+  }, [series, hasSplitLowerPane, splitLowerPane]);
 
   const exportLegendItems = useMemo<LegendExportEntry[]>(() => {
     const entries: LegendExportEntry[] = legendItems.map((s) => ({
@@ -1099,6 +1338,175 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     }
     return map;
   }, [displaySeriesInfo.series, buildPath, mapY]);
+
+  // Split lower pane display series, paths, and negative-lobe fills
+  const splitDisplaySeries = useMemo(() => {
+    if (!hasSplitLowerPane || !splitLowerPane) return [];
+    return splitLowerPane.series.map((s) =>
+      s.type !== 'sticks' && s.type !== 'scatter' && s.points.length > DEFAULT_LTTB_THRESHOLD
+        ? { ...s, points: downsampleLTTB(s.points, DEFAULT_LTTB_THRESHOLD) }
+        : s
+    );
+  }, [hasSplitLowerPane, splitLowerPane]);
+
+  const splitSeriesPaths = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of splitDisplaySeries) {
+      if (s.points.length === 0 || s.type === 'sticks') continue;
+      map.set(s.id, buildPath(s.points, mapSplitY));
+    }
+    return map;
+  }, [splitDisplaySeries, buildPath, mapSplitY]);
+
+  const splitNegativeFillPaths = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!hasSplitLowerPane || splitYScale === 'log') return map;
+    const yZeroPx = mapSplitY(0);
+    for (const s of splitDisplaySeries) {
+      if (!s.negativeFill || s.points.length < 2 || s.type === 'sticks') continue;
+      let d = '';
+      let inNeg = false;
+      let lastValidNegX: number | null = null;
+      let prev: Point2D | null = null;
+      const closeRunAtX = (xVal: number) => {
+        d += `L${mapX(xVal).toFixed(2)},${yZeroPx.toFixed(2)}Z`;
+        inNeg = false;
+        lastValidNegX = null;
+      };
+      for (let i = 0; i < s.points.length; i++) {
+        const pt = s.points[i];
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+          if (inNeg && lastValidNegX !== null) closeRunAtX(lastValidNegX);
+          prev = null;
+          continue;
+        }
+        if (pt.y < 0) {
+          if (!inNeg) {
+            let startX = pt.x;
+            if (prev && prev.y >= 0 && prev.y - pt.y > 1e-12) {
+              const t = prev.y / (prev.y - pt.y);
+              startX = prev.x + t * (pt.x - prev.x);
+            }
+            d += `M${mapX(startX).toFixed(2)},${yZeroPx.toFixed(2)}L${mapX(pt.x).toFixed(2)},${mapSplitY(pt.y).toFixed(2)}`;
+            inNeg = true;
+          } else {
+            d += `L${mapX(pt.x).toFixed(2)},${mapSplitY(pt.y).toFixed(2)}`;
+          }
+          lastValidNegX = pt.x;
+        } else if (inNeg) {
+          let endX = pt.x;
+          if (prev && prev.y < 0 && pt.y - prev.y > 1e-12) {
+            const t = -prev.y / (pt.y - prev.y);
+            endX = prev.x + t * (pt.x - prev.x);
+          }
+          closeRunAtX(endX);
+        }
+        prev = pt;
+      }
+      if (inNeg && lastValidNegX !== null) closeRunAtX(lastValidNegX);
+      if (d) map.set(s.id, d);
+    }
+    return map;
+  }, [hasSplitLowerPane, splitYScale, splitDisplaySeries, mapX, mapSplitY]);
+
+  // Right-margin Waterfall labels positioned cleanly at each trace's right-most baseline with collision avoidance
+  const rightMarginLabelItems = useMemo(() => {
+    if (!hasRightMarginLabels) return [];
+    const items: Array<{ id: string; label: string; color: string; yPx: number }> = [];
+    for (const s of displaySeriesInfo.series) {
+      if (!s.rightMarginLabel || s.points.length === 0) continue;
+      // Pick the visually right-most point inside the active xDomain (or fallback to last point)
+      let bestPt: Point2D | null = null;
+      let bestPx = -Infinity;
+      for (const pt of s.points) {
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+        const px = mapX(pt.x);
+        if (px >= margin.left - 2 && px <= margin.left + plotW + 2 && px > bestPx) {
+          bestPx = px;
+          bestPt = pt;
+        }
+      }
+      if (!bestPt) bestPt = s.points[s.points.length - 1];
+      const rawY = mapY(bestPt.y);
+      const clampedY = Math.max(margin.top + 10, Math.min(margin.top + plotH - 6, rawY));
+      items.push({
+        id: s.id,
+        label: s.rightMarginLabel.slice(0, 15),
+        color: s.color,
+        yPx: clampedY,
+      });
+    }
+    // Sort bottom-to-top and nudge upward if overlapping within 12px
+    items.sort((a, b) => b.yPx - a.yPx);
+    for (let i = 1; i < items.length; i++) {
+      if (items[i - 1].yPx - items[i].yPx < 12.5) {
+        items[i].yPx = Math.max(margin.top + 9, items[i - 1].yPx - 12.5);
+      }
+    }
+    return items;
+  }, [hasRightMarginLabels, displaySeriesInfo.series, mapX, mapY, margin.left, margin.top, plotW, plotH]);
+
+  // Memoized negative-excursion fill polygons (between y = 0 baseline and curve where y < 0)
+  const negativeFillPaths = useMemo(() => {
+    const map = new Map<string, string>();
+    const yZeroPx = mapY(0);
+    for (const s of displaySeriesInfo.series) {
+      if (!s.negativeFill || s.points.length < 2 || s.type === 'sticks') continue;
+      let d = '';
+      let inNeg = false;
+      let lastValidNegX: number | null = null;
+      let prev: Point2D | null = null;
+
+      const closeRunAtX = (xVal: number) => {
+        d += `L${mapX(xVal).toFixed(2)},${yZeroPx.toFixed(2)}Z`;
+        inNeg = false;
+        lastValidNegX = null;
+      };
+
+      for (let i = 0; i < s.points.length; i++) {
+        const pt = s.points[i];
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+          if (inNeg && lastValidNegX !== null) {
+            closeRunAtX(lastValidNegX);
+          }
+          prev = null;
+          continue;
+        }
+
+        if (pt.y < 0) {
+          if (!inNeg) {
+            let startX = pt.x;
+            if (prev && prev.y >= 0 && prev.y - pt.y > 1e-12) {
+              const t = prev.y / (prev.y - pt.y);
+              startX = prev.x + t * (pt.x - prev.x);
+            }
+            d += `M${mapX(startX).toFixed(2)},${yZeroPx.toFixed(2)}L${mapX(pt.x).toFixed(2)},${mapY(pt.y).toFixed(2)}`;
+            inNeg = true;
+          } else {
+            d += `L${mapX(pt.x).toFixed(2)},${mapY(pt.y).toFixed(2)}`;
+          }
+          lastValidNegX = pt.x;
+        } else if (inNeg) {
+          let endX = pt.x;
+          if (prev && prev.y < 0 && pt.y - prev.y > 1e-12) {
+            const t = -prev.y / (pt.y - prev.y);
+            endX = prev.x + t * (pt.x - prev.x);
+          }
+          closeRunAtX(endX);
+        }
+        prev = pt;
+      }
+
+      if (inNeg && lastValidNegX !== null) {
+        closeRunAtX(lastValidNegX);
+      }
+
+      if (d) {
+        map.set(s.id, d);
+      }
+    }
+    return map;
+  }, [displaySeriesInfo.series, mapX, mapY]);
 
   const residualPath = useMemo(() => {
     if (!hasResidualSubBand || displayResidualPoints.length === 0) return '';
@@ -1647,6 +2055,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             <clipPath id={clipId}>
               <rect x={margin.left} y={margin.top} width={plotW} height={plotH} />
             </clipPath>
+            {hasSplitLowerPane && (
+              <clipPath id={`${clipId}-split-lower`}>
+                <rect x={margin.left} y={splitLowerTop} width={plotW} height={splitLowerH} />
+              </clipPath>
+            )}
             {hasResidualSubBand && (
               <clipPath id={`${clipId}-residual`}>
                 <rect x={margin.left} y={residualTop} width={plotW} height={residualBandH} />
@@ -1685,6 +2098,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             height={plotH}
             fill="#FFFFFF"
           />
+
+          {/* Optional synchronized lower split-stack pane background */}
+          {hasSplitLowerPane && (
+            <rect
+              data-plot-bg="true"
+              x={margin.left}
+              y={splitLowerTop}
+              width={plotW}
+              height={splitLowerH}
+              fill="#FFFFFF"
+            />
+          )}
 
           {/* Optional dedicated residual sub-axis background */}
           {hasResidualSubBand && (
@@ -2071,9 +2496,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               const showMarkers = s.type === 'scatter' || s.type === 'line-scatter';
               const r = s.markerRadius ?? 3;
               const pathD = seriesPaths.get(s.id) ?? '';
+              const negFillD = negativeFillPaths.get(s.id) ?? '';
 
               return (
                 <g key={s.id} opacity={s.opacity ?? 1}>
+                  {s.negativeFill && negFillD && (
+                    <path
+                      data-testid="negative-lobe-shading"
+                      d={negFillD}
+                      fill={s.negativeFill}
+                      stroke="none"
+                    />
+                  )}
                   {showLine && pathD && (
                     <path
                       d={pathD}
@@ -2150,7 +2584,225 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 </text>
               </g>
             ))}
+
+            {/* Log-scale clipped-negative honesty notice */}
+            {autoBounds.hasClippedLogNegatives && (
+              <text
+                data-testid="log-clipped-note"
+                x={margin.left + 8}
+                y={margin.top + plotH - 7}
+                fontSize={9}
+                fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                fill="#71717A"
+              >
+                Log scale: values ≤ 0 clipped at floor
+              </text>
+            )}
           </g>
+
+          {/* Synchronized Split-Stack Lower Pane (e.g. d-XRD Difference Spectrum locked to identical X-axis) */}
+          {hasSplitLowerPane && splitLowerPane && (
+            <g data-testid="split-lower-pane">
+              {/* Crisp upper-pane bottom border & gap separator */}
+              <line
+                x1={margin.left}
+                y1={margin.top + plotH}
+                x2={margin.left + plotW}
+                y2={margin.top + plotH}
+                stroke="#141413"
+                strokeWidth={1}
+              />
+              <rect
+                x={margin.left - 1}
+                y={margin.top + plotH + 0.5}
+                width={plotW + 2}
+                height={Math.max(1, splitGap - 1)}
+                fill="#FAFAF8"
+              />
+              <line
+                x1={margin.left}
+                y1={splitLowerTop}
+                x2={margin.left + plotW}
+                y2={splitLowerTop}
+                stroke="#141413"
+                strokeWidth={1}
+              />
+
+              {/* Horizontal gridlines & ticks for lower split pane */}
+              {splitYTicks.map((t) => {
+                const py = mapSplitY(t);
+                if (py < splitLowerTop - 0.5 || py > splitLowerBottom + 0.5) return null;
+                return (
+                  <g key={`syt-${t}`}>
+                    <line
+                      x1={margin.left}
+                      y1={py}
+                      x2={margin.left + plotW}
+                      y2={py}
+                      stroke="#EFEFEC"
+                      strokeWidth={1}
+                    />
+                    <line
+                      x1={margin.left}
+                      y1={py}
+                      x2={margin.left + 5}
+                      y2={py}
+                      stroke="#141413"
+                      strokeWidth={0.9}
+                    />
+                    <line
+                      x1={margin.left + plotW}
+                      y1={py}
+                      x2={margin.left + plotW - 4}
+                      y2={py}
+                      stroke="#141413"
+                      strokeWidth={0.9}
+                    />
+                    <text
+                      x={margin.left - 8}
+                      y={py + 3.5}
+                      textAnchor="end"
+                      className="tick-label"
+                      data-font="mono"
+                      fontSize={9.5}
+                      fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                      fill="#575753"
+                    >
+                      {formatTickValue(t, yTickDecimals)}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Clipped lower split pane traces, guides & negative-lobe shading */}
+              <g clipPath={`url(#${clipId}-split-lower)`}>
+                {(splitLowerPane.guideLines ?? []).map((gl, idx) => {
+                  const stroke = gl.color ?? '#94A3B8';
+                  if (gl.axis === 'y') {
+                    const py = mapSplitY(gl.value);
+                    return (
+                      <g key={`split-gy-${idx}`}>
+                        <line
+                          x1={margin.left}
+                          y1={py}
+                          x2={margin.left + plotW}
+                          y2={py}
+                          stroke={stroke}
+                          strokeWidth={1}
+                          strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                        />
+                        {gl.label && (
+                          <text
+                            data-plot-annotation="true"
+                            data-font="mono"
+                            x={margin.left + plotW - 6}
+                            y={py - 3.5}
+                            textAnchor="end"
+                            fontSize={9}
+                            fill={stroke}
+                          >
+                            {gl.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  }
+                  const px = mapX(gl.value);
+                  return (
+                    <line
+                      key={`split-gx-${idx}`}
+                      x1={px}
+                      y1={splitLowerTop}
+                      x2={px}
+                      y2={splitLowerBottom}
+                      stroke={stroke}
+                      strokeWidth={1}
+                      strokeDasharray={gl.dashed === false ? undefined : '4 3'}
+                    />
+                  );
+                })}
+
+                {splitDisplaySeries.map((s) => {
+                  const pathD = splitSeriesPaths.get(s.id) ?? '';
+                  const negFillD = splitNegativeFillPaths.get(s.id) ?? '';
+                  return (
+                    <g key={`split-${s.id}`} opacity={s.opacity ?? 1}>
+                      {s.negativeFill && negFillD && (
+                        <path
+                          data-testid="negative-lobe-shading"
+                          d={negFillD}
+                          fill={s.negativeFill}
+                          stroke="none"
+                        />
+                      )}
+                      {pathD && (
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={s.color}
+                          strokeWidth={s.strokeWidth ?? 1.75}
+                          strokeDasharray={s.dashed ? '6 4' : undefined}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      )}
+                    </g>
+                  );
+                })}
+
+                {splitLowerPane.title && (
+                  <g data-plot-annotation="true">
+                    <rect
+                      x={margin.left + 5}
+                      y={splitLowerTop + 3}
+                      width={Math.max(80, splitLowerPane.title.length * 5.8 + 8)}
+                      height={14}
+                      rx={2}
+                      fill="#FFFFFF"
+                      fillOpacity={0.9}
+                    />
+                    <text
+                      x={margin.left + 9}
+                      y={splitLowerTop + 13}
+                      fontSize={9.5}
+                      fontWeight={600}
+                      fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                      fill="#1E3A5F"
+                    >
+                      {splitLowerPane.title}
+                    </text>
+                  </g>
+                )}
+
+                {splitLowerBounds.hasClippedLogNegatives && (
+                  <text
+                    data-testid="log-clipped-note"
+                    x={margin.left + 8}
+                    y={splitLowerBottom - 6}
+                    fontSize={9}
+                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                    fill="#71717A"
+                  >
+                    Log scale: negative residuals clipped at floor
+                  </text>
+                )}
+              </g>
+
+              {/* Lower split pane rotated Y-axis title */}
+              <text
+                x={16}
+                y={splitLowerTop + splitLowerH / 2}
+                textAnchor="middle"
+                transform={`rotate(-90 16 ${splitLowerTop + splitLowerH / 2})`}
+                className="axis-title"
+                fontSize={10.5}
+                fontWeight={600}
+                fill="#141413"
+              >
+                {splitLowerPane.yLabel}
+              </text>
+            </g>
+          )}
 
           {/* Dedicated Lower Residual Sub-Axis (e.g. Raman I_obs − I_fit) */}
           {hasResidualSubBand && residualSeries && (
@@ -2346,6 +2998,34 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             stroke="#141413"
             strokeWidth={1.15}
           />
+
+          {/* Waterfall Stack Right-Margin Trace Labels (preserved in SVG & 300 DPI PNG exports) */}
+          {rightMarginLabelItems.length > 0 && (
+            <g data-testid="waterfall-right-labels">
+              {rightMarginLabelItems.map((item) => (
+                <g key={`rml-${item.id}`}>
+                  <line
+                    x1={margin.left + plotW + 2}
+                    y1={item.yPx}
+                    x2={margin.left + plotW + 7}
+                    y2={item.yPx}
+                    stroke={item.color}
+                    strokeWidth={1.5}
+                  />
+                  <text
+                    x={margin.left + plotW + 10}
+                    y={item.yPx + 3}
+                    fontSize={9.5}
+                    fontWeight={600}
+                    fontFamily="IBM Plex Sans, system-ui, sans-serif"
+                    fill={item.color}
+                  >
+                    {item.label}
+                  </text>
+                </g>
+              ))}
+            </g>
+          )}
 
           {/* Window Badge anchored cleanly above top spine when inner corners are crowded or narrow */}
           {annotationLayouts.windowBadge && annotationLayouts.windowBadge.anchoredAboveSpine && highlightRange?.label && (

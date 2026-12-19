@@ -36,8 +36,10 @@ export const RADIATION_WAVELENGTHS: Record<
 };
 
 export type PeakProfileModel = 'gaussian' | 'lorentzian' | 'pseudo-voigt';
+export type XrdPeakProfileModel = PeakProfileModel | 'split-pseudo-voigt';
 export type BroadeningCorrectionMode = 'gaussian' | 'linear';
-export type BaselineMode = 'none' | 'piecewise-linear';
+export type ScherrerBroadeningInput = 'fwhm' | 'integral-breadth';
+export type BaselineMode = 'none' | 'piecewise-linear' | 'snip' | 'anchor-spline';
 export type SavitzkyGolayWindow = 0 | 5 | 9 | 15;
 
 export interface XrdReferenceStick {
@@ -66,6 +68,8 @@ export interface PhaseMatchScore {
   matched: number;
   total: number;
   scorePct: number;
+  /** DIFFRAC.EVA-style Figure of Merit (0–100%) combining position match and relative intensity cosine weight */
+  fomPct: number;
 }
 
 export type CrystalSystem = 'cubic' | 'tetragonal' | 'hexagonal' | 'orthorhombic';
@@ -106,6 +110,11 @@ export interface DeconvolutedComponent {
   dSpacing: number;
   amplitude: number;
   fwhmObs: number;
+  fwhmLeft?: number;
+  fwhmRight?: number;
+  asymmetryIndex?: number;
+  integralBreadthDeg: number;
+  scherrerSizeNm: number | null;
   eta: number;
   area: number;
   areaPct: number;
@@ -121,6 +130,7 @@ export interface DeconvolutionResult {
   baselineCurve: Point2D[];
   residualCurve: Point2D[];
   fitRSquared: number;
+  rWpPct: number;
   rmseIntensity: number;
 }
 
@@ -150,12 +160,19 @@ export interface PeakAnalysisResult {
   baselineLeft: Point2D;
   baselineRight: Point2D;
   fwhmObs: number;
+  fwhmLeft?: number;
+  fwhmRight?: number;
+  asymmetryIndex?: number;
+  integralBreadthDeg: number;
   fwhmCorr: number | null;
   scherrerSizeNm: number | null;
   fitRSquared: number;
+  rWpPct: number;
   fittedCurve: Point2D[];
   baselineCurve: Point2D[];
-  modelUsed: PeakProfileModel;
+  residualCurve: Point2D[];
+  modelUsed: XrdPeakProfileModel;
+  broadeningInputUsed: ScherrerBroadeningInput;
   eta: number;
 }
 
@@ -319,11 +336,15 @@ export function evalPeakProfile(
   x0: number,
   fwhm: number,
   amplitude: number,
-  model: PeakProfileModel,
-  eta: number
+  model: XrdPeakProfileModel,
+  eta: number,
+  fwhmRight?: number
 ): number {
-  const safeW = Math.max(1e-4, fwhm);
-  const u = (x - x0) / safeW;
+  const effectiveW =
+    model === 'split-pseudo-voigt'
+      ? Math.max(1e-4, x < x0 ? fwhm : fwhmRight ?? fwhm)
+      : Math.max(1e-4, fwhm);
+  const u = (x - x0) / effectiveW;
   const g = Math.exp(-4 * Math.LN2 * u * u);
   const l = 1 / (1 + 4 * u * u);
 
@@ -337,13 +358,14 @@ const GAUSS_AREA_FACTOR = 0.5 * Math.sqrt(Math.PI / Math.LN2); // ~1.064467
 const LORENTZ_AREA_FACTOR = Math.PI / 2; // ~1.570796
 
 /**
- * Exact analytical integrated area of a Gaussian, Lorentzian, or Pseudo-Voigt peak.
+ * Exact analytical integrated area of a Gaussian, Lorentzian, Pseudo-Voigt, or Split Pseudo-Voigt peak.
  */
 export function computePeakArea(
   amplitude: number,
   fwhm: number,
-  model: PeakProfileModel,
-  eta: number
+  model: XrdPeakProfileModel,
+  eta: number,
+  fwhmRight?: number
 ): number {
   if (!Number.isFinite(amplitude) || !Number.isFinite(fwhm) || amplitude <= 0 || fwhm <= 0) {
     return 0;
@@ -351,7 +373,39 @@ export function computePeakArea(
   if (model === 'gaussian') return amplitude * fwhm * GAUSS_AREA_FACTOR;
   if (model === 'lorentzian') return amplitude * fwhm * LORENTZ_AREA_FACTOR;
   const clampedEta = Math.min(1, Math.max(0, eta));
-  return amplitude * fwhm * (clampedEta * LORENTZ_AREA_FACTOR + (1 - clampedEta) * GAUSS_AREA_FACTOR);
+  const factor = clampedEta * LORENTZ_AREA_FACTOR + (1 - clampedEta) * GAUSS_AREA_FACTOR;
+  if (model === 'split-pseudo-voigt') {
+    const wR = Number.isFinite(fwhmRight) && (fwhmRight as number) > 0 ? (fwhmRight as number) : fwhm;
+    return amplitude * 0.5 * (fwhm + wR) * factor;
+  }
+  return amplitude * fwhm * factor;
+}
+
+/**
+ * Weighted profile R-factor R_wp (%) using Poisson counting weights w_i = 1 / max(y_obs_i, 1).
+ */
+export function computeWeightedProfileRwp(obsY: number[], calcY: number[]): number {
+  const n = Math.min(obsY.length, calcY.length);
+  if (n === 0) return NaN;
+  let maxAbsY = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(obsY[i]);
+    if (Number.isFinite(a) && a > maxAbsY) maxAbsY = a;
+  }
+  const varianceFloor = Math.max(1e-6, Math.min(1, maxAbsY * 0.02), maxAbsY * 0.02);
+  let num = 0;
+  let den = 0;
+  for (let i = 0; i < n; i++) {
+    const yo = obsY[i];
+    const yc = calcY[i];
+    if (!Number.isFinite(yo) || !Number.isFinite(yc)) continue;
+    const w = 1 / Math.max(Math.abs(yo), varianceFloor);
+    const diff = yo - yc;
+    num += w * diff * diff;
+    den += w * yo * yo;
+  }
+  if (den <= 1e-12) return 0;
+  return 100 * Math.sqrt(num / den);
 }
 
 export interface AnalyzePeakParams {
@@ -362,8 +416,9 @@ export interface AnalyzePeakParams {
   betaInstDeg: number;
   correctionMode: BroadeningCorrectionMode;
   shapeFactorK: number;
-  model: PeakProfileModel;
+  model: XrdPeakProfileModel;
   eta: number;
+  broadeningInput?: ScherrerBroadeningInput;
 }
 
 export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult {
@@ -377,6 +432,7 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
     shapeFactorK,
     model,
     eta,
+    broadeningInput = 'fwhm',
   } = params;
 
   const emptyResult = (error: string): PeakAnalysisResult => ({
@@ -389,12 +445,16 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
     baselineLeft: { x: minTwoTheta, y: 0 },
     baselineRight: { x: maxTwoTheta, y: 0 },
     fwhmObs: NaN,
+    integralBreadthDeg: NaN,
     fwhmCorr: null,
     scherrerSizeNm: null,
     fitRSquared: NaN,
+    rWpPct: NaN,
     fittedCurve: [],
     baselineCurve: [],
+    residualCurve: [],
     modelUsed: model,
+    broadeningInputUsed: broadeningInput,
     eta,
   });
 
@@ -490,81 +550,160 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
       ? Math.max(0.02, rightCross - leftCross)
       : Math.max(0.08, (maxTwoTheta - minTwoTheta) * 0.15);
 
-  // Coordinate-descent refinement of (x0, w, amp) to match the selected profile model
+  // Coordinate-descent refinement of (x0, w [or wL, wR], amp) to match the selected profile model
   let bestX0 = x0Est;
   let bestW = wEst;
+  let bestWL =
+    leftCross !== null ? Math.max(0.02, 2 * (x0Est - leftCross)) : wEst;
+  let bestWR =
+    rightCross !== null ? Math.max(0.02, 2 * (rightCross - x0Est)) : wEst;
   let bestAmp = rawAmp;
 
-  const evalSSR = (cx: number, cw: number, ca: number): number => {
+  const isSplitModel = model === 'split-pseudo-voigt';
+
+  const evalSSR = (cx: number, cwL: number, cwR: number, ca: number): number => {
     let ssr = 0;
     for (let i = 0; i < netPts.length; i++) {
-      const pred = evalPeakProfile(netPts[i].x, cx, cw, ca, model, eta);
+      const pred = evalPeakProfile(netPts[i].x, cx, cwL, ca, model, eta, cwR);
       const diff = netPts[i].y - pred;
       ssr += diff * diff;
     }
     return ssr;
   };
 
-  let bestSSR = evalSSR(bestX0, bestW, bestAmp);
+  let bestSSR = isSplitModel
+    ? evalSSR(bestX0, bestWL, bestWR, bestAmp)
+    : evalSSR(bestX0, bestW, bestW, bestAmp);
   let stepX = Math.max(0.01, bestW * 0.1);
   let stepW = Math.max(0.01, bestW * 0.15);
   let stepA = Math.max(1e-6, bestAmp * 0.08);
 
-  for (let iter = 0; iter < 24; iter++) {
-    let improved = false;
-    // Optimize x0
-    for (const dir of [-1, 1]) {
-      const cand = bestX0 + dir * stepX;
-      if (cand >= minTwoTheta && cand <= maxTwoTheta) {
-        const ssr = evalSSR(cand, bestW, bestAmp);
-        if (ssr < bestSSR) {
-          bestSSR = ssr;
-          bestX0 = cand;
-          improved = true;
+  if (isSplitModel) {
+    let stepWL = Math.max(0.01, bestWL * 0.15);
+    let stepWR = Math.max(0.01, bestWR * 0.15);
+    for (let iter = 0; iter < 30; iter++) {
+      let improved = false;
+      for (const dir of [-1, 1]) {
+        const cand = bestX0 + dir * stepX;
+        if (cand >= minTwoTheta && cand <= maxTwoTheta) {
+          const ssr = evalSSR(cand, bestWL, bestWR, bestAmp);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestX0 = cand;
+            improved = true;
+          }
         }
       }
-    }
-    // Optimize FWHM
-    for (const dir of [-1, 1]) {
-      const cand = bestW + dir * stepW;
-      if (cand >= 0.015 && cand <= maxTwoTheta - minTwoTheta) {
-        const ssr = evalSSR(bestX0, cand, bestAmp);
-        if (ssr < bestSSR) {
-          bestSSR = ssr;
-          bestW = cand;
-          improved = true;
+      for (const dir of [-1, 1]) {
+        const cand = bestWL + dir * stepWL;
+        if (cand >= 0.015 && cand <= maxTwoTheta - minTwoTheta) {
+          const ssr = evalSSR(bestX0, cand, bestWR, bestAmp);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestWL = cand;
+            improved = true;
+          }
         }
       }
-    }
-    // Optimize Amplitude
-    for (const dir of [-1, 1]) {
-      const cand = bestAmp + dir * stepA;
-      if (cand > 0) {
-        const ssr = evalSSR(bestX0, bestW, cand);
-        if (ssr < bestSSR) {
-          bestSSR = ssr;
-          bestAmp = cand;
-          improved = true;
+      for (const dir of [-1, 1]) {
+        const cand = bestWR + dir * stepWR;
+        if (cand >= 0.015 && cand <= maxTwoTheta - minTwoTheta) {
+          const ssr = evalSSR(bestX0, bestWL, cand, bestAmp);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestWR = cand;
+            improved = true;
+          }
         }
       }
+      for (const dir of [-1, 1]) {
+        const cand = bestAmp + dir * stepA;
+        if (cand > 0) {
+          const ssr = evalSSR(bestX0, bestWL, bestWR, cand);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestAmp = cand;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) {
+        stepX *= 0.55;
+        stepWL *= 0.55;
+        stepWR *= 0.55;
+        stepA *= 0.55;
+      }
     }
-    if (!improved) {
-      stepX *= 0.55;
-      stepW *= 0.55;
-      stepA *= 0.55;
+    bestW = 0.5 * (bestWL + bestWR);
+  } else {
+    for (let iter = 0; iter < 24; iter++) {
+      let improved = false;
+      // Optimize x0
+      for (const dir of [-1, 1]) {
+        const cand = bestX0 + dir * stepX;
+        if (cand >= minTwoTheta && cand <= maxTwoTheta) {
+          const ssr = evalSSR(cand, bestW, bestW, bestAmp);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestX0 = cand;
+            improved = true;
+          }
+        }
+      }
+      // Optimize FWHM
+      for (const dir of [-1, 1]) {
+        const cand = bestW + dir * stepW;
+        if (cand >= 0.015 && cand <= maxTwoTheta - minTwoTheta) {
+          const ssr = evalSSR(bestX0, cand, cand, bestAmp);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestW = cand;
+            improved = true;
+          }
+        }
+      }
+      // Optimize Amplitude
+      for (const dir of [-1, 1]) {
+        const cand = bestAmp + dir * stepA;
+        if (cand > 0) {
+          const ssr = evalSSR(bestX0, bestW, bestW, cand);
+          if (ssr < bestSSR) {
+            bestSSR = ssr;
+            bestAmp = cand;
+            improved = true;
+          }
+        }
+      }
+      if (!improved) {
+        stepX *= 0.55;
+        stepW *= 0.55;
+        stepA *= 0.55;
+      }
     }
+    bestWL = bestW;
+    bestWR = bestW;
   }
 
-  // Compute R^2 for profile fit
+  // Compute R^2, R_wp (%), and point-wise residual curve
   let meanNet = 0;
   for (let i = 0; i < netPts.length; i++) meanNet += netPts[i].y;
   meanNet /= netPts.length;
   let ssTot = 0;
-  for (let i = 0; i < netPts.length; i++) {
+  const obsYArr: number[] = new Array(windowPts.length);
+  const calcYArr: number[] = new Array(windowPts.length);
+  const residualCurve: Point2D[] = new Array(windowPts.length);
+  for (let i = 0; i < windowPts.length; i++) {
     const d = netPts[i].y - meanNet;
     ssTot += d * d;
+    const predFull =
+      baselineAt(windowPts[i].x) +
+      evalPeakProfile(windowPts[i].x, bestX0, bestWL, bestAmp, model, eta, bestWR);
+    obsYArr[i] = windowPts[i].y;
+    calcYArr[i] = predFull;
+    residualCurve[i] = { x: windowPts[i].x, y: windowPts[i].y - predFull };
   }
   const fitRSquared = ssTot > 1e-12 ? Math.max(0, Math.min(1, 1 - bestSSR / ssTot)) : 1;
+  const rWpPct = computeWeightedProfileRwp(obsYArr, calcYArr);
 
   // Generate smooth fitted curve (80 points across window)
   const fittedCurve: Point2D[] = [];
@@ -572,7 +711,7 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
   for (let i = 0; i <= curveSteps; i++) {
     const x = minTwoTheta + (i / curveSteps) * (maxTwoTheta - minTwoTheta);
     const y =
-      baselineAt(x) + evalPeakProfile(x, bestX0, bestW, bestAmp, model, eta);
+      baselineAt(x) + evalPeakProfile(x, bestX0, bestWL, bestAmp, model, eta, bestWR);
     fittedCurve.push({ x, y });
   }
 
@@ -582,25 +721,31 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
   ];
 
   const dSpacing = computeDSpacing(bestX0, lambdaAngstrom) ?? NaN;
+  const peakArea = computePeakArea(bestAmp, bestWL, model, eta, bestWR);
+  const integralBreadthDeg = bestAmp > 1e-12 ? peakArea / bestAmp : NaN;
 
-  // Instrumental broadening correction
+  // Instrumental broadening correction (FWHM or Integral Breadth β_int)
+  const effectiveBroadening =
+    broadeningInput === 'integral-breadth' && Number.isFinite(integralBreadthDeg)
+      ? integralBreadthDeg
+      : bestW;
   const safeInst = Math.max(0, Number.isFinite(betaInstDeg) ? betaInstDeg : 0);
   let fwhmCorr: number | null = null;
   let warning: string | undefined;
 
   if (correctionMode === 'gaussian') {
-    const diffSq = bestW * bestW - safeInst * safeInst;
+    const diffSq = effectiveBroadening * effectiveBroadening - safeInst * safeInst;
     if (diffSq <= 1e-8) {
       warning =
-        'Observed FWHM is less than or equal to instrumental broadening (β_inst); Scherrer size cannot be resolved.';
+        'Observed broadening is less than or equal to instrumental broadening (β_inst); Scherrer size cannot be resolved.';
     } else {
       fwhmCorr = safeSqrt(diffSq);
     }
   } else {
-    const diff = bestW - safeInst;
+    const diff = effectiveBroadening - safeInst;
     if (diff <= 1e-6) {
       warning =
-        'Observed FWHM is less than or equal to instrumental broadening (β_inst); Scherrer size cannot be resolved.';
+        'Observed broadening is less than or equal to instrumental broadening (β_inst); Scherrer size cannot be resolved.';
     } else {
       fwhmCorr = diff;
     }
@@ -624,16 +769,23 @@ export function analyzePeakWindow(params: AnalyzePeakParams): PeakAnalysisResult
     twoTheta0: bestX0,
     dSpacing,
     amplitude: bestAmp,
-    area: computePeakArea(bestAmp, bestW, model, eta),
+    area: peakArea,
     baselineLeft: bLeft,
     baselineRight: bRight,
     fwhmObs: bestW,
+    fwhmLeft: isSplitModel ? bestWL : undefined,
+    fwhmRight: isSplitModel ? bestWR : undefined,
+    asymmetryIndex: isSplitModel && bestWR > 1e-9 ? bestWL / bestWR : undefined,
+    integralBreadthDeg,
     fwhmCorr,
     scherrerSizeNm,
     fitRSquared,
+    rWpPct,
     fittedCurve,
     baselineCurve,
+    residualCurve,
     modelUsed: model,
+    broadeningInputUsed: broadeningInput,
     eta,
   };
 }
@@ -883,8 +1035,9 @@ export interface DetectPeaksParams {
   betaInstDeg: number;
   correctionMode: BroadeningCorrectionMode;
   shapeFactorK: number;
-  model: PeakProfileModel;
+  model: XrdPeakProfileModel;
   eta: number;
+  broadeningInput?: ScherrerBroadeningInput;
   minSeparationDeg?: number;
 }
 
@@ -902,6 +1055,7 @@ export function detectXrdPeaks(params: DetectPeaksParams): DetectedXrdPeak[] {
     shapeFactorK,
     model,
     eta,
+    broadeningInput = 'fwhm',
     minSeparationDeg = 0.45,
   } = params;
 
@@ -1016,6 +1170,7 @@ export function detectXrdPeaks(params: DetectPeaksParams): DetectedXrdPeak[] {
       shapeFactorK,
       model,
       eta,
+      broadeningInput,
     });
 
     const center = analysis.valid ? analysis.twoTheta0 : c.x;
@@ -1044,14 +1199,17 @@ export function detectXrdPeaks(params: DetectPeaksParams): DetectedXrdPeak[] {
 }
 
 /**
- * Compute Peak Match Score (%):
- * Percentage of top-10 reference sticks with relative intensity >= 10%
- * that fall within ±toleranceDeg (default 0.25°) of a detected experimental peak.
+ * Compute Peak Match Score (%) and DIFFRAC.EVA-style Figure of Merit (FOM %):
+ * - Positional score: percentage of top-10 reference sticks (rel. I >= 10%) matching a
+ *   detected experimental peak within ±toleranceDeg (default 0.25°).
+ * - FOM (%): 65% positional match + 35% cosine intensity similarity (when experimental
+ *   relative intensities are supplied; otherwise equals positional score).
  */
 export function computePhaseMatchScore(
   referenceSticks: Array<{ twoTheta: number; intensity: number }>,
   detectedPeakTwoThetas: number[],
-  toleranceDeg = 0.25
+  toleranceDeg = 0.25,
+  detectedPeakRelIntensities?: number[]
 ): PhaseMatchScore {
   const topSticks = referenceSticks
     .filter((s) => Number.isFinite(s.twoTheta) && Number.isFinite(s.intensity) && s.intensity >= 10)
@@ -1059,21 +1217,53 @@ export function computePhaseMatchScore(
     .slice(0, 10);
 
   if (topSticks.length === 0) {
-    return { matched: 0, total: 0, scorePct: 0 };
+    return { matched: 0, total: 0, scorePct: 0, fomPct: 0 };
   }
 
   let matched = 0;
+  let dot = 0;
+  let normRefSq = 0;
+  let normExpSq = 0;
+  const hasIntensities =
+    Array.isArray(detectedPeakRelIntensities) &&
+    detectedPeakRelIntensities.length === detectedPeakTwoThetas.length;
+
   for (const st of topSticks) {
-    const hit = detectedPeakTwoThetas.some(
-      (expX) => Number.isFinite(expX) && Math.abs(expX - st.twoTheta) <= toleranceDeg
-    );
-    if (hit) matched++;
+    normRefSq += st.intensity * st.intensity;
+    let bestIdx = -1;
+    let bestDist = toleranceDeg + 1e-9;
+    for (let i = 0; i < detectedPeakTwoThetas.length; i++) {
+      const expX = detectedPeakTwoThetas[i];
+      if (!Number.isFinite(expX)) continue;
+      const dist = Math.abs(expX - st.twoTheta);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) {
+      matched++;
+      if (hasIntensities) {
+        const expI = Math.max(0, detectedPeakRelIntensities[bestIdx] ?? 0);
+        dot += st.intensity * expI;
+        normExpSq += expI * expI;
+      }
+    }
   }
+
+  const posRatio = matched / topSticks.length;
+  const scorePct = Math.round(posRatio * 100);
+  const cosSim =
+    hasIntensities && normRefSq > 1e-9 && normExpSq > 1e-9
+      ? Math.min(1, dot / (Math.sqrt(normRefSq) * Math.sqrt(normExpSq)))
+      : posRatio;
+  const fomPct = Math.round((0.65 * posRatio + 0.35 * cosSim) * 100);
 
   return {
     matched,
     total: topSticks.length,
-    scorePct: Math.round((matched / topSticks.length) * 100),
+    scorePct,
+    fomPct,
   };
 }
 
@@ -1405,11 +1595,12 @@ export interface DeconvolvePeakParams {
   maxTwoTheta: number;
   peakCount: 1 | 2 | 3;
   lambdaAngstrom: number;
-  model: PeakProfileModel;
+  model: XrdPeakProfileModel;
   initialEta: number;
   betaInstDeg: number;
   correctionMode: BroadeningCorrectionMode;
   shapeFactorK: number;
+  broadeningInput?: ScherrerBroadeningInput;
   maxIterations?: number;
 }
 
@@ -1429,6 +1620,7 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     betaInstDeg,
     correctionMode,
     shapeFactorK,
+    broadeningInput = 'fwhm',
     maxIterations = 120,
   } = params;
 
@@ -1441,6 +1633,7 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     baselineCurve: [],
     residualCurve: [],
     fitRSquared: NaN,
+    rWpPct: NaN,
     rmseIntensity: NaN,
   });
 
@@ -1455,34 +1648,17 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
       shapeFactorK,
       model,
       eta: initialEta,
+      broadeningInput,
     });
     if (!single.valid) return empty(single.error ?? 'Peak fit failed.');
     const windowPts = points
       .filter((p) => p.x >= minTwoTheta && p.x <= maxTwoTheta && Number.isFinite(p.y))
       .sort((a, b) => a.x - b.x);
-    const dxB = single.baselineRight.x - single.baselineLeft.x;
-    const baseAt = (x: number) =>
-      Math.abs(dxB) < 1e-9
-        ? single.baselineLeft.y
-        : single.baselineLeft.y +
-          ((x - single.baselineLeft.x) / dxB) *
-            (single.baselineRight.y - single.baselineLeft.y);
     let sqSum = 0;
-    const residualCurve = windowPts.map((p) => {
-      const pred =
-        baseAt(p.x) +
-        evalPeakProfile(
-          p.x,
-          single.twoTheta0,
-          single.fwhmObs,
-          single.amplitude,
-          model,
-          single.eta
-        );
-      const r = p.y - pred;
-      sqSum += r * r;
-      return { x: p.x, y: r };
-    });
+    const residualCurve = single.residualCurve;
+    for (let i = 0; i < residualCurve.length; i++) {
+      sqSum += residualCurve[i].y * residualCurve[i].y;
+    }
     return {
       valid: true,
       peakCount: 1,
@@ -1493,6 +1669,11 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
           dSpacing: single.dSpacing,
           amplitude: single.amplitude,
           fwhmObs: single.fwhmObs,
+          fwhmLeft: single.fwhmLeft,
+          fwhmRight: single.fwhmRight,
+          asymmetryIndex: single.asymmetryIndex,
+          integralBreadthDeg: single.integralBreadthDeg,
+          scherrerSizeNm: single.scherrerSizeNm,
           eta: single.eta,
           area: single.area,
           areaPct: 100,
@@ -1503,6 +1684,7 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
       baselineCurve: single.baselineCurve,
       residualCurve,
       fitRSquared: single.fitRSquared,
+      rWpPct: single.rWpPct,
       rmseIntensity: windowPts.length > 0 ? Math.sqrt(sqSum / windowPts.length) : 0,
     };
   }
@@ -1606,18 +1788,27 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
   seedCenters.sort((a, b) => a.x0 - b.x0);
 
   const initW = Math.max(0.08, Math.min(0.6, winWidth / (peakCount * 3.5)));
-  const optimizeEta = model === 'pseudo-voigt';
-  const stride = optimizeEta ? 4 : 3;
+  const isSplitModel = model === 'split-pseudo-voigt';
+  const optimizeEta = model === 'pseudo-voigt' || isSplitModel;
+  // Parameter layout per peak:
+  //   gaussian/lorentzian: [x0, amp, w] (stride 3)
+  //   pseudo-voigt:        [x0, amp, w, eta] (stride 4)
+  //   split-pseudo-voigt:  [x0, amp, wL, wR, eta] (stride 5)
+  const stride = isSplitModel ? 5 : optimizeEta ? 4 : 3;
   const totalParams = peakCount * stride;
 
-  // Parameter vector theta: [x0_0, amp_0, w_0, (eta_0), x0_1, ...]
   let theta = new Array<number>(totalParams);
   for (let k = 0; k < peakCount; k++) {
     const base = k * stride;
     theta[base] = seedCenters[k].x0;
     theta[base + 1] = seedCenters[k].amp;
     theta[base + 2] = initW;
-    if (optimizeEta) theta[base + 3] = Math.min(1, Math.max(0, initialEta));
+    if (isSplitModel) {
+      theta[base + 3] = initW;
+      theta[base + 4] = Math.min(1, Math.max(0, initialEta));
+    } else if (optimizeEta) {
+      theta[base + 3] = Math.min(1, Math.max(0, initialEta));
+    }
   }
 
   const clampParams = (p: number[]): number[] => {
@@ -1627,7 +1818,10 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
       out[base] = Math.max(minTwoTheta + 0.02, Math.min(maxTwoTheta - 0.02, out[base]));
       out[base + 1] = Math.max(maxNet * 0.005, Math.min(maxNet * 3, out[base + 1]));
       out[base + 2] = Math.max(0.02, Math.min(winWidth * 0.85, out[base + 2]));
-      if (optimizeEta) {
+      if (isSplitModel) {
+        out[base + 3] = Math.max(0.02, Math.min(winWidth * 0.85, out[base + 3]));
+        out[base + 4] = Math.max(0, Math.min(1, out[base + 4]));
+      } else if (optimizeEta) {
         out[base + 3] = Math.max(0, Math.min(1, out[base + 3]));
       }
     }
@@ -1638,8 +1832,15 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     let sum = 0;
     for (let k = 0; k < peakCount; k++) {
       const base = k * stride;
-      const etaK = optimizeEta ? p[base + 3] : initialEta;
-      sum += evalPeakProfile(x, p[base], p[base + 2], p[base + 1], model, etaK);
+      if (isSplitModel) {
+        const wL = p[base + 2];
+        const wR = p[base + 3];
+        const etaK = p[base + 4];
+        sum += evalPeakProfile(x, p[base], wL, p[base + 1], model, etaK, wR);
+      } else {
+        const etaK = optimizeEta ? p[base + 3] : initialEta;
+        sum += evalPeakProfile(x, p[base], p[base + 2], p[base + 1], model, etaK);
+      }
     }
     return sum;
   };
@@ -1660,7 +1861,8 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     const mod = idx % stride;
     if (mod === 0) return 1e-4; // x0
     if (mod === 1) return Math.max(1e-4, Math.abs(theta[idx]) * 1e-4); // amp
-    if (mod === 2) return 1e-4; // fwhm
+    if (mod === 2) return 1e-4; // fwhm or fwhmL
+    if (isSplitModel && mod === 3) return 1e-4; // fwhmR
     return 1e-3; // eta
   };
 
@@ -1729,6 +1931,11 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     twoTheta0: number;
     amplitude: number;
     fwhmObs: number;
+    fwhmLeft?: number;
+    fwhmRight?: number;
+    asymmetryIndex?: number;
+    integralBreadthDeg: number;
+    scherrerSizeNm: number | null;
     eta: number;
     area: number;
   }> = [];
@@ -1737,10 +1944,44 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     const base = k * stride;
     const x0 = theta[base];
     const amp = theta[base + 1];
-    const w = theta[base + 2];
-    const etaK = optimizeEta ? theta[base + 3] : model === 'lorentzian' ? 1 : 0;
-    const area = computePeakArea(amp, w, model, etaK);
-    rawComps.push({ twoTheta0: x0, amplitude: amp, fwhmObs: w, eta: etaK, area });
+    const wL = isSplitModel ? theta[base + 2] : theta[base + 2];
+    const wR = isSplitModel ? theta[base + 3] : theta[base + 2];
+    const w = isSplitModel ? 0.5 * (wL + wR) : theta[base + 2];
+    const etaK = isSplitModel
+      ? theta[base + 4]
+      : optimizeEta
+        ? theta[base + 3]
+        : model === 'lorentzian'
+          ? 1
+          : 0;
+    const area = computePeakArea(amp, isSplitModel ? wL : w, model, etaK, isSplitModel ? wR : undefined);
+    const integralBreadthDeg = amp > 1e-12 ? area / amp : w;
+    const breadthForScherrer = broadeningInput === 'integral-breadth' ? integralBreadthDeg : w;
+    let betaCorr: number | null = null;
+    if (breadthForScherrer > betaInstDeg) {
+      betaCorr =
+        correctionMode === 'gaussian'
+          ? Math.sqrt(Math.max(0, breadthForScherrer * breadthForScherrer - betaInstDeg * betaInstDeg))
+          : breadthForScherrer - betaInstDeg;
+    }
+    const cosTheta = Math.cos(((x0 / 2) * Math.PI) / 180);
+    const betaRad = betaCorr !== null ? (betaCorr * Math.PI) / 180 : 0;
+    const scherrerSizeNm =
+      betaCorr !== null && betaRad > 1e-9 && cosTheta > 1e-9
+        ? (shapeFactorK * (lambdaAngstrom / 10)) / (betaRad * cosTheta)
+        : null;
+    rawComps.push({
+      twoTheta0: x0,
+      amplitude: amp,
+      fwhmObs: w,
+      ...(isSplitModel
+        ? { fwhmLeft: wL, fwhmRight: wR, asymmetryIndex: wR > 1e-9 ? wL / wR : 1 }
+        : {}),
+      integralBreadthDeg,
+      scherrerSizeNm,
+      eta: etaK,
+      area,
+    });
   }
   rawComps.sort((a, b) => a.twoTheta0 - b.twoTheta0);
 
@@ -1757,19 +1998,42 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     dSpacing: computeDSpacing(c.twoTheta0, lambdaAngstrom) ?? NaN,
     amplitude: c.amplitude,
     fwhmObs: c.fwhmObs,
+    fwhmLeft: c.fwhmLeft,
+    fwhmRight: c.fwhmRight,
+    asymmetryIndex: c.asymmetryIndex,
+    integralBreadthDeg: c.integralBreadthDeg,
+    scherrerSizeNm: c.scherrerSizeNm,
     eta: c.eta,
     area: c.area,
     areaPct: (c.area / totalArea) * 100,
     curve: xsGrid.map((x) => ({
       x,
-      y: baselineAt(x) + evalPeakProfile(x, c.twoTheta0, c.fwhmObs, c.amplitude, model, c.eta),
+      y:
+        baselineAt(x) +
+        evalPeakProfile(
+          x,
+          c.twoTheta0,
+          isSplitModel ? (c.fwhmLeft ?? c.fwhmObs) : c.fwhmObs,
+          c.amplitude,
+          model,
+          c.eta,
+          isSplitModel ? c.fwhmRight : undefined
+        ),
     })),
   }));
 
   const compositeCurve: Point2D[] = xsGrid.map((x) => {
     let sum = baselineAt(x);
     for (const c of rawComps) {
-      sum += evalPeakProfile(x, c.twoTheta0, c.fwhmObs, c.amplitude, model, c.eta);
+      sum += evalPeakProfile(
+        x,
+        c.twoTheta0,
+        isSplitModel ? (c.fwhmLeft ?? c.fwhmObs) : c.fwhmObs,
+        c.amplitude,
+        model,
+        c.eta,
+        isSplitModel ? c.fwhmRight : undefined
+      );
     }
     return { x, y: sum };
   });
@@ -1779,25 +2043,38 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     { x: maxTwoTheta, y: baselineAt(maxTwoTheta) },
   ];
 
-  // Residuals at experimental window points & R^2
+  // Residuals at experimental window points, R^2, and R_wp (%)
   let meanNet = 0;
   for (let i = 0; i < n; i++) meanNet += netPts[i].y;
   meanNet /= n;
   let ssTot = 0;
   let ssRes = 0;
+  const yObsArr: number[] = [];
+  const yCalcArr: number[] = [];
   const residualCurve: Point2D[] = windowPts.map((p, i) => {
     let predNet = 0;
     for (const c of rawComps) {
-      predNet += evalPeakProfile(p.x, c.twoTheta0, c.fwhmObs, c.amplitude, model, c.eta);
+      predNet += evalPeakProfile(
+        p.x,
+        c.twoTheta0,
+        isSplitModel ? (c.fwhmLeft ?? c.fwhmObs) : c.fwhmObs,
+        c.amplitude,
+        model,
+        c.eta,
+        isSplitModel ? c.fwhmRight : undefined
+      );
     }
     const r = netPts[i].y - predNet;
     ssRes += r * r;
     const dMean = netPts[i].y - meanNet;
     ssTot += dMean * dMean;
+    yObsArr.push(p.y);
+    yCalcArr.push(baselineAt(p.x) + predNet);
     return { x: p.x, y: r };
   });
 
   const fitRSquared = ssTot > 1e-12 ? Math.max(0, Math.min(1, 1 - ssRes / ssTot)) : 1;
+  const rWpPct = computeWeightedProfileRwp(yObsArr, yCalcArr);
 
   return {
     valid: true,
@@ -1807,6 +2084,7 @@ export function deconvolvePeakWindow(params: DeconvolvePeakParams): Deconvolutio
     baselineCurve,
     residualCurve,
     fitRSquared,
+    rWpPct,
     rmseIntensity: Math.sqrt(ssRes / n),
   };
 }

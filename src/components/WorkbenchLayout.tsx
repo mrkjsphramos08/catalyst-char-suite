@@ -460,7 +460,9 @@ export const ModuleWorkbench: React.FC<ModuleWorkbenchProps> = ({
 
         {/* Zone 3: Independently Scrollable Inspector Body */}
         <div role="tabpanel" className="flex-1 overflow-y-auto min-h-0">
-          {inspectorTab === 'analyze' ? analyzeTabContent : libraryTabContent}
+          <React.Fragment key={inspectorTab}>
+            {inspectorTab === 'analyze' ? analyzeTabContent : libraryTabContent}
+          </React.Fragment>
         </div>
       </aside>
 

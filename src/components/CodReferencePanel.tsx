@@ -22,6 +22,7 @@ import {
   fetchCodCif,
   formatCodFormulaHill,
   getEffectiveRFactor,
+  parseElementList,
   processCodResults,
   searchCod,
   type CodFetchError,
@@ -48,6 +49,7 @@ export interface LoadedReferencePhase {
   color: string;
   visible: boolean;
   scale: number; // 0.2 to 1.0
+  latticeShiftPct?: number; // -2.0 to +2.0 % (Δd/d Vegard solid-solution shift)
   peaks: SimulatedStickPeak[];
   expandedAtomCount: number;
 }
@@ -62,6 +64,7 @@ interface CodReferencePanelProps {
   onAddPhase: (phase: Omit<LoadedReferencePhase, 'color'>) => void;
   onTogglePhaseVisible: (id: string) => void;
   onUpdatePhaseScale: (id: string, scale: number) => void;
+  onUpdatePhaseShift?: (id: string, shiftPct: number) => void;
   onRemovePhase: (id: string) => void;
   onIndexWhWithPhase?: (id: string) => { matched: number; total: number };
 }
@@ -148,6 +151,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   onAddPhase,
   onTogglePhaseVisible,
   onUpdatePhaseScale,
+  onUpdatePhaseShift,
   onRemovePhase,
   onIndexWhWithPhase,
 }) => {
@@ -166,6 +170,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   const [proxyPrefix, setProxyPrefix] = useState('');
 
   const [searching, setSearching] = useState(false);
+  const [refreshingRepeat, setRefreshingRepeat] = useState(false);
+  const [searchStatusText, setSearchStatusText] = useState<string | null>(null);
   const [loadingCodId, setLoadingCodId] = useState<string | null>(null);
   const [rawResults, setRawResults] = useState<CodSearchEntry[] | null>(null);
   const [indexedFeedback, setIndexedFeedback] = useState<Record<string, string>>({});
@@ -178,6 +184,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
 
   const [isDraggingCif, setIsDraggingCif] = useState(false);
   const cifInputRef = useRef<HTMLInputElement | null>(null);
+  const lastQueryKeyRef = useRef<string | null>(null);
 
   const atLimit = loadedPhases.length >= 3;
   const loadedCodIdSet = useMemo(
@@ -201,59 +208,103 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
     });
   }, [rawResults, uniquePolymorphs, sortBy, filterText]);
 
-  const runSearch = async (query: {
-    elements: string;
-    exactElements: boolean;
-    formula: string;
-    sg: string;
-    text: string;
-    codId: string;
-  }) => {
+  const runSearch = async (
+    query: {
+      elements: string;
+      exactElements: boolean;
+      formula: string;
+      sg: string;
+      text: string;
+      codId: string;
+    },
+    options?: { forceRefresh?: boolean }
+  ) => {
+    const queryKey = JSON.stringify({ ...query, proxyPrefix });
+    const isRepeat = Boolean(
+      options?.forceRefresh || (lastQueryKeyRef.current === queryKey && rawResults !== null)
+    );
+
     setErrorState(null);
     setSearching(true);
+    setRefreshingRepeat(isRepeat);
+    const minPulse = isRepeat
+      ? new Promise<void>((resolve) => setTimeout(resolve, 160))
+      : Promise.resolve();
+
     try {
-      const entries = await searchCod({
-        elements: query.elements,
-        exactElements: query.exactElements,
-        formula: query.formula,
-        sg: query.sg,
-        text: query.text,
-        codId: query.codId,
-        limit: 50,
-        proxyPrefix,
-      });
+      const [entries] = await Promise.all([
+        searchCod({
+          elements: query.elements,
+          exactElements: query.exactElements,
+          formula: query.formula,
+          sg: query.sg,
+          text: query.text,
+          codId: query.codId,
+          limit: 50,
+          proxyPrefix,
+          bypassCache: isRepeat,
+        }),
+        minPulse,
+      ]);
+      lastQueryKeyRef.current = queryKey;
       setRawResults(entries);
       setFilterText('');
       if (entries.length === 0) {
+        setSearchStatusText(null);
         setErrorState({
           message:
             'No matching COD entries found. Try broadening elements, formula, or space group.',
         });
+      } else {
+        const elCount = parseElementList(query.elements).length;
+        const scopeWord =
+          query.exactElements && elCount === 2
+            ? 'binary phases'
+            : query.exactElements && elCount === 3
+            ? 'ternary phases'
+            : entries.length === 1
+            ? 'phase'
+            : 'phases';
+        const shownCount = processCodResults(entries, {
+          uniquePolymorphs,
+          sortBy,
+          filterText: '',
+        }).length;
+        setSearchStatusText(
+          `${isRepeat ? 'Updated' : 'Loaded'} · ${shownCount} ${scopeWord}`
+        );
       }
     } catch (err) {
-      const codErr = err as CodFetchError;
-      const fallbackUrl =
-        codErr.directUrl ??
-        (query.codId.trim()
-          ? buildCodCifUrl(query.codId)
-          : buildCodSearchUrl({
-              elements: query.elements,
-              exactElements: query.exactElements,
-              formula: query.formula,
-              sg: query.sg,
-              text: query.text,
-              codId: query.codId,
-            }));
-      setErrorState({
-        message: codErr.message || 'COD search failed.',
-        directUrl: codErr.isCorsOrNetwork || codErr.directUrl ? fallbackUrl : undefined,
-        codId: query.codId.trim() || undefined,
-        retryAction: () => {
-          void runSearch(query);
-        },
-      });
+      await minPulse;
+      // If a repeat refresh fails while offline but we already have cached entries for the exact same query, keep them visible and note cache fallback
+      if (isRepeat && lastQueryKeyRef.current === queryKey && rawResults && rawResults.length > 0) {
+        setSearchStatusText(`Refreshed from cache · ${displayedResults.length} phases`);
+      } else {
+        const codErr = err as CodFetchError;
+        const fallbackUrl =
+          codErr.directUrl ??
+          (query.codId.trim()
+            ? buildCodCifUrl(query.codId)
+            : buildCodSearchUrl({
+                elements: query.elements,
+                exactElements: query.exactElements,
+                formula: query.formula,
+                sg: query.sg,
+                text: query.text,
+                codId: query.codId,
+              }));
+        setErrorState({
+          message: codErr.message || 'COD search failed.',
+          directUrl: codErr.isCorsOrNetwork || codErr.directUrl ? fallbackUrl : undefined,
+          codId: query.codId.trim() || undefined,
+          retryAction: () => {
+            void runSearch(query, { forceRefresh: true });
+          },
+        });
+      }
     } finally {
       setSearching(false);
+      setRefreshingRepeat(false);
     }
   };
 
@@ -553,6 +604,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
         <button
           type="submit"
           disabled={searching}
+          data-testid="cod-search-submit"
           className="w-full h-7 inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-white bg-[#18181B] hover:bg-[#27272A] disabled:opacity-45 rounded transition-colors whitespace-nowrap"
         >
           {searching ? (
@@ -560,8 +612,23 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           ) : (
             <Search className="w-3.5 h-3.5" aria-hidden="true" />
           )}
-          <span>{searching ? 'Searching COD…' : 'Search COD'}</span>
+          <span>
+            {searching
+              ? refreshingRepeat
+                ? 'Refreshing COD…'
+                : 'Searching COD…'
+              : 'Search COD'}
+          </span>
         </button>
+        {searchStatusText && !searching && (
+          <div
+            role="status"
+            data-testid="cod-search-status"
+            className="text-[10.5px] font-mono text-[var(--ink-muted)] text-right tabular-nums"
+          >
+            {searchStatusText}
+          </div>
+        )}
       </form>
 
       {/* Inline Error / Timeout Retry / CORS Fallback Banner */}
@@ -835,9 +902,9 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
             const match = phaseMatchScores[phase.id];
             const matchDotColor =
               match && match.total > 0
-                ? match.scorePct >= 70
+                ? match.fomPct >= 70
                   ? '#0F766E'
-                  : match.scorePct >= 40
+                  : match.fomPct >= 40
                   ? '#B45309'
                   : '#8A8A84'
                 : '#8A8A84';
@@ -863,7 +930,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                         {match && match.total > 0 && (
                           <span
                             data-testid={`phase-match-score-${phase.id}`}
-                            title={`${match.matched}/${match.total} top reference sticks (I ≥ 10%) within ±0.25° of detected experimental peaks`}
+                            title={`DIFFRAC.EVA intensity-weighted FOM = ${match.fomPct}% (${match.matched}/${match.total} reference sticks with I ≥ 10% matched within ±0.25°)`}
                             className="inline-flex items-center gap-1 text-[10px] font-mono font-medium text-[#141413] tabular-nums"
                           >
                             <span
@@ -871,7 +938,10 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                               style={{ backgroundColor: matchDotColor }}
                               aria-hidden="true"
                             />
-                            <span>{match.scorePct}%</span>
+                            <span>FOM {match.fomPct}%</span>
+                            <span className="text-[var(--ink-muted)]">
+                              ({match.matched}/{match.total})
+                            </span>
                           </span>
                         )}
                         <span className="font-mono text-[10px] text-[var(--ink-muted)]">
@@ -927,7 +997,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <label className="text-[10px] text-[#575753] shrink-0">Scale</label>
+                  <label className="text-[10px] text-[#575753] shrink-0 w-9">Scale</label>
                   <input
                     type="range"
                     aria-label={`${phase.formula} stick scale height`}
@@ -938,10 +1008,47 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
                     onChange={(e) => onUpdatePhaseScale(phase.id, Number(e.target.value))}
                     className="flex-1"
                   />
-                  <span className="font-mono text-[10px] text-[#575753] w-8 text-right tabular-nums">
+                  <span className="font-mono text-[10px] text-[#575753] w-11 text-right tabular-nums">
                     {Math.round(phase.scale * 100)}%
                   </span>
                 </div>
+
+                {onUpdatePhaseShift && (
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      className="text-[10px] text-[#575753] shrink-0 w-9"
+                      title="Vegard solid-solution lattice expansion/contraction (Δd/d %)"
+                    >
+                      Δd/d
+                    </label>
+                    <input
+                      type="range"
+                      aria-label={`${phase.formula} lattice shift percent`}
+                      data-testid={`phase-lattice-shift-${phase.id}`}
+                      min={-2.0}
+                      max={2.0}
+                      step={0.05}
+                      value={phase.latticeShiftPct ?? 0}
+                      onChange={(e) => onUpdatePhaseShift(phase.id, Number(e.target.value))}
+                      className="flex-1"
+                    />
+                    <span className="font-mono text-[10px] text-[#575753] w-11 text-right tabular-nums">
+                      {(phase.latticeShiftPct ?? 0) >= 0 ? '+' : ''}
+                      {(phase.latticeShiftPct ?? 0).toFixed(2)}%
+                    </span>
+                    {Math.abs(phase.latticeShiftPct ?? 0) > 1e-6 && (
+                      <button
+                        type="button"
+                        onClick={() => onUpdatePhaseShift(phase.id, 0)}
+                        title="Reset lattice shift to 0%"
+                        aria-label={`Reset ${phase.formula} lattice shift to 0%`}
+                        className="h-6 min-w-[24px] px-1.5 text-[10px] font-mono text-[#575753] hover:text-[#141413] border border-[#D4D4CE] rounded bg-[#F7F7F5]"
+                      >
+                        0%
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-1.5">
                   <button

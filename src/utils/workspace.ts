@@ -6,8 +6,15 @@ import type {
   PeakProfileModel,
   RadiationSource,
   SavitzkyGolayWindow,
+  ScherrerBroadeningInput,
   WhPeakEntry,
+  XrdPeakProfileModel,
 } from '../math/xrd';
+import type {
+  XrdNormalizationMode,
+  XrdXAxisMode,
+  XrdYScaleMode,
+} from '../math/xrdPreprocess';
 import {
   createDefaultSupportSubtractionState,
   type XrdSupportSubtractionState,
@@ -51,7 +58,7 @@ import {
 import { formatFixed, formatR2 } from './formatters';
 import { getDefaultActiveFtirGroupIds } from './ftirOverlays';
 
-export const PHASELAB_VERSION = 'PhaseLab v1.0.0' as const;
+export const PHASELAB_VERSION = 'PhaseLab v1.2.0' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
 
@@ -78,6 +85,9 @@ export interface XrdDatasetSlot {
   presetId: string | null;
   uploaded: UploadedDataset | null;
   points: Point2D[];
+  visible?: boolean;
+  color?: string;
+  normMode?: 'raw' | 'max100';
 }
 
 export interface XrdWorkspaceState {
@@ -88,7 +98,18 @@ export interface XrdWorkspaceState {
   sgWindow: SavitzkyGolayWindow;
   stripKAlpha2: boolean;
   baselineMode: BaselineMode;
+  snipWindow: number;
+  splineAnchors: number;
+  showFittedBaseline: boolean;
   normalize: boolean;
+  normalizationMode: XrdNormalizationMode;
+  xAxisMode: XrdXAxisMode;
+  yScaleMode: XrdYScaleMode;
+  cropEnabled: boolean;
+  cropMin: number;
+  cropMax: number;
+  zeroOffsetDeg: number;
+  compareDisplayMode: 'overlay' | 'waterfall';
   verticalOffset: number;
   showRefSticks: boolean;
   showAmorphousHalo: boolean;
@@ -96,11 +117,13 @@ export interface XrdWorkspaceState {
   peakMin: number;
   peakMax: number;
   deconvPeakCount: 1 | 2 | 3;
-  profileModel: PeakProfileModel;
+  profileModel: XrdPeakProfileModel;
   eta: number;
   betaInst: number;
   corrMode: BroadeningCorrectionMode;
   shapeFactorK: number;
+  scherrerBroadeningInput: ScherrerBroadeningInput;
+  showFitResidualSubAxis: boolean;
   ratioPeakAId: string | null;
   ratioPeakBId: string | null;
   whPeaks: WhPeakEntry[];
@@ -243,7 +266,9 @@ export interface XrdKpis {
   dSpacingAngstrom: number | null;
   fwhmObsDeg: number | null;
   fwhmCorrDeg: number | null;
+  integralBreadthDeg?: number | null;
   fitRSquared: number | null;
+  fitRWpPct?: number | null;
   scherrerSizeNm: number | null;
   whCrystalliteSizeNm: number | null;
   whMicrostrainPct: number | null;
@@ -379,7 +404,18 @@ export function createDefaultXrdState(): XrdWorkspaceState {
     sgWindow: 0,
     stripKAlpha2: false,
     baselineMode: 'none',
+    snipWindow: 24,
+    splineAnchors: 10,
+    showFittedBaseline: false,
     normalize: false,
+    normalizationMode: 'none',
+    xAxisMode: 'twoTheta',
+    yScaleMode: 'linear',
+    cropEnabled: false,
+    cropMin: 5,
+    cropMax: 90,
+    zeroOffsetDeg: 0,
+    compareDisplayMode: 'overlay',
     verticalOffset: 0,
     showRefSticks: true,
     showAmorphousHalo: false,
@@ -392,6 +428,8 @@ export function createDefaultXrdState(): XrdWorkspaceState {
     betaInst: 0.08,
     corrMode: 'gaussian',
     shapeFactorK: 0.9,
+    scherrerBroadeningInput: 'fwhm',
+    showFitResidualSubAxis: false,
     ratioPeakAId: null,
     ratioPeakBId: null,
     whPeaks: [],
@@ -589,6 +627,8 @@ export function hydrateModulesState(
     ? {
         ...defaults.xrd,
         ...xrdRaw,
+        normalizationMode:
+          xrdRaw.normalizationMode ?? (xrdRaw.normalize ? 'minmax01' : 'none'),
         datasets:
           Array.isArray(xrdRaw.datasets) && xrdRaw.datasets.length > 0
             ? xrdRaw.datasets.map((slot) => {
@@ -610,6 +650,9 @@ export function hydrateModulesState(
           ...(xrdRaw.supportSubtraction ?? {}),
           uploadedPoints: Array.isArray(xrdRaw.supportSubtraction?.uploadedPoints)
             ? xrdRaw.supportSubtraction.uploadedPoints
+            : [],
+          exclusionZones: Array.isArray(xrdRaw.supportSubtraction?.exclusionZones)
+            ? xrdRaw.supportSubtraction.exclusionZones
             : [],
         },
       }

@@ -173,9 +173,13 @@ export function assessMixedMaterials(
   };
 }
 
-function formatProfileModelLabel(model: 'gaussian' | 'lorentzian' | 'pseudo-voigt', eta: number): string {
+function formatProfileModelLabel(
+  model: 'gaussian' | 'lorentzian' | 'pseudo-voigt' | 'split-pseudo-voigt',
+  eta: number
+): string {
   if (model === 'gaussian') return 'Gaussian';
   if (model === 'lorentzian') return 'Lorentzian';
+  if (model === 'split-pseudo-voigt') return `Split P-Voigt (η = ${formatFixed(eta, 2)})`;
   return `P-Voigt (η = ${formatFixed(eta, 2)})`;
 }
 
@@ -439,10 +443,11 @@ export function buildSampleDossierReport(
       value: x.fitRSquared !== null ? xd.activeR2 : null,
       uncertainty: null,
       unit: '—',
-      method:
+      method: `${
         xm.deconvPeakCount > 1
           ? `LM ${xm.deconvPeakCount}-Peak ${xrdProfileLabel}`
-          : `LM Single-Peak ${xrdProfileLabel}`,
+          : `LM Single-Peak ${xrdProfileLabel}`
+      }${x.fitRWpPct !== null && x.fitRWpPct !== undefined ? ` · R_wp = ${xd.fitRWp}%` : ''}`,
       status: x.fitRSquared !== null ? 'ok' : 'not_run',
       actionTarget: { tab: 'xrd', subTab: 'fit' },
     },
@@ -453,7 +458,9 @@ export function buildSampleDossierReport(
       value: x.scherrerSizeNm !== null ? xd.scherrerSize : null,
       uncertainty: null,
       unit: 'nm',
-      method: `Scherrer (K = ${formatFixed(xm.shapeFactorK, 2)}, ${xrdCorrLabel})`,
+      method: `Scherrer (K = ${formatFixed(xm.shapeFactorK, 2)}, ${xrdCorrLabel}${
+        xm.scherrerBroadeningInput === 'integral-breadth' ? ', β_int' : ''
+      })`,
       status: x.scherrerSizeNm !== null ? 'ok' : 'not_run',
       actionTarget: { tab: 'xrd', subTab: 'fit' },
     },
@@ -1042,9 +1049,33 @@ export function buildSampleDossierReport(
   const reproducibilityParams: ReproducibilityParamItem[] = [
     // XRD
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Radiation Wavelength (λ₁)', value: xrdRadMeta.symbol },
-    { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Preprocessing', value: `SG ${xm.sgWindow === 0 ? 'Off' : `${xm.sgWindow}-pt`} · Kα₂ ${xm.stripKAlpha2 ? 'Stripped' : 'Kept'} · Baseline ${xm.baselineMode}` },
+    {
+      moduleId: 'xrd',
+      moduleLabel: 'XRD',
+      key: 'Preprocessing',
+      value: `SG ${xm.sgWindow === 0 ? 'Off' : `${xm.sgWindow}-pt`} · Kα₂ ${xm.stripKAlpha2 ? 'Stripped' : 'Kept'} · Baseline ${
+        xm.baselineMode === 'snip'
+          ? `SNIP (m=${xm.snipWindow ?? 24})`
+          : xm.baselineMode === 'anchor-spline'
+            ? `Anchor Spline (${xm.splineAnchors ?? 10} pts)`
+            : xm.baselineMode
+      }${
+        derived.xrd.effectiveNormalizationMode !== 'none'
+          ? ` · Norm ${derived.xrd.effectiveNormalizationMode}`
+          : ''
+      }${xm.cropEnabled ? ` · Crop [${formatFixed(xm.cropMin, 1)}–${formatFixed(xm.cropMax, 1)}°]` : ''}${
+        Math.abs(xm.zeroOffsetDeg ?? 0) > 1e-4 ? ` · Δ2θ_cal ${formatFixed(xm.zeroOffsetDeg, 3)}°` : ''
+      }`,
+    },
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Peak Window & Model', value: `[${formatFixed(xm.peakMin, 2)}, ${formatFixed(xm.peakMax, 2)}°] · ${xm.deconvPeakCount}-peak ${xrdProfileLabel}` },
-    { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Scherrer Constants', value: `βᵢ = ${formatFixed(xm.betaInst, 2)}° · K = ${formatFixed(xm.shapeFactorK, 2)} · ${xm.corrMode}` },
+    {
+      moduleId: 'xrd',
+      moduleLabel: 'XRD',
+      key: 'Scherrer Constants',
+      value: `βᵢ = ${formatFixed(xm.betaInst, 2)}° · K = ${formatFixed(xm.shapeFactorK, 2)} · ${xm.corrMode} (${
+        xm.scherrerBroadeningInput === 'integral-breadth' ? 'β_int' : 'FWHM'
+      })`,
+    },
     { moduleId: 'xrd', moduleLabel: 'XRD', key: 'Lattice System & W-H Peaks', value: `${xm.crystalSystem} · ${xm.whPeaks.length} peaks` },
     ...(isDxrdActive
       ? [
@@ -1060,9 +1091,13 @@ export function buildSampleDossierReport(
             moduleId: 'xrd' as const,
             moduleLabel: 'XRD',
             key: 'd-XRD Scale & Shift',
-            value: `k = ${formatFixed(xrdSub.scale, 3)} · Δ2θ = ${formatFixed(xrdSub.shiftDeg, 3)}° · Clamp Neg. ${
-              xrdSubCfg.clampNegative ? 'On' : 'Off'
-            }`,
+            value: `k = ${formatFixed(xrdSub.scale, 3)} · Δ2θ = ${formatFixed(xrdSub.shiftDeg, 3)}°${
+              xrdSub.alignmentModel === 'displacement-strain'
+                ? ` + s·cosθ (${formatFixed(xrdSub.displacementS, 3)}°) + ε·tanθ (${formatFixed(xrdSub.strainEps, 3)}°)`
+                : ''
+            }${xrdSub.preNormMode !== 'none' ? ` · Pre-Norm ${xrdSub.preNormMode}` : ''}${
+              xrdSub.widthBlurSigma > 1e-4 ? ` · Blur σ = ${formatFixed(xrdSub.widthBlurSigma, 3)}°` : ''
+            } · Clamp Neg. ${xrdSubCfg.clampNegative ? 'On' : 'Off'}`,
           },
           ...(xrdSubCfg.useAnchorWindow
             ? [
@@ -1071,6 +1106,28 @@ export function buildSampleDossierReport(
                   moduleLabel: 'XRD',
                   key: 'd-XRD Anchor Window',
                   value: `[${formatFixed(xrdSubCfg.anchorMin, 2)}, ${formatFixed(xrdSubCfg.anchorMax, 2)}°]`,
+                },
+              ]
+            : []),
+          ...(xrdSubCfg.rangeOnlyEnabled
+            ? [
+                {
+                  moduleId: 'xrd' as const,
+                  moduleLabel: 'XRD',
+                  key: 'd-XRD Active Range',
+                  value: `[${formatFixed(xrdSubCfg.subRangeMin, 1)}, ${formatFixed(xrdSubCfg.subRangeMax, 1)}°]`,
+                },
+              ]
+            : []),
+          ...(xrdSubCfg.exclusionZones && xrdSubCfg.exclusionZones.length > 0
+            ? [
+                {
+                  moduleId: 'xrd' as const,
+                  moduleLabel: 'XRD',
+                  key: 'd-XRD Exclusion Zones',
+                  value: xrdSubCfg.exclusionZones
+                    .map((z) => `${z.label ? `${z.label} ` : ''}[${formatFixed(z.min, 1)}–${formatFixed(z.max, 1)}°]`)
+                    .join('; '),
                 },
               ]
             : []),

@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Point2D } from '../regression';
 import {
+  DEEP_NEGATIVE_RATIO_THRESHOLD,
   XRD_SUPPORT_PRESETS,
   autoFitSupportSubtraction,
   createDefaultSupportSubtractionState,
@@ -9,7 +10,9 @@ import {
   interpolateSpectrum,
   simulateCifPattern,
 } from '../xrdSubtraction';
+import { XRD_PRESETS } from '../../data/presets';
 import {
+  PHASELAB_VERSION,
   createDefaultSampleMetadata,
   createDefaultModulesState,
   parseWorkspaceJson,
@@ -290,5 +293,32 @@ describe('Difference XRD (d-XRD) Math Engine', () => {
       dossierCif.reproducibilityParams.some((p) => p.key === 'd-XRD CIF Simulation'),
       'Appendix B must include d-XRD CIF Simulation params'
     );
+  });
+
+  it('triggers localized deep-negative misalignment warning on crystalline Bare LiCoO2 subtraction with Δ2θ = +0.08°', () => {
+    const licoo2Cat = XRD_PRESETS.find((p) => p.id === 'licoo2') ?? XRD_PRESETS[0];
+    const bareLicoo2 = XRD_SUPPORT_PRESETS.find((p) => p.id === 'bare-licoo2');
+    assert.ok(bareLicoo2, 'Bare LiCoO2 support preset must exist');
+
+    const res = evaluateSupportSubtraction(licoo2Cat.points, bareLicoo2.points, {
+      scale: 1.0,
+      shiftDeg: 0.08,
+      clampNegative: false,
+    });
+
+    assert.ok(
+      res.deepNegativeRatio > DEEP_NEGATIVE_RATIO_THRESHOLD,
+      `Expected deepNegativeRatio > ${DEEP_NEGATIVE_RATIO_THRESHOLD}, got ${res.deepNegativeRatio.toFixed(4)}`
+    );
+    assert.equal(res.hasNegativeResiduals, true);
+    assert.ok(
+      res.overSubtractionWarning !== null &&
+        /deep negative residual lobes|fall below zero/i.test(res.overSubtractionWarning),
+      `Expected misalignment warning, got: ${res.overSubtractionWarning}`
+    );
+  });
+
+  it('reports PhaseLab v1.2.0 across workspace version metadata', () => {
+    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.2.0');
   });
 });

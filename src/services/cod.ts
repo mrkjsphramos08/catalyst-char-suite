@@ -7,6 +7,7 @@ export interface CodSearchParams {
   codId?: string;
   limit?: number;
   proxyPrefix?: string;
+  bypassCache?: boolean;
 }
 
 export interface CodSearchEntry {
@@ -519,7 +520,7 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
   const requestUrl = buildCodSearchRequestUrl(params);
   const cacheKey = `${requestUrl}::limit=${limit}`;
 
-  const cached = codSearchCache.get(cacheKey);
+  const cached = !params.bypassCache ? codSearchCache.get(cacheKey) : undefined;
   if (cached) {
     return [...cached];
   }
