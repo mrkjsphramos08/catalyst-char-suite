@@ -13,6 +13,11 @@ import {
   sanitizeFilename,
   type PlotExportOptions,
 } from '../utils/plotExport';
+import {
+  computePhysicalExportDimensions,
+  JOURNAL_PRESETS,
+  type JournalPresetId,
+} from '../utils/xrdFigureStyle';
 
 export interface PlotCsvExportConfig {
   filename: string;
@@ -23,8 +28,15 @@ export interface PlotCsvExportConfig {
 
 interface ExportPlotMenuProps {
   baseFilename: string;
-  getSvgString: (options?: PlotExportOptions) => { svg: string; width: number; height: number } | null;
+  getSvgString: (options?: PlotExportOptions) => {
+    svg: string;
+    width: number;
+    height: number;
+    svgWidthAttr?: string;
+    svgHeightAttr?: string;
+  } | null;
   csvExport?: PlotCsvExportConfig;
+  journalPreset?: JournalPresetId;
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -67,13 +79,26 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
   baseFilename,
   getSvgString,
   csvExport,
+  journalPreset = 'workbench',
 }) => {
   const [open, setOpen] = useState(false);
-  const [exportingPng, setExportingPng] = useState(false);
+  const [exportingDpi, setExportingDpi] = useState<300 | 600 | null>(null);
+  const isJournalMode = journalPreset !== 'workbench';
+  const presetSpec = JOURNAL_PRESETS[journalPreset] ?? JOURNAL_PRESETS.workbench;
   const [background, setBackground] = useState<'white' | 'transparent'>('white');
-  const [includeTitle, setIncludeTitle] = useState(true);
+  const [includeTitle, setIncludeTitle] = useState(!isJournalMode);
   const containerRef = useRef<HTMLDivElement>(null);
   const { showToast } = useToast();
+
+  // Sync sensible publication defaults when switching between Workbench and Journal presets
+  useEffect(() => {
+    setIncludeTitle(journalPreset === 'workbench');
+    if (JOURNAL_PRESETS[journalPreset]?.preferTransparent) {
+      setBackground('transparent');
+    } else {
+      setBackground('white');
+    }
+  }, [journalPreset]);
 
   useEffect(() => {
     if (!open) return;
@@ -95,43 +120,58 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
 
   const exportOptions: PlotExportOptions = { background, includeTitle };
 
+  const previewPhys300 = computePhysicalExportDimensions(journalPreset, 300, 820, 420);
+  const previewPhys600 = computePhysicalExportDimensions(journalPreset, 600, 820, 420);
+
   const handleExportSvg = () => {
     const data = getSvgString(exportOptions);
     if (!data) return;
     const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
-    const filename = `${cleanBase}.svg`;
+    const suffix = isJournalMode ? `_${journalPreset}` : '';
+    const filename = `${cleanBase}${suffix}.svg`;
     const blob = new Blob([data.svg], { type: 'image/svg+xml;charset=utf-8' });
     triggerBlobDownload(blob, filename);
     setOpen(false);
+    const dimDetail =
+      data.svgWidthAttr && data.svgHeightAttr && isJournalMode
+        ? `${data.svgWidthAttr} × ${data.svgHeightAttr}`
+        : `${background === 'transparent' ? 'transparent' : 'white'}${includeTitle ? ' · titled' : ''}`;
     showToast({
       message: 'Exported SVG vector figure',
-      detail: `${filename} (${background === 'transparent' ? 'transparent' : 'white'}${includeTitle ? ' · titled' : ''})`,
+      detail: `${filename} (${dimDetail})`,
     });
   };
 
-  const handleExportPng = async () => {
+  const handleExportPng = async (dpi: 300 | 600) => {
     const data = getSvgString(exportOptions);
-    if (!data || exportingPng) return;
-    setExportingPng(true);
+    if (!data || exportingDpi !== null) return;
+    setExportingDpi(dpi);
 
     const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
+    const suffix = isJournalMode ? `_${journalPreset}` : '';
     try {
+      const dims = computePhysicalExportDimensions(journalPreset, dpi, data.width, data.height);
       const { blob, pixelWidth, pixelHeight } = await renderSvgToPngBlob(
         data.svg,
         data.width,
         data.height,
-        { scale: 3, background }
+        {
+          scale: dpi === 600 ? 6 : 3,
+          targetPixelWidth: dims.isPhysicalJournal ? dims.pixelWidth : undefined,
+          targetPixelHeight: dims.isPhysicalJournal ? dims.pixelHeight : undefined,
+          background,
+        }
       );
-      const filename = `${cleanBase}_300dpi.png`;
+      const filename = `${cleanBase}${suffix}_${dpi}dpi.png`;
       triggerBlobDownload(blob, filename);
       showToast({
-        message: 'Exported 300 DPI PNG',
+        message: `Exported ${dpi} DPI PNG`,
         detail: `${filename} (${pixelWidth} × ${pixelHeight} px · ${background})`,
       });
     } catch {
       showToast({ message: 'PNG rasterization failed', tone: 'error' });
     } finally {
-      setExportingPng(false);
+      setExportingDpi(null);
       setOpen(false);
     }
   };
@@ -190,8 +230,20 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
         <div
           role="menu"
           data-testid="export-plot-menu"
-          className="absolute right-0 top-7 z-30 w-60 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg py-1.5"
+          className="absolute right-0 top-7 z-30 w-64 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-popover)] shadow-lg py-1.5"
         >
+          {/* Active Journal Preset Dimension Summary */}
+          {isJournalMode && (
+            <div className="px-2.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)] text-[10.5px] text-[var(--ink-secondary)] flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--ink-primary)] truncate">
+                {presetSpec.shortLabel}
+              </span>
+              <span className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                {previewPhys600.svgWidthAttr} × {previewPhys600.svgHeightAttr}
+              </span>
+            </div>
+          )}
+
           {/* Compact Figure Options */}
           <div className="px-2.5 pb-1.5 mb-1 border-b border-[var(--border-hairline)] space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -247,6 +299,7 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
           <button
             type="button"
             role="menuitem"
+            data-testid="export-svg-btn"
             onClick={handleExportSvg}
             className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--bg-inspector)] transition-colors flex items-start gap-2"
           >
@@ -256,7 +309,9 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
                 SVG Vector
               </div>
               <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5">
-                Embedded fonts + legend · Illustrator ready
+                {isJournalMode
+                  ? `Exact print ${previewPhys600.svgWidthAttr} × ${previewPhys600.svgHeightAttr} · Illustrator ready`
+                  : 'Embedded fonts + legend · Illustrator ready'}
               </div>
             </div>
           </button>
@@ -264,17 +319,41 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
           <button
             type="button"
             role="menuitem"
-            disabled={exportingPng}
-            onClick={handleExportPng}
+            data-testid="export-png-600-btn"
+            disabled={exportingDpi !== null}
+            onClick={() => handleExportPng(600)}
+            className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--bg-inspector)] disabled:opacity-50 transition-colors flex items-start gap-2"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-[var(--ink-primary)] mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-[var(--ink-primary)] leading-tight">
+                {exportingDpi === 600 ? 'Rendering 600 DPI…' : 'PNG 600 DPI (Journal)'}
+              </div>
+              <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5 font-mono tabular-nums">
+                {isJournalMode
+                  ? previewPhys600.summaryLabel
+                  : `6× high-res · ${background === 'white' ? 'white #FFFFFF' : 'transparent'}`}
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="export-png-300-btn"
+            disabled={exportingDpi !== null}
+            onClick={() => handleExportPng(300)}
             className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--bg-inspector)] disabled:opacity-50 transition-colors flex items-start gap-2"
           >
             <ImageIcon className="w-3.5 h-3.5 text-[var(--ink-secondary)] mt-0.5 shrink-0" />
             <div className="min-w-0">
               <div className="text-xs font-medium text-[var(--ink-primary)] leading-tight">
-                {exportingPng ? 'Rendering PNG…' : 'PNG 300 DPI'}
+                {exportingDpi === 300 ? 'Rendering 300 DPI…' : 'PNG 300 DPI'}
               </div>
-              <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5">
-                3× scale · {background === 'white' ? 'white #FFFFFF' : 'transparent alpha'}
+              <div className="text-[10px] text-[var(--ink-muted)] leading-tight mt-0.5 font-mono tabular-nums">
+                {isJournalMode
+                  ? previewPhys300.summaryLabel
+                  : `3× scale · ${background === 'white' ? 'white #FFFFFF' : 'transparent alpha'}`}
               </div>
             </div>
           </button>

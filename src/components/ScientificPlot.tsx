@@ -21,6 +21,24 @@ import {
   downsampleLTTB,
   findNearestPointByX,
 } from '../utils/downsample';
+import {
+  createBrokenAxisMapper,
+  resolveFigureTypography,
+  type AxisBoxStyle,
+  type FigureFontFamily,
+  type FigureFontScale,
+  type GridlineStyle,
+  type HklOrientation,
+  type InsetCorner,
+  type JournalPresetId,
+  type LegendPlacement,
+  type MinorTickSubdivision,
+  type PanelLabelPlacement,
+  type PhaseSymbol,
+  type RefTrackStyle,
+  type StampedPhaseSymbol,
+  type TickDirection,
+} from '../utils/xrdFigureStyle';
 
 export interface StickMetadata {
   formula: string;
@@ -37,6 +55,8 @@ export interface PlotSeries {
   type?: 'line' | 'scatter' | 'line-scatter' | 'sticks';
   strokeWidth?: number;
   dashed?: boolean;
+  /** Optional custom SVG stroke-dasharray (e.g. Grayscale Print palette) */
+  dashArray?: string;
   opacity?: number;
   markerRadius?: number;
   hollowMarkers?: boolean;
@@ -45,8 +65,14 @@ export interface PlotSeries {
   stickLabels?: string[];
   stickMeta?: StickMetadata[];
   stickScale?: number; // 0.1 to 1.0 height multiplier inside stick sub-band
+  /** Short reference tag (e.g. "COD 1534995") shown in publication reference tracks */
+  codTag?: string;
   /** Optional fill color for shading negative excursions below y = 0 (e.g. d-XRD misalignment lobes) */
   negativeFill?: string;
+  /** Optional vertical baseline in data Y coordinates for Waterfall translucent area fills */
+  baselineY?: number;
+  /** Optional translucent fill opacity (0–1) beneath curve down to baselineY */
+  areaFillOpacity?: number;
   /** Optional short label rendered in the right margin of a Waterfall Stack trace (included in PNG/SVG export) */
   rightMarginLabel?: string;
   includeInAutoScale?: boolean;
@@ -115,6 +141,40 @@ export interface PlotSplitLowerPane {
   yScale?: 'linear' | 'sqrt' | 'log';
 }
 
+export interface PlotPublicationStyle {
+  preset: JournalPresetId;
+  axisBox: AxisBoxStyle;
+  mirroredTicks: boolean;
+  tickDirection: TickDirection;
+  minorTicks: MinorTickSubdivision;
+  gridlines: GridlineStyle;
+  hideYNumbers: boolean;
+  frameStrokeWidth: 1.0 | 1.25 | 1.5;
+  fontFamily: FigureFontFamily;
+  fontScale: FigureFontScale;
+  panelLabel: string;
+  panelLabelPlacement: PanelLabelPlacement;
+  legendPlacement: LegendPlacement;
+  hklOrientation: HklOrientation;
+  refTrackStyle: RefTrackStyle;
+  stampedPhaseSymbols?: StampedPhaseSymbol[];
+  phaseSymbolKey?: Array<{
+    id: string;
+    symbol: PhaseSymbol;
+    label: string;
+    color: string;
+  }>;
+  zoomInset?: {
+    enabled: boolean;
+    minX: number;
+    maxX: number;
+    corner: InsetCorner;
+    showCalloutBox: boolean;
+  };
+  axisBreaksEnabled?: boolean;
+  axisBreaks?: Array<{ start: number; end: number }>;
+}
+
 export interface ScientificPlotProps {
   title: string;
   subtitle?: string;
@@ -147,6 +207,8 @@ export interface ScientificPlotProps {
   svgFilename?: string;
   csvExport?: PlotExportCsvConfig;
   headerRight?: React.ReactNode;
+  toolbarBeforeExport?: React.ReactNode;
+  publicationStyle?: PlotPublicationStyle;
   onRangeSelect?: (min: number, max: number) => void;
   rangeSelectLabel?: string;
   rangeSelectDecimals?: number;
@@ -295,6 +357,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   svgFilename = 'phaselab_figure.svg',
   csvExport,
   headerRight,
+  toolbarBeforeExport,
+  publicationStyle,
   onRangeSelect,
   rangeSelectLabel = 'Select Window',
   rangeSelectDecimals = 2,
@@ -546,6 +610,37 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const yDomain = customY ?? autoBounds.yDom;
   const isModifiedView = customX !== null || customY !== null;
 
+  // Publication Figure Studio resolved styling (neutral Workbench defaults when omitted)
+  const typo = useMemo(
+    () =>
+      publicationStyle
+        ? resolveFigureTypography(publicationStyle.fontFamily, publicationStyle.fontScale)
+        : {
+            sansStack: 'IBM Plex Sans, system-ui, sans-serif',
+            monoStack: 'IBM Plex Mono, ui-monospace, monospace',
+            scaleFactor: 1.0,
+          },
+    [publicationStyle]
+  );
+  const axisBox: AxisBoxStyle = publicationStyle?.axisBox ?? 'closed-box';
+  const mirroredTicks = publicationStyle
+    ? axisBox === 'closed-box' && publicationStyle.mirroredTicks
+    : true;
+  const tickDir: TickDirection = publicationStyle?.tickDirection ?? 'inward';
+  const minorSub: MinorTickSubdivision = publicationStyle?.minorTicks ?? 0;
+  const showGridlines = (publicationStyle?.gridlines ?? 'subtle') !== 'off';
+  const hideYNums = Boolean(publicationStyle?.hideYNumbers);
+  const effectiveFrameStroke = publicationStyle
+    ? publicationStyle.preset === 'workbench' && publicationStyle.frameStrokeWidth === 1.0
+      ? 1.15
+      : publicationStyle.frameStrokeWidth
+    : 1.15;
+  const legendPlacement: LegendPlacement = publicationStyle?.legendPlacement ?? 'top';
+  const hklOrientation: HklOrientation = publicationStyle?.hklOrientation ?? 'horizontal';
+  const refTrackStyle: RefTrackStyle = publicationStyle?.refTrackStyle ?? 'bar-jcpds';
+  const panelLabelText = (publicationStyle?.panelLabel ?? '').trim();
+  const panelLabelPlacement: PanelLabelPlacement = publicationStyle?.panelLabelPlacement ?? 'inside';
+
   const effectiveHeight = fillHeight ? Math.max(180, svgHeight) : height;
   const stickSeriesList = useMemo(
     () => series.filter((s) => s.type === 'sticks' && s.points.length > 0),
@@ -553,7 +648,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   );
   const hasStickSubBand = stickSeriesList.length > 0;
   const stickBandH = hasStickSubBand
-    ? Math.min(78, Math.max(54, Math.floor(effectiveHeight * 0.21)))
+    ? refTrackStyle === 'bragg-ticks'
+      ? Math.min(72, Math.max(24, stickSeriesList.length * 14 + 10))
+      : Math.min(78, Math.max(54, Math.floor(effectiveHeight * 0.21)))
     : 0;
 
   const hasResidualSubBand = Boolean(
@@ -570,10 +667,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const spectrumBarH = visibleSpectrumBar ? 8 : 0;
   const margin = {
-    top: 24,
+    top: panelLabelText && panelLabelPlacement === 'outside' ? 28 : 24,
     right: hasRightMarginLabels ? 116 : 24,
-    bottom: visibleSpectrumBar ? 62 : 52,
-    left: 68,
+    bottom: visibleSpectrumBar ? 62 : tickDir === 'outward' ? 56 : 52,
+    left: hideYNums ? 34 : tickDir === 'outward' ? 72 : 68,
   };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(120, effectiveHeight - margin.top - margin.bottom);
@@ -589,6 +686,36 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const residualBottom = residualTop + residualBandH;
   const stickTop = residualBottom;
   const stickBottom = margin.top + totalPlotH;
+
+  // Piecewise X-axis break mapper (disabled safely during log-X or interactive range drags)
+  const brokenAxis = useMemo(() => {
+    const activeReq = Boolean(
+      publicationStyle?.axisBreaksEnabled &&
+        (publicationStyle.axisBreaks?.length ?? 0) > 0 &&
+        xScale !== 'log' &&
+        !activeDragEdge &&
+        !dragSelection
+    );
+    return createBrokenAxisMapper({
+      domainMin: xDomain[0],
+      domainMax: xDomain[1],
+      plotLeft: margin.left,
+      plotWidth: plotW,
+      reverseX,
+      breaks: activeReq ? (publicationStyle?.axisBreaks ?? []) : [],
+      gapPx: 12,
+    });
+  }, [
+    publicationStyle?.axisBreaksEnabled,
+    publicationStyle?.axisBreaks,
+    xScale,
+    activeDragEdge,
+    dragSelection,
+    xDomain,
+    margin.left,
+    plotW,
+    reverseX,
+  ]);
 
   // Symmetric Y-domain for dedicated residual sub-axis
   const residualDomain = useMemo(() => {
@@ -628,13 +755,26 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           ? margin.left + (1 - frac) * plotW
           : margin.left + frac * plotW;
       }
+      if (brokenAxis.active) {
+        return brokenAxis.mapXClamped(x);
+      }
       const span = xDomain[1] - xDomain[0] || 1;
       const frac = (x - xDomain[0]) / span;
       return reverseX
         ? margin.left + (1 - frac) * plotW
         : margin.left + frac * plotW;
     },
-    [xDomain, plotW, margin.left, reverseX, xScale]
+    [xDomain, plotW, margin.left, reverseX, xScale, brokenAxis]
+  );
+
+  const mapXStrict = useCallback(
+    (x: number): number | null => {
+      if (xScale !== 'log' && brokenAxis.active) {
+        return brokenAxis.mapX(x);
+      }
+      return mapX(x);
+    },
+    [xScale, brokenAxis, mapX]
   );
 
   const transformMainY = useCallback(
@@ -682,6 +822,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const unmapX = useCallback(
     (px: number) => {
+      if (xScale !== 'log' && brokenAxis.active) {
+        return brokenAxis.unmapX(px);
+      }
       const frac = (px - margin.left) / plotW;
       if (xScale === 'log') {
         const logMin = Math.log10(Math.max(1e-6, xDomain[0]));
@@ -695,7 +838,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         ? xDomain[1] - frac * span
         : xDomain[0] + frac * span;
     },
-    [xDomain, plotW, margin.left, reverseX, xScale]
+    [xDomain, plotW, margin.left, reverseX, xScale, brokenAxis]
   );
 
   const unmapY = useCallback(
@@ -828,19 +971,82 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     [xDomain, yDomain, xScale]
   );
 
-  const xTicks = useMemo(
-    () =>
-      xScale === 'log'
-        ? generateLogTicks(xDomain[0], xDomain[1])
-        : generateTicks(xDomain[0], xDomain[1], Math.max(4, Math.floor(plotW / 105))),
-    [xDomain, plotW, xScale]
-  );
+  const xTicks = useMemo(() => {
+    if (xScale === 'log') return generateLogTicks(xDomain[0], xDomain[1]);
+    if (brokenAxis.active) {
+      const totalTarget = Math.max(4, Math.floor(plotW / 100));
+      const collected: number[] = [];
+      for (const seg of brokenAxis.segments) {
+        const segPxW = Math.max(1, seg.pxEnd - seg.pxStart);
+        const segTarget = Math.max(2, Math.round((segPxW / plotW) * totalTarget));
+        const segTicks = generateTicks(seg.dataStart, seg.dataEnd, segTarget);
+        for (const t of segTicks) {
+          const px = brokenAxis.mapX(t);
+          if (px === null) continue;
+          const tooCloseToBreak = brokenAxis.breakCentersPx.some((bc) => Math.abs(px - bc) < 11);
+          if (!tooCloseToBreak) collected.push(t);
+        }
+      }
+      return collected;
+    }
+    return generateTicks(xDomain[0], xDomain[1], Math.max(4, Math.floor(plotW / 105)));
+  }, [xDomain, plotW, xScale, brokenAxis]);
+
   const yTicks = useMemo(() => {
     const count = Math.max(4, Math.floor(plotH / 56));
     if (yScale === 'sqrt') return generateSqrtTicks(yDomain[0], yDomain[1], count);
     if (yScale === 'log') return generateLogYTicks(yDomain[0], yDomain[1]);
     return generateTicks(yDomain[0], yDomain[1], count);
   }, [yDomain, plotH, yScale]);
+
+  const xMinorTickPx = useMemo(() => {
+    if (minorSub <= 0 || xScale === 'log') return [];
+    const out: number[] = [];
+    const addSubdivisions = (dMin: number, dMax: number, majorList: number[]) => {
+      const inSeg = majorList.filter((t) => t >= dMin - 1e-6 && t <= dMax + 1e-6).sort((a, b) => a - b);
+      if (inSeg.length < 2) return;
+      const step = inSeg[1] - inSeg[0];
+      if (!Number.isFinite(step) || step <= 0) return;
+      const minorStep = step / minorSub;
+      const start = Math.floor((dMin - inSeg[0]) / minorStep) * minorStep + inSeg[0];
+      for (let v = start; v <= dMax + minorStep * 0.25; v += minorStep) {
+        if (v < dMin || v > dMax) continue;
+        // Skip major ticks
+        if (inSeg.some((m) => Math.abs(m - v) < minorStep * 0.2)) continue;
+        const px = mapXStrict(v);
+        if (px !== null && px >= margin.left + 0.5 && px <= margin.left + plotW - 0.5) {
+          out.push(px);
+        }
+      }
+    };
+    if (brokenAxis.active) {
+      for (const seg of brokenAxis.segments) {
+        addSubdivisions(seg.dataStart, seg.dataEnd, xTicks);
+      }
+    } else {
+      addSubdivisions(xDomain[0], xDomain[1], xTicks);
+    }
+    return out;
+  }, [minorSub, xScale, brokenAxis, xTicks, xDomain, mapXStrict, margin.left, plotW]);
+
+  const yMinorTickPx = useMemo(() => {
+    if (minorSub <= 0 || yScale !== 'linear' || hideYNums) return [];
+    if (yTicks.length < 2) return [];
+    const step = yTicks[1] - yTicks[0];
+    if (!Number.isFinite(step) || step <= 0) return [];
+    const minorStep = step / minorSub;
+    const start = Math.floor((yDomain[0] - yTicks[0]) / minorStep) * minorStep + yTicks[0];
+    const out: number[] = [];
+    for (let v = start; v <= yDomain[1] + minorStep * 0.25; v += minorStep) {
+      if (v < yDomain[0] || v > yDomain[1]) continue;
+      if (yTicks.some((m) => Math.abs(m - v) < minorStep * 0.2)) continue;
+      const py = mapY(v);
+      if (py >= margin.top + 0.5 && py <= margin.top + plotH - 0.5) {
+        out.push(py);
+      }
+    }
+    return out;
+  }, [minorSub, yScale, hideYNums, yTicks, yDomain, mapY, margin.top, plotH]);
 
   const splitYTicks = useMemo(() => {
     if (!hasSplitLowerPane) return [];
@@ -1264,6 +1470,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       color: s.color,
       type: s.type,
       dashed: s.dashed,
+      dashArray: s.dashArray,
       hollowMarkers: s.hollowMarkers,
       markerRing: s.markerRing,
       strokeWidth: s.strokeWidth,
@@ -1300,30 +1507,69 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         subtitle: effectiveSubtitle,
         legendItems: exportLegendItems,
         options,
+        journalPreset: publicationStyle?.preset,
+        fontFamilySans: typo.sansStack,
+        fontFamilyMono: typo.monoStack,
+        hideLegendHeader: legendPlacement !== 'top',
       });
     },
-    [svgWidth, effectiveHeight, title, effectiveSubtitle, exportLegendItems]
+    [
+      svgWidth,
+      effectiveHeight,
+      title,
+      effectiveSubtitle,
+      exportLegendItems,
+      publicationStyle?.preset,
+      typo.sansStack,
+      typo.monoStack,
+      legendPlacement,
+    ]
   );
 
-  // Build SVG polyline path string
+  // Build SVG polyline path string (splits cleanly across X-axis break gaps with zero bridging)
   const buildPath = useCallback(
     (pts: Point2D[], yMapper: (y: number) => number = mapY) => {
       let d = '';
       let started = false;
+      let prevSegIdx = -1;
+      const findSegIdx = (x: number) => {
+        if (!brokenAxis.active) return 0;
+        for (let s = 0; s < brokenAxis.segments.length; s++) {
+          const seg = brokenAxis.segments[s];
+          if (x >= seg.dataStart - 1e-9 && x <= seg.dataEnd + 1e-9) return s;
+        }
+        return x < brokenAxis.segments[0].dataStart ? 0 : brokenAxis.segments.length - 1;
+      };
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i];
         if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) {
           started = false;
+          prevSegIdx = -1;
           continue;
         }
-        const sx = mapX(p.x);
+        const sx = mapXStrict(p.x);
+        if (sx === null || !Number.isFinite(sx)) {
+          started = false;
+          prevSegIdx = -1;
+          continue;
+        }
         const sy = yMapper(p.y);
+        if (!Number.isFinite(sy)) {
+          started = false;
+          prevSegIdx = -1;
+          continue;
+        }
+        const segIdx = findSegIdx(p.x);
+        if (started && brokenAxis.active && segIdx !== prevSegIdx) {
+          started = false;
+        }
         d += `${started ? 'L' : 'M'}${sx.toFixed(2)},${sy.toFixed(2)}`;
         started = true;
+        prevSegIdx = segIdx;
       }
       return d;
     },
-    [mapX, mapY]
+    [mapXStrict, mapY, brokenAxis]
   );
 
   // Memoized SVG paths per series so crosshair hover never rebuilds large path strings
@@ -1338,6 +1584,78 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     }
     return map;
   }, [displaySeriesInfo.series, buildPath, mapY]);
+
+  // Memoized Waterfall translucent area-fill polygons down to each scan's baselineY
+  const areaFillPaths = useMemo(() => {
+    const map = new Map<string, string>();
+    if (yScale === 'log') return map;
+    const findSegIdx = (x: number) => {
+      if (!brokenAxis.active) return 0;
+      for (let s = 0; s < brokenAxis.segments.length; s++) {
+        const seg = brokenAxis.segments[s];
+        if (x >= seg.dataStart - 1e-9 && x <= seg.dataEnd + 1e-9) return s;
+      }
+      return x < brokenAxis.segments[0].dataStart ? 0 : brokenAxis.segments.length - 1;
+    };
+    for (const s of displaySeriesInfo.series) {
+      if (
+        !s.areaFillOpacity ||
+        s.areaFillOpacity <= 0 ||
+        s.baselineY === undefined ||
+        s.type === 'sticks' ||
+        s.points.length < 2
+      ) {
+        continue;
+      }
+      const baseYPx = mapY(s.baselineY);
+      if (!Number.isFinite(baseYPx)) continue;
+      let d = '';
+      let runOpen = false;
+      let lastSx = 0;
+      let prevSegIdx = -1;
+      const closeRun = () => {
+        if (runOpen) {
+          d += `L${lastSx.toFixed(2)},${baseYPx.toFixed(2)}Z`;
+          runOpen = false;
+        }
+      };
+      for (let i = 0; i < s.points.length; i++) {
+        const pt = s.points[i];
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+          closeRun();
+          prevSegIdx = -1;
+          continue;
+        }
+        const sx = mapXStrict(pt.x);
+        if (sx === null || !Number.isFinite(sx)) {
+          closeRun();
+          prevSegIdx = -1;
+          continue;
+        }
+        const sy = mapY(pt.y);
+        if (!Number.isFinite(sy)) {
+          closeRun();
+          prevSegIdx = -1;
+          continue;
+        }
+        const segIdx = findSegIdx(pt.x);
+        if (runOpen && brokenAxis.active && segIdx !== prevSegIdx) {
+          closeRun();
+        }
+        if (!runOpen) {
+          d += `M${sx.toFixed(2)},${baseYPx.toFixed(2)}L${sx.toFixed(2)},${sy.toFixed(2)}`;
+          runOpen = true;
+        } else {
+          d += `L${sx.toFixed(2)},${sy.toFixed(2)}`;
+        }
+        lastSx = sx;
+        prevSegIdx = segIdx;
+      }
+      closeRun();
+      if (d) map.set(s.id, d);
+    }
+    return map;
+  }, [displaySeriesInfo.series, yScale, mapY, mapXStrict, brokenAxis]);
 
   // Split lower pane display series, paths, and negative-lobe fills
   const splitDisplaySeries = useMemo(() => {
@@ -1817,6 +2135,275 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const maxEdgeActive = hoveredEdge === 'max' || activeDragEdge === 'max';
   const hlColor = highlightRange?.color ?? '#1E3A5F';
 
+  // Floating Zoomed Inset geometry & local coordinate mapping (WYSIWYG in SVG + 600 DPI PNG export)
+  const zoomInsetLayout = useMemo(() => {
+    const cfg = publicationStyle?.zoomInset;
+    if (!cfg || !cfg.enabled || !Number.isFinite(cfg.minX) || !Number.isFinite(cfg.maxX) || cfg.maxX <= cfg.minX) {
+      return null;
+    }
+    if (plotW < 180 || plotH < 120) return null;
+
+    const insetW = Math.min(224, Math.max(128, Math.floor(plotW * 0.34)));
+    const insetH = Math.min(144, Math.max(88, Math.floor(plotH * 0.42)));
+    const leftOffset = panelLabelText && panelLabelPlacement === 'inside' ? 32 : 10;
+    const insetX =
+      cfg.corner === 'top-left'
+        ? margin.left + leftOffset
+        : margin.left + plotW - insetW - 10;
+    const insetY = margin.top + 10;
+
+    const padL = 7;
+    const padR = 7;
+    const padT = 8;
+    const padB = 18;
+    const innerW = Math.max(40, insetW - padL - padR);
+    const innerH = Math.max(30, insetH - padT - padB);
+    const innerX = insetX + padL;
+    const innerY = insetY + padT;
+
+    // Scan local Y bounds inside [cfg.minX, cfg.maxX]
+    let locMinY = Infinity;
+    let locMaxY = -Infinity;
+    for (const s of displaySeriesInfo.series) {
+      if (s.type === 'sticks' || s.includeInAutoScale === false) continue;
+      for (const pt of s.points) {
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+        if (pt.x >= cfg.minX && pt.x <= cfg.maxX) {
+          if (pt.y < locMinY) locMinY = pt.y;
+          if (pt.y > locMaxY) locMaxY = pt.y;
+        }
+      }
+    }
+    if (!Number.isFinite(locMinY) || !Number.isFinite(locMaxY)) {
+      locMinY = yDomain[0];
+      locMaxY = yDomain[1];
+    }
+    const locSpanY = locMaxY - locMinY || 1;
+    const yDomLocal: [number, number] =
+      yScale === 'log'
+        ? [Math.max(autoBounds.logFloor, locMinY * 0.9), Math.max(autoBounds.logFloor * 10, locMaxY * 1.25)]
+        : [locMinY - locSpanY * 0.08, locMaxY + locSpanY * 0.14];
+
+    const spanX = cfg.maxX - cfg.minX || 1;
+    const mapIX = (x: number) => {
+      const frac = (x - cfg.minX) / spanX;
+      return reverseX ? innerX + (1 - frac) * innerW : innerX + frac * innerW;
+    };
+    const t0 = transformMainY(yDomLocal[0]);
+    const t1 = transformMainY(yDomLocal[1]);
+    const tSpan = t1 - t0 || 1;
+    const mapIY = (y: number) => innerY + innerH - ((transformMainY(y) - t0) / tSpan) * innerH;
+
+    const traces: Array<{
+      id: string;
+      color: string;
+      strokeWidth: number;
+      dashArray?: string;
+      opacity: number;
+      pathD: string;
+      areaFillD?: string;
+      areaFillOpacity?: number;
+    }> = [];
+
+    const padXMargin = spanX * 0.08;
+    for (const s of displaySeriesInfo.series) {
+      if (s.type === 'sticks' || s.points.length < 2) continue;
+      const showLine = !s.type || s.type === 'line' || s.type === 'line-scatter';
+      if (!showLine) continue;
+      let d = '';
+      let started = false;
+      let areaD = '';
+      let areaOpen = false;
+      let lastAreaX = 0;
+      const baseYPx =
+        s.areaFillOpacity && s.baselineY !== undefined && yScale !== 'log'
+          ? Math.min(innerY + innerH, Math.max(innerY, mapIY(s.baselineY)))
+          : null;
+
+      for (let i = 0; i < s.points.length; i++) {
+        const pt = s.points[i];
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+          started = false;
+          if (areaOpen && baseYPx !== null) {
+            areaD += `L${lastAreaX.toFixed(2)},${baseYPx.toFixed(2)}Z`;
+            areaOpen = false;
+          }
+          continue;
+        }
+        if (pt.x < cfg.minX - padXMargin || pt.x > cfg.maxX + padXMargin) {
+          started = false;
+          if (areaOpen && baseYPx !== null) {
+            areaD += `L${lastAreaX.toFixed(2)},${baseYPx.toFixed(2)}Z`;
+            areaOpen = false;
+          }
+          continue;
+        }
+        const sx = mapIX(pt.x);
+        const sy = mapIY(pt.y);
+        d += `${started ? 'L' : 'M'}${sx.toFixed(2)},${sy.toFixed(2)}`;
+        started = true;
+        if (baseYPx !== null) {
+          if (!areaOpen) {
+            areaD += `M${sx.toFixed(2)},${baseYPx.toFixed(2)}L${sx.toFixed(2)},${sy.toFixed(2)}`;
+            areaOpen = true;
+          } else {
+            areaD += `L${sx.toFixed(2)},${sy.toFixed(2)}`;
+          }
+          lastAreaX = sx;
+        }
+      }
+      if (areaOpen && baseYPx !== null) {
+        areaD += `L${lastAreaX.toFixed(2)},${baseYPx.toFixed(2)}Z`;
+      }
+      if (d) {
+        traces.push({
+          id: s.id,
+          color: s.color,
+          strokeWidth: Math.max(0.95, (s.strokeWidth ?? 1.5) * 0.9),
+          dashArray: s.dashArray ?? (s.dashed ? '5 3' : undefined),
+          opacity: s.opacity ?? 1,
+          pathD: d,
+          areaFillD: areaD || undefined,
+          areaFillOpacity: s.areaFillOpacity,
+        });
+      }
+    }
+
+    const insetTicks = generateTicks(cfg.minX, cfg.maxX, 3).filter(
+      (t) => t >= cfg.minX - 1e-6 && t <= cfg.maxX + 1e-6
+    );
+    const localGuides = guideLines
+      .filter((gl) => gl.axis === 'x' && gl.value >= cfg.minX && gl.value <= cfg.maxX)
+      .map((gl, idx) => ({
+        id: `ig-${idx}`,
+        px: mapIX(gl.value),
+        color: gl.color ?? '#94A3B8',
+        dashed: gl.dashed !== false,
+      }));
+
+    // Callout box on main plot
+    const mainX1 = mapX(cfg.minX);
+    const mainX2 = mapX(cfg.maxX);
+    const calloutX = Math.max(margin.left, Math.min(mainX1, mainX2));
+    const calloutRight = Math.min(margin.left + plotW, Math.max(mainX1, mainX2));
+    const calloutW = Math.max(4, calloutRight - calloutX);
+    const calloutTop = Math.max(margin.top + 3, mapY(locMaxY) - 6);
+    const calloutBottom = Math.min(margin.top + plotH - 3, mapY(locMinY) + 4);
+    const calloutH = Math.max(14, calloutBottom - calloutTop);
+
+    return {
+      cfg,
+      insetX,
+      insetY,
+      insetW,
+      insetH,
+      innerX,
+      innerY,
+      innerW,
+      innerH,
+      traces,
+      insetTicks,
+      localGuides,
+      mapIX,
+      calloutX,
+      calloutTop,
+      calloutW,
+      calloutH,
+    };
+  }, [
+    publicationStyle?.zoomInset,
+    plotW,
+    plotH,
+    panelLabelText,
+    panelLabelPlacement,
+    margin.left,
+    margin.top,
+    displaySeriesInfo.series,
+    yDomain,
+    yScale,
+    autoBounds.logFloor,
+    reverseX,
+    transformMainY,
+    guideLines,
+    mapX,
+    mapY,
+  ]);
+
+  // Vertical (hkl) peak labels rendered directly above experimental peaks in Bragg-tick mode
+  const verticalPeakHklLabels = useMemo(() => {
+    if (!hasStickSubBand || refTrackStyle !== 'bragg-ticks' || hklOrientation !== 'vertical') {
+      return [];
+    }
+    const primary = displaySeriesInfo.series.find((s) => s.type !== 'sticks' && s.points.length > 0);
+    if (!primary) return [];
+
+    const candidates: Array<{
+      id: string;
+      x: number;
+      sx: number;
+      sy: number;
+      label: string;
+      color: string;
+      intensity: number;
+    }> = [];
+
+    for (const stick of stickSeriesList) {
+      for (let i = 0; i < stick.points.length; i++) {
+        const pt = stick.points[i];
+        const lbl = stick.stickLabels?.[i];
+        if (!lbl || pt.y < 0.12) continue;
+        const sx = mapXStrict(pt.x);
+        if (sx === null || sx < margin.left + 10 || sx > margin.left + plotW - 10) continue;
+        // Find local max intensity in primary curve within ±0.45° of reference position
+        let localMaxY = -Infinity;
+        for (const dp of primary.points) {
+          if (Math.abs(dp.x - pt.x) <= 0.45 && Number.isFinite(dp.y) && dp.y > localMaxY) {
+            localMaxY = dp.y;
+          }
+        }
+        if (!Number.isFinite(localMaxY)) continue;
+        const sy = Math.max(margin.top + 34, mapY(localMaxY) - 6);
+        candidates.push({
+          id: `vphkl-${stick.id}-${i}`,
+          x: pt.x,
+          sx,
+          sy,
+          label: lbl,
+          color: stick.color,
+          intensity: pt.y,
+        });
+      }
+    }
+
+    candidates.sort((a, b) => b.intensity - a.intensity);
+    const placed: typeof candidates = [];
+    for (const c of candidates) {
+      // Avoid collision with Zoom Inset box
+      if (zoomInsetLayout) {
+        const inInsetX = c.sx >= zoomInsetLayout.insetX - 6 && c.sx <= zoomInsetLayout.insetX + zoomInsetLayout.insetW + 6;
+        const inInsetY = c.sy - 28 <= zoomInsetLayout.insetY + zoomInsetLayout.insetH + 4;
+        if (inInsetX && inInsetY) continue;
+      }
+      // Horizontal collision filter (rotated vertical label is ~11px wide)
+      if (placed.some((p) => Math.abs(p.sx - c.sx) < 12.5)) continue;
+      placed.push(c);
+      if (placed.length >= 14) break;
+    }
+    return placed;
+  }, [
+    hasStickSubBand,
+    refTrackStyle,
+    hklOrientation,
+    displaySeriesInfo.series,
+    stickSeriesList,
+    mapXStrict,
+    margin.left,
+    margin.top,
+    plotW,
+    mapY,
+    zoomInsetLayout,
+  ]);
+
   return (
     <section
       className={
@@ -1852,6 +2439,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         getSvgString={buildStandaloneSvg}
         csvExport={csvExport}
         headerRight={headerRight}
+        toolbarBeforeExport={toolbarBeforeExport}
+        journalPreset={publicationStyle?.preset}
       />
 
       {/* Optional Axis Range Controls */}
@@ -1910,8 +2499,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         </div>
       )}
 
-      {/* Minimal Inline Legend + Optional Clickable Per-Phase Visibility Toggles */}
-      {(legendItems.length > 0 || legendToggleSeries.length > 0) && (
+      {/* Minimal Inline Legend + Optional Clickable Per-Phase Visibility Toggles (hidden when legendPlacement !== 'top') */}
+      {legendPlacement === 'top' && (legendItems.length > 0 || legendToggleSeries.length > 0) && (
         <div className="px-4 pt-1.5 pb-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--ink-secondary)] shrink-0">
           {legendItems.map((item) => (
             <div key={item.id} className="inline-flex items-center gap-1.5">
@@ -2070,6 +2659,16 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 <rect x={margin.left} y={stickTop} width={plotW} height={stickBandH} />
               </clipPath>
             )}
+            {zoomInsetLayout && (
+              <clipPath id={`${clipId}-inset`}>
+                <rect
+                  x={zoomInsetLayout.innerX}
+                  y={zoomInsetLayout.innerY}
+                  width={zoomInsetLayout.innerW}
+                  height={zoomInsetLayout.innerH}
+                />
+              </clipPath>
+            )}
             {visibleSpectrumBar && (
               <>
                 <clipPath id={`${clipId}-visbar`}>
@@ -2135,35 +2734,38 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             />
           )}
 
-          {/* Ultra-faint archival gridlines */}
-          <g stroke="#EFEFEC" strokeWidth="1">
-            {xTicks.map((t) => {
-              const px = mapX(t);
-              if (px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
-              return (
-                <line
-                  key={`gx-${t}`}
-                  x1={px}
-                  y1={margin.top}
-                  x2={px}
-                  y2={stickBottom}
-                />
-              );
-            })}
-            {yTicks.map((t) => {
-              const py = mapY(t);
-              if (py < margin.top - 0.5 || py > margin.top + plotH + 0.5) return null;
-              return (
-                <line
-                  key={`gy-${t}`}
-                  x1={margin.left}
-                  y1={py}
-                  x2={margin.left + plotW}
-                  y2={py}
-                />
-              );
-            })}
-          </g>
+          {/* Ultra-faint archival gridlines (suppressed in journal Off mode) */}
+          {showGridlines && (
+            <g stroke="#EFEFEC" strokeWidth="1">
+              {xTicks.map((t) => {
+                const px = mapXStrict(t);
+                if (px === null || px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
+                return (
+                  <line
+                    key={`gx-${t}`}
+                    x1={px}
+                    y1={margin.top}
+                    x2={px}
+                    y2={stickBottom}
+                  />
+                );
+              })}
+              {!hideYNums &&
+                yTicks.map((t) => {
+                  const py = mapY(t);
+                  if (py < margin.top - 0.5 || py > margin.top + plotH + 0.5) return null;
+                  return (
+                    <line
+                      key={`gy-${t}`}
+                      x1={margin.left}
+                      y1={py}
+                      x2={margin.left + plotW}
+                      y2={py}
+                    />
+                  );
+                })}
+            </g>
+          )}
 
           {/* Clipped Main Data Area */}
           <g clipPath={`url(#${clipId})`}>
@@ -2497,9 +3099,20 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               const r = s.markerRadius ?? 3;
               const pathD = seriesPaths.get(s.id) ?? '';
               const negFillD = negativeFillPaths.get(s.id) ?? '';
+              const areaFillD = areaFillPaths.get(s.id) ?? '';
+              const effectiveDash = s.dashArray ?? (s.dashed ? '6 4' : undefined);
 
               return (
                 <g key={s.id} opacity={s.opacity ?? 1}>
+                  {areaFillD && s.areaFillOpacity && (
+                    <path
+                      data-testid="waterfall-area-fill"
+                      d={areaFillD}
+                      fill={s.color}
+                      fillOpacity={s.areaFillOpacity}
+                      stroke="none"
+                    />
+                  )}
                   {s.negativeFill && negFillD && (
                     <path
                       data-testid="negative-lobe-shading"
@@ -2514,7 +3127,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                       fill="none"
                       stroke={s.color}
                       strokeWidth={s.strokeWidth ?? 1.75}
-                      strokeDasharray={s.dashed ? '6 4' : undefined}
+                      strokeDasharray={effectiveDash}
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
@@ -2522,7 +3135,8 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   {showMarkers &&
                     s.points.map((pt, idx) => {
                       if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
-                      const cx = mapX(pt.x);
+                      const cx = mapXStrict(pt.x);
+                      if (cx === null) return null;
                       const cy = mapY(pt.y);
                       return (
                         <g key={`${s.id}-pt-${idx}`}>
@@ -2551,6 +3165,63 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               );
             })}
 
+            {/* Vertical 90°-rotated (hkl) labels directly above matched peaks in Bragg-tick mode */}
+            {verticalPeakHklLabels.length > 0 && (
+              <g data-testid="vertical-peak-hkl-labels">
+                {verticalPeakHklLabels.map((lbl) => (
+                  <text
+                    key={lbl.id}
+                    data-plot-annotation="true"
+                    data-font="mono"
+                    x={lbl.sx}
+                    y={lbl.sy}
+                    transform={`rotate(-90 ${lbl.sx.toFixed(1)} ${lbl.sy.toFixed(1)})`}
+                    textAnchor="start"
+                    dominantBaseline="central"
+                    fontSize={9 * typo.scaleFactor}
+                    fontWeight={600}
+                    fontFamily={typo.monoStack}
+                    fill={lbl.color}
+                    stroke="#FFFFFF"
+                    strokeWidth={2.5}
+                    strokeLinejoin="round"
+                    style={{ paintOrder: 'stroke' }}
+                  >
+                    {lbl.label}
+                  </text>
+                ))}
+              </g>
+            )}
+
+            {/* Multi-phase geometric symbol stamps above detected experimental peaks (●, ▲, ■, ◆, ★, ▼) */}
+            {publicationStyle?.stampedPhaseSymbols && publicationStyle.stampedPhaseSymbols.length > 0 && (
+              <g data-testid="phase-symbol-stamps">
+                {publicationStyle.stampedPhaseSymbols.map((stamp) => {
+                  const sx = mapXStrict(stamp.twoTheta);
+                  if (sx === null || sx < margin.left + 4 || sx > margin.left + plotW - 4) return null;
+                  const sy = Math.max(margin.top + 12, mapY(stamp.intensity) - 10 - stamp.stackIndex * 11.5);
+                  return (
+                    <text
+                      key={stamp.id}
+                      data-plot-annotation="true"
+                      x={sx}
+                      y={sy}
+                      textAnchor="middle"
+                      fontSize={10.5 * typo.scaleFactor}
+                      fontWeight={700}
+                      fill={stamp.color}
+                      stroke="#FFFFFF"
+                      strokeWidth={2.5}
+                      strokeLinejoin="round"
+                      style={{ paintOrder: 'stroke' }}
+                    >
+                      {stamp.symbol}
+                    </text>
+                  );
+                })}
+              </g>
+            )}
+
             {/* Collision-Free Callout Annotations (with 0.75px leader lines when staggered) */}
             {annotationLayouts.placedAnnotations.map((pa) => (
               <g key={pa.id}>
@@ -2571,9 +3242,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   x={pa.labelX}
                   y={pa.labelY}
                   textAnchor={pa.textAnchor}
-                  fontSize={10.5}
+                  fontSize={10.5 * typo.scaleFactor}
                   fontWeight={600}
-                  fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                  fontFamily={typo.monoStack}
                   fill={pa.color}
                   stroke="#FFFFFF"
                   strokeWidth={3.5}
@@ -2585,6 +3256,50 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               </g>
             ))}
 
+            {/* Zoom Inset Dashed Callout Box on Main Plot */}
+            {zoomInsetLayout && zoomInsetLayout.cfg.showCalloutBox && (() => {
+              const {
+                calloutX,
+                calloutTop,
+                calloutW,
+                calloutH,
+                insetX,
+                insetY,
+                insetW,
+                insetH,
+              } = zoomInsetLayout;
+              const calloutMidX = calloutX + calloutW / 2;
+              const connectToRight = insetX > calloutMidX;
+              const startX = connectToRight ? calloutX + calloutW : calloutX;
+              const endX = connectToRight ? insetX : insetX + insetW;
+              const endY = insetY + insetH * 0.5;
+              return (
+                <g data-testid="zoom-inset-callout" pointerEvents="none">
+                  <rect
+                    x={calloutX}
+                    y={calloutTop}
+                    width={calloutW}
+                    height={calloutH}
+                    fill="#18181B"
+                    fillOpacity={0.03}
+                    stroke="#575753"
+                    strokeWidth={0.9}
+                    strokeDasharray="3 2.5"
+                  />
+                  <line
+                    x1={startX}
+                    y1={calloutTop + Math.min(18, calloutH * 0.35)}
+                    x2={endX}
+                    y2={endY}
+                    stroke="#575753"
+                    strokeWidth={0.8}
+                    strokeDasharray="3 2.5"
+                    strokeOpacity={0.75}
+                  />
+                </g>
+              );
+            })()}
+
             {/* Log-scale clipped-negative honesty notice */}
             {autoBounds.hasClippedLogNegatives && (
               <text
@@ -2592,7 +3307,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 x={margin.left + 8}
                 y={margin.top + plotH - 7}
                 fontSize={9}
-                fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                fontFamily={typo.monoStack}
                 fill="#71717A"
               >
                 Log scale: values ≤ 0 clipped at floor
@@ -2889,117 +3604,591 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             </g>
           )}
 
-          {/* Dedicated Lower Reference Stick Sub-Band */}
+          {/* Dedicated Lower Reference Stick / Bragg Tick Sub-Band */}
           {hasStickSubBand && (
-            <g>
-              {/* Horizontal divider separating upper panels from reference sticks */}
+            <g data-testid={refTrackStyle === 'bragg-ticks' ? 'bragg-tick-track' : 'bar-jcpds-track'}>
+              {/* Horizontal divider separating upper panels from reference track */}
               <line
                 x1={margin.left}
                 y1={stickTop}
                 x2={margin.left + plotW}
                 y2={stickTop}
                 stroke="#141413"
-                strokeWidth={1}
+                strokeWidth={Math.min(1.25, effectiveFrameStroke)}
               />
-              <text
-                x={margin.left - 8}
-                y={stickTop + stickBandH / 2 + 3}
-                textAnchor="end"
-                fontSize={10}
-                fontWeight={600}
-                fill="#575753"
-              >
-                Ref.
-              </text>
+              {!hideYNums && (
+                <text
+                  x={margin.left - 8}
+                  y={stickTop + stickBandH / 2 + 3}
+                  textAnchor="end"
+                  fontSize={9.5 * typo.scaleFactor}
+                  fontWeight={600}
+                  fontFamily={typo.sansStack}
+                  fill="#575753"
+                >
+                  {refTrackStyle === 'bragg-ticks' ? 'Bragg' : 'Ref.'}
+                </text>
+              )}
 
               <g clipPath={`url(#${clipId}-sticks)`}>
-                {(() => {
-                  const maxStickPx = Math.max(18, stickBandH - 22);
-                  return stickSeriesList.map((s) => {
-                    const scale = s.stickScale ?? 1;
-
-                    return (
-                      <g key={s.id} opacity={s.opacity ?? 0.92}>
-                        {s.points.map((pt, idx) => {
-                          const sx = mapX(pt.x);
-                          if (sx < margin.left - 2 || sx > margin.left + plotW + 2) return null;
-                          const topY = stickBottom - Math.max(5, pt.y * scale * maxStickPx);
-                          const placedLbl = annotationLayouts.stickLabelsByKey.get(`${s.id}::${idx}`);
-                          const isHovered =
-                            hoverInfo?.hoveredStick?.seriesId === s.id &&
-                            hoverInfo?.hoveredStick?.index === idx;
-                          return (
-                            <g key={`${s.id}-${idx}`}>
+                {refTrackStyle === 'bragg-ticks' ? (
+                  (() => {
+                    const rowH = Math.max(12, Math.floor((stickBandH - 6) / Math.max(1, stickSeriesList.length)));
+                    const tickH = Math.min(9, Math.max(6, rowH - 4));
+                    return stickSeriesList.map((s, rowIdx) => {
+                      const rowCenterY = stickTop + 4 + rowIdx * rowH + rowH / 2;
+                      const y1 = rowCenterY - tickH / 2;
+                      const y2 = rowCenterY + tickH / 2;
+                      const tagText = s.codTag ?? s.label.replace(/^Ref:\s*/i, '').slice(0, 18);
+                      return (
+                        <g key={s.id} opacity={s.opacity ?? 0.95}>
+                          {s.points.map((pt, idx) => {
+                            const sx = mapXStrict(pt.x);
+                            if (sx === null || sx < margin.left - 2 || sx > margin.left + plotW + 2) return null;
+                            const isHovered =
+                              hoverInfo?.hoveredStick?.seriesId === s.id &&
+                              hoverInfo?.hoveredStick?.index === idx;
+                            return (
                               <line
+                                key={`${s.id}-bt-${idx}`}
                                 x1={sx}
-                                y1={stickBottom}
+                                y1={y1}
                                 x2={sx}
-                                y2={topY}
+                                y2={y2}
                                 stroke={s.color}
-                                strokeWidth={isHovered ? 3 : s.strokeWidth ?? 1.65}
+                                strokeWidth={isHovered ? 2.5 : Math.max(1.25, (s.strokeWidth ?? 1.45) * 0.85)}
                               />
-                              {isHovered && (
-                                <circle
-                                  cx={sx}
-                                  cy={topY}
-                                  r={3}
-                                  fill={s.color}
-                                  stroke="#FFFFFF"
-                                  strokeWidth={1.2}
+                            );
+                          })}
+                          {tagText && (
+                            <text
+                              x={margin.left + plotW - 5}
+                              y={rowCenterY + 3}
+                              textAnchor="end"
+                              fontSize={8 * typo.scaleFactor}
+                              fontWeight={600}
+                              fontFamily={typo.sansStack}
+                              fill={s.color}
+                              stroke="#FAFAF8"
+                              strokeWidth={2.5}
+                              style={{ paintOrder: 'stroke' }}
+                            >
+                              {tagText}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    });
+                  })()
+                ) : (
+                  (() => {
+                    const isVertHkl = hklOrientation === 'vertical';
+                    const maxStickPx = isVertHkl
+                      ? Math.max(14, stickBandH - 36)
+                      : Math.max(18, stickBandH - 22);
+                    // Pre-filter collision-free vertical stick labels inside bar-jcpds track
+                    const vertStickLabelSet = new Set<string>();
+                    if (isVertHkl) {
+                      const cands: Array<{ key: string; sx: number; intensity: number }> = [];
+                      for (const s of stickSeriesList) {
+                        for (let i = 0; i < s.points.length; i++) {
+                          const pt = s.points[i];
+                          const lbl = s.stickLabels?.[i];
+                          if (!lbl || pt.y < 0.09) continue;
+                          const sx = mapXStrict(pt.x);
+                          if (sx === null || sx < margin.left + 8 || sx > margin.left + plotW - 8) continue;
+                          cands.push({ key: `${s.id}::${i}`, sx, intensity: pt.y });
+                        }
+                      }
+                      cands.sort((a, b) => b.intensity - a.intensity);
+                      const placedXs: number[] = [];
+                      for (const c of cands) {
+                        if (placedXs.some((px) => Math.abs(px - c.sx) < 10.5)) continue;
+                        placedXs.push(c.sx);
+                        vertStickLabelSet.add(c.key);
+                      }
+                    }
+
+                    return stickSeriesList.map((s, sIdx) => {
+                      const scale = s.stickScale ?? 1;
+                      const tagText =
+                        publicationStyle && publicationStyle.preset !== 'workbench'
+                          ? s.codTag ?? s.label.replace(/^Ref:\s*/i, '').slice(0, 20)
+                          : null;
+
+                      return (
+                        <g key={s.id} opacity={s.opacity ?? 0.92}>
+                          {s.points.map((pt, idx) => {
+                            const sx = mapXStrict(pt.x);
+                            if (sx === null || sx < margin.left - 2 || sx > margin.left + plotW + 2) return null;
+                            const topY = stickBottom - Math.max(5, pt.y * scale * maxStickPx);
+                            const key = `${s.id}::${idx}`;
+                            const placedLbl = !isVertHkl ? annotationLayouts.stickLabelsByKey.get(key) : undefined;
+                            const vertLbl =
+                              isVertHkl && vertStickLabelSet.has(key) ? s.stickLabels?.[idx] : undefined;
+                            const isHovered =
+                              hoverInfo?.hoveredStick?.seriesId === s.id &&
+                              hoverInfo?.hoveredStick?.index === idx;
+                            return (
+                              <g key={`${s.id}-${idx}`}>
+                                <line
+                                  x1={sx}
+                                  y1={stickBottom}
+                                  x2={sx}
+                                  y2={topY}
+                                  stroke={s.color}
+                                  strokeWidth={isHovered ? 3 : s.strokeWidth ?? 1.65}
                                 />
-                              )}
-                              {placedLbl && (
-                                <>
-                                  {placedLbl.needsLeader && (
-                                    <line
-                                      x1={sx}
-                                      y1={topY}
-                                      x2={placedLbl.labelX}
-                                      y2={placedLbl.labelY + 1}
-                                      stroke="#A1A19A"
-                                      strokeWidth={0.75}
-                                    />
-                                  )}
+                                {isHovered && (
+                                  <circle
+                                    cx={sx}
+                                    cy={topY}
+                                    r={3}
+                                    fill={s.color}
+                                    stroke="#FFFFFF"
+                                    strokeWidth={1.2}
+                                  />
+                                )}
+                                {vertLbl && (
                                   <text
                                     data-plot-annotation="true"
                                     data-font="mono"
-                                    x={placedLbl.labelX}
-                                    y={placedLbl.labelY}
-                                    textAnchor="middle"
-                                    fontSize={8.5}
-                                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                                    x={sx}
+                                    y={topY - 3}
+                                    transform={`rotate(-90 ${sx.toFixed(1)} ${(topY - 3).toFixed(1)})`}
+                                    textAnchor="start"
+                                    dominantBaseline="central"
+                                    fontSize={8 * typo.scaleFactor}
+                                    fontFamily={typo.monoStack}
                                     fill={s.color}
                                     stroke="#FAFAF8"
-                                    strokeWidth={2.5}
+                                    strokeWidth={2}
                                     style={{ paintOrder: 'stroke' }}
                                   >
-                                    {placedLbl.label}
+                                    {vertLbl}
                                   </text>
-                                </>
-                              )}
-                            </g>
-                          );
-                        })}
-                      </g>
-                    );
-                  });
-                })()}
+                                )}
+                                {placedLbl && (
+                                  <>
+                                    {placedLbl.needsLeader && (
+                                      <line
+                                        x1={sx}
+                                        y1={topY}
+                                        x2={placedLbl.labelX}
+                                        y2={placedLbl.labelY + 1}
+                                        stroke="#A1A19A"
+                                        strokeWidth={0.75}
+                                      />
+                                    )}
+                                    <text
+                                      data-plot-annotation="true"
+                                      data-font="mono"
+                                      x={placedLbl.labelX}
+                                      y={placedLbl.labelY}
+                                      textAnchor="middle"
+                                      fontSize={8.5 * typo.scaleFactor}
+                                      fontFamily={typo.monoStack}
+                                      fill={s.color}
+                                      stroke="#FAFAF8"
+                                      strokeWidth={2.5}
+                                      style={{ paintOrder: 'stroke' }}
+                                    >
+                                      {placedLbl.label}
+                                    </text>
+                                  </>
+                                )}
+                              </g>
+                            );
+                          })}
+                          {tagText && sIdx < 3 && (
+                            <text
+                              x={margin.left + plotW - 5}
+                              y={stickTop + 11 + sIdx * 11}
+                              textAnchor="end"
+                              fontSize={8 * typo.scaleFactor}
+                              fontWeight={600}
+                              fontFamily={typo.sansStack}
+                              fill={s.color}
+                              stroke="#FAFAF8"
+                              strokeWidth={2.5}
+                              style={{ paintOrder: 'stroke' }}
+                            >
+                              {tagText}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    });
+                  })()
+                )}
               </g>
             </g>
           )}
 
-          {/* Scientific Box Frame (crisp 1px border on all 4 sides) */}
-          <rect
-            x={margin.left}
-            y={margin.top}
-            width={plotW}
-            height={totalPlotH}
-            fill="none"
-            stroke="#141413"
-            strokeWidth={1.15}
-          />
+          {/* Scientific Axis Frame: 4-Sided Closed Box or Open L-Axis */}
+          {axisBox === 'closed-box' ? (
+            <rect
+              data-testid="plot-frame-box"
+              x={margin.left}
+              y={margin.top}
+              width={plotW}
+              height={totalPlotH}
+              fill="none"
+              stroke="#141413"
+              strokeWidth={effectiveFrameStroke}
+            />
+          ) : (
+            <g data-testid="plot-frame-l-axis" stroke="#141413" strokeWidth={effectiveFrameStroke} strokeLinecap="square">
+              <line x1={margin.left} y1={margin.top} x2={margin.left} y2={stickBottom} />
+              <line x1={margin.left} y1={stickBottom} x2={margin.left + plotW} y2={stickBottom} />
+            </g>
+          )}
 
-          {/* Waterfall Stack Right-Margin Trace Labels (preserved in SVG & 300 DPI PNG exports) */}
+          {/* Piecewise X-Axis Break Marks (`//`) on Bottom (and Top if Closed Box) Spines */}
+          {brokenAxis.active && brokenAxis.breakCentersPx.length > 0 && (
+            <g data-testid="axis-break-marks">
+              {brokenAxis.breakCentersPx.map((cx, bIdx) => (
+                <g key={`brk-${bIdx}`} data-testid="axis-break-mark">
+                  {/* Subtle clean white vertical gap inside the plot so traces & grids separate cleanly */}
+                  <rect
+                    x={cx - 4.5}
+                    y={margin.top + 1}
+                    width={9}
+                    height={Math.max(10, totalPlotH - 2)}
+                    fill="#FFFFFF"
+                    fillOpacity={0.92}
+                  />
+                  {/* Bottom spine white mask + double-slash // */}
+                  <rect x={cx - 6} y={stickBottom - 5} width={12} height={10} fill="#FFFFFF" />
+                  <line
+                    x1={cx - 4.5}
+                    y1={stickBottom + 5}
+                    x2={cx - 1}
+                    y2={stickBottom - 5}
+                    stroke="#141413"
+                    strokeWidth={effectiveFrameStroke}
+                  />
+                  <line
+                    x1={cx + 1}
+                    y1={stickBottom + 5}
+                    x2={cx + 4.5}
+                    y2={stickBottom - 5}
+                    stroke="#141413"
+                    strokeWidth={effectiveFrameStroke}
+                  />
+                  {/* Top spine double-slash // when 4-sided Closed Box is active */}
+                  {axisBox === 'closed-box' && (
+                    <>
+                      <rect x={cx - 6} y={margin.top - 5} width={12} height={10} fill="#FFFFFF" />
+                      <line
+                        x1={cx - 4.5}
+                        y1={margin.top + 5}
+                        x2={cx - 1}
+                        y2={margin.top - 5}
+                        stroke="#141413"
+                        strokeWidth={effectiveFrameStroke}
+                      />
+                      <line
+                        x1={cx + 1}
+                        y1={margin.top + 5}
+                        x2={cx + 4.5}
+                        y2={margin.top - 5}
+                        stroke="#141413"
+                        strokeWidth={effectiveFrameStroke}
+                      />
+                    </>
+                  )}
+                </g>
+              ))}
+            </g>
+          )}
+
+          {/* Panel Label (e.g. "(a)" or bold "a") */}
+          {panelLabelText && (
+            <text
+              data-testid="figure-panel-label"
+              x={panelLabelPlacement === 'outside' ? Math.max(8, margin.left - 18) : margin.left + 8}
+              y={panelLabelPlacement === 'outside' ? margin.top - 8 : margin.top + 16}
+              fontSize={(panelLabelPlacement === 'outside' ? 13 : 12) * typo.scaleFactor}
+              fontWeight={700}
+              fontFamily={typo.sansStack}
+              fill="#141413"
+              stroke={panelLabelPlacement === 'inside' ? '#FFFFFF' : 'none'}
+              strokeWidth={panelLabelPlacement === 'inside' ? 3 : 0}
+              style={panelLabelPlacement === 'inside' ? { paintOrder: 'stroke' } : undefined}
+            >
+              {panelLabelText}
+            </text>
+          )}
+
+          {/* Inline Multi-Phase Symbol Key (e.g. ● LiCoO₂ (COD 1534995)  ★ Pt (COD 1011103)) */}
+          {publicationStyle?.phaseSymbolKey && publicationStyle.phaseSymbolKey.length > 0 && (() => {
+            const keyItems = publicationStyle.phaseSymbolKey.slice(0, 5);
+            const startX =
+              margin.left +
+              (panelLabelText && panelLabelPlacement === 'inside' ? 34 : 10) +
+              (zoomInsetLayout && zoomInsetLayout.cfg.corner === 'top-left' ? zoomInsetLayout.insetW + 12 : 0);
+            const startY = margin.top + 15;
+            let cursorX = startX;
+            const rendered = keyItems.map((ki) => {
+              const txt = `${ki.symbol} ${ki.label}`;
+              const w = Math.ceil(txt.length * 5.8 * typo.scaleFactor) + 12;
+              const xPos = cursorX;
+              cursorX += w;
+              return { ...ki, txt, xPos };
+            });
+            const totalW = Math.min(plotW - (startX - margin.left) - 6, cursorX - startX + 4);
+            if (totalW < 40) return null;
+            return (
+              <g data-testid="phase-symbol-key">
+                <rect
+                  x={startX - 4}
+                  y={startY - 10}
+                  width={totalW}
+                  height={15}
+                  rx={2}
+                  fill="#FFFFFF"
+                  fillOpacity={0.9}
+                />
+                {rendered.map((item) =>
+                  item.xPos < margin.left + plotW - 24 ? (
+                    <text
+                      key={item.id}
+                      x={item.xPos}
+                      y={startY}
+                      fontSize={9 * typo.scaleFactor}
+                      fontWeight={600}
+                      fontFamily={typo.sansStack}
+                      fill={item.color}
+                    >
+                      {item.txt}
+                    </text>
+                  ) : null
+                )}
+              </g>
+            );
+          })()}
+
+          {/* Inside-Plot Archival Legend Box (when legendPlacement === 'inside-box') */}
+          {legendPlacement === 'inside-box' && exportLegendItems.length > 0 && (() => {
+            const items = exportLegendItems.slice(0, 6);
+            const fontSize = 9 * typo.scaleFactor;
+            const lineH = Math.max(13, Math.round(13.5 * typo.scaleFactor));
+            const maxChars = Math.max(...items.map((it) => Math.min(26, it.label.length)));
+            const boxW = Math.min(210, Math.max(94, Math.ceil(maxChars * fontSize * 0.56) + 32));
+            const boxH = items.length * lineH + 10;
+            const by =
+              margin.top +
+              (publicationStyle?.phaseSymbolKey?.length ? 26 : 10);
+
+            const minLeft =
+              margin.left + (panelLabelText && panelLabelPlacement === 'inside' ? 34 : 10);
+            const maxLeft = Math.max(minLeft, margin.left + plotW - boxW - 10);
+
+            // Candidate X positions (prefer right -> mid-right -> center -> mid-left -> left)
+            const rawCandidates: number[] = [
+              maxLeft,
+              margin.left + plotW * 0.54 - boxW * 0.5,
+              margin.left + plotW * 0.38 - boxW * 0.5,
+              margin.left + plotW * 0.25 - boxW * 0.5,
+              minLeft,
+            ];
+            if (zoomInsetLayout && zoomInsetLayout.cfg.corner === 'top-right') {
+              rawCandidates.unshift(zoomInsetLayout.insetX - boxW - 14);
+            }
+
+            const candidates = rawCandidates
+              .map((cx) => Math.max(minLeft, Math.min(maxLeft, cx)))
+              .filter((cx, i, arr) => arr.findIndex((o) => Math.abs(o - cx) < 6) === i);
+
+            const scoreCandidate = (cx: number, prefIdx: number): number => {
+              let penalty = prefIdx * 0.35; // gentle tie-breaker favoring natural right/upper slots
+              // Hard penalty for overlapping Zoom Inset
+              if (zoomInsetLayout) {
+                const ix1 = zoomInsetLayout.insetX - 8;
+                const ix2 = zoomInsetLayout.insetX + zoomInsetLayout.insetW + 8;
+                const iy1 = zoomInsetLayout.insetY - 8;
+                const iy2 = zoomInsetLayout.insetY + zoomInsetLayout.insetH + 8;
+                if (cx < ix2 && cx + boxW > ix1 && by < iy2 && by + boxH > iy1) {
+                  penalty += 10000;
+                }
+              }
+              // Penalty for overlapping shaded fit window or vertical guide
+              for (const b of shadedBands) {
+                const bx1 = mapX(Math.min(b.min, b.max));
+                const bx2 = mapX(Math.max(b.min, b.max));
+                if (bx1 !== null && bx2 !== null) {
+                  const l = Math.min(bx1, bx2) - 6;
+                  const r = Math.max(bx1, bx2) + 6;
+                  if (cx < r && cx + boxW > l) penalty += 180;
+                }
+              }
+              // Penalty for colliding with any plotted trace vertex inside the box
+              for (const s of series) {
+                const pts = s.points;
+                const step = Math.max(1, Math.floor(pts.length / 260));
+                for (let k = 0; k < pts.length; k += step) {
+                  const px = mapX(pts[k].x);
+                  if (px === null) continue;
+                  if (px >= cx - 4 && px <= cx + boxW + 4) {
+                    const py = mapY(pts[k].y);
+                    if (py >= by - 12 && py <= by + boxH + 14) {
+                      penalty += 25;
+                    }
+                  }
+                }
+              }
+              return penalty;
+            };
+
+            let bx = candidates[0] ?? maxLeft;
+            let bestScore = Infinity;
+            candidates.forEach((cx, idx) => {
+              const sc = scoreCandidate(cx, idx);
+              if (sc < bestScore) {
+                bestScore = sc;
+                bx = cx;
+              }
+            });
+
+            return (
+              <g data-testid="inside-plot-legend">
+                <rect
+                  x={bx}
+                  y={by}
+                  width={boxW}
+                  height={boxH}
+                  rx={1.5}
+                  fill="#FFFFFF"
+                  fillOpacity={0.94}
+                  stroke="#D4D4CE"
+                  strokeWidth={0.85}
+                />
+                {items.map((item, idx) => {
+                  const rowY = by + 11 + idx * lineH;
+                  const dash = item.dashArray ?? (item.dashed ? '4 2.5' : undefined);
+                  return (
+                    <g key={`il-${idx}`}>
+                      {item.type === 'sticks' ? (
+                        <line
+                          x1={bx + 12}
+                          y1={rowY - 5}
+                          x2={bx + 12}
+                          y2={rowY + 2}
+                          stroke={item.color}
+                          strokeWidth={1.75}
+                        />
+                      ) : (
+                        <line
+                          x1={bx + 7}
+                          y1={rowY - 2.5}
+                          x2={bx + 21}
+                          y2={rowY - 2.5}
+                          stroke={item.color}
+                          strokeWidth={Math.min(2.2, item.strokeWidth ?? 1.5)}
+                          strokeDasharray={dash}
+                          strokeOpacity={item.opacity ?? 1}
+                        />
+                      )}
+                      <text
+                        x={bx + 26}
+                        y={rowY + 0.5}
+                        fontSize={fontSize}
+                        fontWeight={500}
+                        fontFamily={typo.sansStack}
+                        fill="#141413"
+                      >
+                        {item.label.length > 26 ? `${item.label.slice(0, 25)}…` : item.label}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
+
+          {/* Floating Zoomed Inset Mini-Plot (100% WYSIWYG vector SVG + 600 DPI PNG export) */}
+          {zoomInsetLayout && (
+            <g data-testid="figure-zoom-inset">
+              <rect
+                x={zoomInsetLayout.insetX}
+                y={zoomInsetLayout.insetY}
+                width={zoomInsetLayout.insetW}
+                height={zoomInsetLayout.insetH}
+                fill="#FFFFFF"
+                stroke="#141413"
+                strokeWidth={effectiveFrameStroke}
+              />
+              <g clipPath={`url(#${clipId}-inset)`}>
+                {zoomInsetLayout.localGuides.map((lg) => (
+                  <line
+                    key={lg.id}
+                    x1={lg.px}
+                    y1={zoomInsetLayout.innerY}
+                    x2={lg.px}
+                    y2={zoomInsetLayout.innerY + zoomInsetLayout.innerH}
+                    stroke={lg.color}
+                    strokeWidth={0.9}
+                    strokeDasharray={lg.dashed ? '3 2.5' : undefined}
+                  />
+                ))}
+                {zoomInsetLayout.traces.map((tr) => (
+                  <g key={`it-${tr.id}`} opacity={tr.opacity}>
+                    {tr.areaFillD && tr.areaFillOpacity && (
+                      <path
+                        d={tr.areaFillD}
+                        fill={tr.color}
+                        fillOpacity={tr.areaFillOpacity}
+                        stroke="none"
+                      />
+                    )}
+                    <path
+                      d={tr.pathD}
+                      fill="none"
+                      stroke={tr.color}
+                      strokeWidth={tr.strokeWidth}
+                      strokeDasharray={tr.dashArray}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  </g>
+                ))}
+              </g>
+              {/* Inset local X baseline & tick marks */}
+              <line
+                x1={zoomInsetLayout.insetX}
+                y1={zoomInsetLayout.innerY + zoomInsetLayout.innerH}
+                x2={zoomInsetLayout.insetX + zoomInsetLayout.insetW}
+                y2={zoomInsetLayout.innerY + zoomInsetLayout.innerH}
+                stroke="#141413"
+                strokeWidth={0.75}
+              />
+              {zoomInsetLayout.insetTicks.map((t) => {
+                const tx = zoomInsetLayout.mapIX(t);
+                if (tx < zoomInsetLayout.innerX - 1 || tx > zoomInsetLayout.innerX + zoomInsetLayout.innerW + 1) {
+                  return null;
+                }
+                const by = zoomInsetLayout.innerY + zoomInsetLayout.innerH;
+                return (
+                  <g key={`itk-${t}`}>
+                    <line x1={tx} y1={by} x2={tx} y2={by - 3.5} stroke="#141413" strokeWidth={0.8} />
+                    <text
+                      x={tx}
+                      y={by + 11.5}
+                      textAnchor="middle"
+                      fontSize={8 * typo.scaleFactor}
+                      fontFamily={typo.monoStack}
+                      fill="#575753"
+                    >
+                      {formatTickValue(t, 1)}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          )}
+
+          {/* Waterfall Stack Right-Margin Trace Labels (preserved in SVG & 300/600 DPI PNG exports) */}
           {rightMarginLabelItems.length > 0 && (
             <g data-testid="waterfall-right-labels">
               {rightMarginLabelItems.map((item) => (
@@ -3015,9 +4204,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                   <text
                     x={margin.left + plotW + 10}
                     y={item.yPx + 3}
-                    fontSize={9.5}
+                    fontSize={9.5 * typo.scaleFactor}
                     fontWeight={600}
-                    fontFamily="IBM Plex Sans, system-ui, sans-serif"
+                    fontFamily={typo.sansStack}
                     fill={item.color}
                   >
                     {item.label}
@@ -3049,7 +4238,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
                 textAnchor="middle"
                 fontSize={9}
                 fontWeight={600}
-                fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                fontFamily={typo.monoStack}
                 fill={hlColor}
               >
                 {highlightRange.label}
@@ -3095,31 +4284,77 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             );
           })()}
 
-          {/* Inward & Outward Ticks + IBM Plex Mono Tick Labels */}
-          <g stroke="#141413" strokeWidth={1}>
+          {/* Major & Minor Axis Ticks (Inward or Outward, optional Mirrored Top/Right) */}
+          <g stroke="#141413" strokeWidth={Math.max(0.95, effectiveFrameStroke * 0.85)}>
+            {/* Minor X ticks */}
+            {xMinorTickPx.map((px, idx) => (
+              <g key={`xmt-${idx}`} strokeWidth={Math.max(0.7, effectiveFrameStroke * 0.65)}>
+                <line
+                  x1={px}
+                  y1={stickBottom}
+                  x2={px}
+                  y2={tickDir === 'inward' ? stickBottom - 2.6 : stickBottom + 2.6}
+                />
+                {mirroredTicks && (
+                  <line
+                    x1={px}
+                    y1={margin.top}
+                    x2={px}
+                    y2={tickDir === 'inward' ? margin.top + 2.4 : margin.top - 2.4}
+                  />
+                )}
+              </g>
+            ))}
+
+            {/* Minor Y ticks */}
+            {yMinorTickPx.map((py, idx) => (
+              <g key={`ymt-${idx}`} strokeWidth={Math.max(0.7, effectiveFrameStroke * 0.65)}>
+                <line
+                  x1={margin.left}
+                  y1={py}
+                  x2={tickDir === 'inward' ? margin.left + 2.6 : margin.left - 2.6}
+                  y2={py}
+                />
+                {mirroredTicks && (
+                  <line
+                    x1={margin.left + plotW}
+                    y1={py}
+                    x2={tickDir === 'inward' ? margin.left + plotW - 2.4 : margin.left + plotW + 2.4}
+                    y2={py}
+                  />
+                )}
+              </g>
+            ))}
+
+            {/* Major X ticks */}
             {xTicks.map((t) => {
-              const px = mapX(t);
-              if (px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
+              const px = mapXStrict(t);
+              if (px === null || px < margin.left - 0.5 || px > margin.left + plotW + 0.5) return null;
               return (
                 <g key={`xt-${t}`}>
-                  {/* Bottom inward tick */}
                   <line
                     x1={px}
                     y1={stickBottom}
                     x2={px}
-                    y2={stickBottom - 5}
+                    y2={tickDir === 'inward' ? stickBottom - 5 : stickBottom + 5}
                   />
-                  {/* Top mirrored inward tick */}
-                  <line x1={px} y1={margin.top} x2={px} y2={margin.top + 4} />
+                  {mirroredTicks && (
+                    <line
+                      x1={px}
+                      y1={margin.top}
+                      x2={px}
+                      y2={tickDir === 'inward' ? margin.top + 4 : margin.top - 4}
+                    />
+                  )}
                   <text
                     x={px}
-                    y={stickBottom + (visibleSpectrumBar ? 24 : 17)}
+                    y={stickBottom + (visibleSpectrumBar ? 24 : tickDir === 'outward' ? 20 : 17)}
                     textAnchor="middle"
                     stroke="none"
                     className="tick-label"
                     data-font="mono"
-                    fontSize={10.5}
-                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                    fontSize={10.5 * typo.scaleFactor}
+                    fontFamily={typo.monoStack}
                     fill="#575753"
                   >
                     {formatTickValue(t, xTickDecimals)}
@@ -3128,36 +4363,43 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               );
             })}
 
-            {yTicks.map((t) => {
-              const py = mapY(t);
-              if (py < margin.top - 0.5 || py > margin.top + plotH + 0.5) return null;
-              return (
-                <g key={`yt-${t}`}>
-                  {/* Left inward tick */}
-                  <line x1={margin.left} y1={py} x2={margin.left + 5} y2={py} />
-                  {/* Right mirrored inward tick */}
-                  <line
-                    x1={margin.left + plotW}
-                    y1={py}
-                    x2={margin.left + plotW - 4}
-                    y2={py}
-                  />
-                  <text
-                    x={margin.left - 8}
-                    y={py + 3.5}
-                    textAnchor="end"
-                    stroke="none"
-                    className="tick-label"
-                    data-font="mono"
-                    fontSize={10.5}
-                    fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                    fill="#575753"
-                  >
-                    {formatTickValue(t, yTickDecimals)}
-                  </text>
-                </g>
-              );
-            })}
+            {/* Major Y ticks (hidden cleanly when Hide Y-Axis Tick Numbers is active for stacked XRD) */}
+            {!hideYNums &&
+              yTicks.map((t) => {
+                const py = mapY(t);
+                if (py < margin.top - 0.5 || py > margin.top + plotH + 0.5) return null;
+                return (
+                  <g key={`yt-${t}`}>
+                    <line
+                      x1={margin.left}
+                      y1={py}
+                      x2={tickDir === 'inward' ? margin.left + 5 : margin.left - 5}
+                      y2={py}
+                    />
+                    {mirroredTicks && (
+                      <line
+                        x1={margin.left + plotW}
+                        y1={py}
+                        x2={tickDir === 'inward' ? margin.left + plotW - 4 : margin.left + plotW + 4}
+                        y2={py}
+                      />
+                    )}
+                    <text
+                      x={margin.left - (tickDir === 'outward' ? 10 : 8)}
+                      y={py + 3.5}
+                      textAnchor="end"
+                      stroke="none"
+                      className="tick-label"
+                      data-font="mono"
+                      fontSize={10.5 * typo.scaleFactor}
+                      fontFamily={typo.monoStack}
+                      fill="#575753"
+                    >
+                      {formatTickValue(t, yTickDecimals)}
+                    </text>
+                  </g>
+                );
+              })}
           </g>
 
           {/* Crisp Axis Titles */}
@@ -3166,21 +4408,23 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             y={effectiveHeight - 10}
             textAnchor="middle"
             className="axis-title"
-            fontSize={11.5}
+            fontSize={11.5 * typo.scaleFactor}
             fontWeight={600}
+            fontFamily={typo.sansStack}
             fill="#141413"
           >
             {xLabel}
           </text>
 
           <text
-            x={16}
+            x={hideYNums ? 14 : 16}
             y={margin.top + plotH / 2}
             textAnchor="middle"
-            transform={`rotate(-90 16 ${margin.top + plotH / 2})`}
+            transform={`rotate(-90 ${hideYNums ? 14 : 16} ${margin.top + plotH / 2})`}
             className="axis-title"
-            fontSize={11.5}
+            fontSize={11.5 * typo.scaleFactor}
             fontWeight={600}
+            fontFamily={typo.sansStack}
             fill="#141413"
           >
             {yLabel}

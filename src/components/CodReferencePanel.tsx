@@ -35,6 +35,11 @@ import {
   type SimulatedStickPeak,
 } from '../math/cifXrd';
 import type { PhaseMatchScore } from '../math/xrd';
+import {
+  PHASE_SYMBOLS,
+  pickDefaultPhaseSymbol,
+  type PhaseSymbol,
+} from '../utils/xrdFigureStyle';
 import { SidebarSection } from './ControlPrimitives';
 
 const QUICK_SEARCH_CHIPS = ['Li, Co, O', 'Co, O', 'Ni, O', 'Ti, O'] as const;
@@ -47,6 +52,7 @@ export interface LoadedReferencePhase {
   codId?: string;
   sourceLabel: string;
   color: string;
+  symbol?: PhaseSymbol;
   visible: boolean;
   scale: number; // 0.2 to 1.0
   latticeShiftPct?: number; // -2.0 to +2.0 % (Δd/d Vegard solid-solution shift)
@@ -65,6 +71,7 @@ interface CodReferencePanelProps {
   onTogglePhaseVisible: (id: string) => void;
   onUpdatePhaseScale: (id: string, scale: number) => void;
   onUpdatePhaseShift?: (id: string, shiftPct: number) => void;
+  onUpdatePhaseSymbol?: (id: string, symbol: PhaseSymbol) => void;
   onRemovePhase: (id: string) => void;
   onIndexWhWithPhase?: (id: string) => { matched: number; total: number };
 }
@@ -152,6 +159,7 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
   onTogglePhaseVisible,
   onUpdatePhaseScale,
   onUpdatePhaseShift,
+  onUpdatePhaseSymbol,
   onRemovePhase,
   onIndexWhWithPhase,
 }) => {
@@ -898,7 +906,8 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
           <div className="text-[10px] font-semibold uppercase tracking-wider text-[#575753]">
             Active Stick Overlays ({loadedPhases.length}/3)
           </div>
-          {loadedPhases.map((phase) => {
+          {loadedPhases.map((phase, phaseIdx) => {
+            const phaseSymbol = phase.symbol ?? pickDefaultPhaseSymbol(phaseIdx);
             const match = phaseMatchScores[phase.id];
             const matchDotColor =
               match && match.total > 0
@@ -918,10 +927,28 @@ export const CodReferencePanel: React.FC<CodReferencePanelProps> = ({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
-                    <span
-                      className="w-2.5 h-2.5 rounded-xs mt-1 shrink-0"
-                      style={{ backgroundColor: phase.color }}
-                    />
+                    {onUpdatePhaseSymbol ? (
+                      <button
+                        type="button"
+                        data-testid={`phase-symbol-btn-${phase.id}`}
+                        onClick={() => {
+                          const curIdx = PHASE_SYMBOLS.indexOf(phaseSymbol);
+                          const nextSym = PHASE_SYMBOLS[(curIdx + 1) % PHASE_SYMBOLS.length];
+                          onUpdatePhaseSymbol(phase.id, nextSym);
+                        }}
+                        title={`Phase marker symbol: ${phaseSymbol} (click to cycle ● ▲ ■ ◆ ★ ▼)`}
+                        aria-label={`Cycle phase symbol for ${phase.formula} (currently ${phaseSymbol})`}
+                        className="w-6 h-6 inline-flex items-center justify-center rounded border border-[#E4E4E0] bg-[#FAFAF8] hover:border-[#141413] text-xs leading-none shrink-0"
+                        style={{ color: phase.color }}
+                      >
+                        {phaseSymbol}
+                      </button>
+                    ) : (
+                      <span
+                        className="w-2.5 h-2.5 rounded-xs mt-1 shrink-0"
+                        style={{ backgroundColor: phase.color }}
+                      />
+                    )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono text-xs font-semibold text-[#141413]">

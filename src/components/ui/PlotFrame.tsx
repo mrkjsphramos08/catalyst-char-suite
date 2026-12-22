@@ -2,6 +2,7 @@ import React from 'react';
 import { Minus, Move, MoveHorizontal, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ExportPlotMenu, type PlotCsvExportConfig } from '../ExportPlotMenu';
 import type { PlotExportOptions } from '../../utils/plotExport';
+import type { JournalPresetId } from '../../utils/xrdFigureStyle';
 import { SegmentedControl } from './SegmentedControl';
 
 export interface PlotFrameProps {
@@ -19,9 +20,18 @@ export interface PlotFrameProps {
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   svgFilename: string;
-  getSvgString: (options?: PlotExportOptions) => { svg: string; width: number; height: number } | null;
+  getSvgString: (options?: PlotExportOptions) => {
+    svg: string;
+    width: number;
+    height: number;
+    svgWidthAttr?: string;
+    svgHeightAttr?: string;
+  } | null;
   csvExport?: PlotCsvExportConfig;
   headerRight?: React.ReactNode;
+  /** Optional control cluster rendered directly beside Axes & Export (e.g. XRD Figure Style popover) */
+  toolbarBeforeExport?: React.ReactNode;
+  journalPreset?: JournalPresetId;
 }
 
 export const PlotFrame: React.FC<PlotFrameProps> = ({
@@ -42,6 +52,8 @@ export const PlotFrame: React.FC<PlotFrameProps> = ({
   getSvgString,
   csvExport,
   headerRight,
+  toolbarBeforeExport,
+  journalPreset,
 }) => {
   return (
     <div
@@ -147,10 +159,13 @@ export const PlotFrame: React.FC<PlotFrameProps> = ({
           <span>Axes</span>
         </button>
 
+        {toolbarBeforeExport}
+
         <ExportPlotMenu
           baseFilename={svgFilename}
           getSvgString={getSvgString}
           csvExport={csvExport}
+          journalPreset={journalPreset}
         />
       </div>
     </div>

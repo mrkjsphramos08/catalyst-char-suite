@@ -12,7 +12,7 @@ PhaseLab is a zero-backend, offline-first Progressive Web App (PWA) for quantita
 
 | Module | Supported Formats | Preprocessing & Models | Reference Libraries |
 | :--- | :--- | :--- | :--- |
-| **Powder XRD** | `.xy`, `.csv`, `.tsv`, `.txt`, Rigaku `.ras`, `.cif` | **`2θ` / `d (Å)` / `Q (Å⁻¹)`** axes & **`Lin` / `√I` / `Log₁₀`** scales, Cu / Co / Mo Kα wavelength conversion, 2θ crop & zero-offset standard calibration (`Si`, `Al₂O₃`, `LaB₆`), Savitzky-Golay smoothing, Kα₂ Rachinger stripping, **SNIP & Anchor-Spline (PCHIP)** background removal, **Precision Difference XRD v2** (Split Stack view, Displacement+Strain alignment, linear drift, exclusion zones, measured scans & exploratory COD/`.cif` simulation), Levenberg-Marquardt 1–3 peak Gaussian / Lorentzian / Pseudo-Voigt / **Split Pseudo-Voigt** fitting with $R_{wp}$, integral breadth $\beta_{\text{int}}$, residual sub-axis & CSV export, **9-scan Waterfall Stack** with right-margin labels, Scherrer, Williamson-Hall UDM, least-squares lattice refinement, Crystallinity Index | Live Crystallography Open Database (`/api/cod`) with intensity-weighted **FOM %** & Vegard $\Delta d/d$ shift slider + offline local `.cif` structure-factor powder XRD simulator |
+| **Powder XRD** | `.xy`, `.csv`, `.tsv`, `.txt`, Rigaku `.ras`, `.cif` | **`2θ` / `d (Å)` / `Q (Å⁻¹)`** axes & **`Lin` / `√I` / `Log₁₀`** scales, Cu / Co / Mo Kα wavelength conversion, 2θ crop & zero-offset standard calibration (`Si`, `Al₂O₃`, `LaB₆`), Savitzky-Golay smoothing, Kα₂ Rachinger stripping, **SNIP & Anchor-Spline (PCHIP)** background removal, **Precision Difference XRD v2** (Split Stack view, Displacement+Strain alignment, linear drift, exclusion zones, measured scans & exploratory COD/`.cif` simulation), Levenberg-Marquardt 1–3 peak Gaussian / Lorentzian / Pseudo-Voigt / **Split Pseudo-Voigt** fitting with $R_{wp}$, integral breadth $\beta_{\text{int}}$, residual sub-axis & CSV export, **9-scan Waterfall Stack** with right-margin labels, **Publication Figure Studio** (ACS/Nature/Elsevier physical presets, inward-tick box, vertical `(hkl)`, Bragg ticks, phase symbols, shift guides, zoom inset, X-axis breaks), Scherrer, Williamson-Hall UDM, least-squares lattice refinement, Crystallinity Index | Live Crystallography Open Database (`/api/cod`) with intensity-weighted **FOM %** & Vegard $\Delta d/d$ shift slider + offline local `.cif` structure-factor powder XRD simulator |
 | **Raman Spectroscopy** | `.xy`, `.csv`, `.tsv`, RRUFF `.txt` | ModPoly iterative polynomial fluorescence baseline (deg 2–5), linear baseline, Savitzky-Golay smoothing, Levenberg-Marquardt 1–3 peak deconvolution with synchronized residual sub-axis ($I_{\text{obs}} - I_{\text{fit}}$), band intensity/area ratios ($I_D / I_G$, $A_D / A_G$), Cançado carbon $L_a$ crystallite sizing | 26-phase built-in RRUFF reference library + offline custom RRUFF `.txt` spectrum ingestion & cosine similarity matching |
 | **FTIR Spectroscopy** | `.xy`, `.csv`, `.tsv`, `.txt`, JCAMP-DX `.jdx` / `.dx` | `%T` ↔ Absorbance conversion ($A = -\log_{10}(\%T/100)$), reversed wavenumber axis ($4000 \to 400\text{ cm}^{-1}$), linear baseline, Savitzky-Golay smoothing, local band trough/peak FWHM & integrated absorbance area, material-family functional-group assignment rules | Live NIST Chemistry WebBook proxy (`/api/nist`) + offline JCAMP-DX `.jdx`/`.dx` reference overlays |
 | **UV-Vis / Tauc** | `.xy`, `.csv`, `.tsv`, `.txt` (`%R`, `R`, `Abs`, `%T`) | Kubelka-Munk transform $F(R) = (1 - R)^2 / (2R)$, 4 Tauc exponents ($n = 2, \tfrac{1}{2}, \tfrac{2}{3}, \tfrac{1}{3}$), auto-detected absorption edge, standard ($y = 0$) & Makuła two-tangent bandgap ($E_g$) extrapolation, sub-bandgap Urbach tail energy ($E_u$) with $h\nu < E_g$ enforcement | Multi-sample overlay comparison & 5 built-in semiconductor/photocatalyst presets ($\text{TiO}_2$ anatase/rutile, $\text{ZnO}$, $\text{g-C}_3\text{N}_4$, $\text{BiVO}_4$) |
@@ -26,8 +26,8 @@ PhaseLab is a zero-backend, offline-first Progressive Web App (PWA) for quantita
 - **Interactive Publication Plotting:** Directly drag fit-window handles on the canvas, pan and scroll-zoom, snap hover crosshairs with dual physical units ($2\theta \leftrightarrow d\text{-spacing}$, $h\nu \leftrightarrow \lambda$), step through data points or peaks via `←` / `→` (`Shift` for peaks), and press `R` to reset zoom.
 - **50,000-Point LTTB Display Optimization:** Automatically activates Largest-Triangle-Three-Buckets downsampling (`2,500` vertices) for display rendering on high-resolution synchrotron datasets while keeping 100% full-resolution arrays for all numerical fitting and regression math.
 - **Desktop Instrument Ergonomics:** Global bounded 50-entry Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`), fuzzy Command Palette (`Cmd/Ctrl+K`), keyboard shortcut reference (`?`), drag-and-drop smart file router anywhere on the canvas, and portable `.phaselab.json` (`schemaVersion: "1.0"`) session save/restore.
-- **Publication-Ready Exports & Sample Dossier:** Export any plot as crisp 300 DPI PNG, clean vector SVG, or processed CSV. Compile all 5 characterization modules into a unified, print-ready **Sample Characterization Dossier** with embedded vector figure previews, mixed-material provenance notices, Markdown copy, CSV export, and `@media print` PDF layout.
-- **Installable Offline-First PWA:** Ships with a versioned Service Worker (`phaselab-static-v1.2.0`) that caches the application shell and static assets for offline lab use while keeping `/api/*` proxies strictly network-only with graceful offline fallback messaging.
+- **Publication-Ready Exports & Sample Dossier:** Export any plot as crisp 300 DPI PNG, **600 DPI Journal PNG** (exact ACS/Nature/Elsevier physical pixel matrix), physically sized vector SVG (`in`/`mm`), or processed CSV. Compile all 5 characterization modules into a unified, print-ready **Sample Characterization Dossier** with embedded vector figure previews, mixed-material provenance notices, Markdown copy, CSV export, and `@media print` PDF layout.
+- **Installable Offline-First PWA:** Ships with a versioned Service Worker (`phaselab-static-v1.3.0`) that caches the application shell and static assets for offline lab use while keeping `/api/*` proxies strictly network-only with graceful offline fallback messaging.
 
 ---
 
@@ -57,11 +57,11 @@ PhaseLab is a zero-backend, offline-first Progressive Web App (PWA) for quantita
 - **Kubelka-Munk, Tauc & Urbach (UV-Vis):** $F(R) = (1-R)^2/(2R)$, $(F(R)h\nu)^n = A(h\nu - E_g)$, and $\ln F(R) = \ln F_0 + h\nu / E_u$ strictly constrained to $h\nu < E_g$.
 - **BET, Harkins-Jura & BJH (Physisorption):** $\frac{1}{V(P_0/P - 1)} = \frac{C - 1}{V_m C}(P/P_0) + \frac{1}{V_m C}$ validated against all 4 ISO-9277 Rouquerol criteria, Harkins-Jura thickness $t = [13.99 / (0.034 - \log_{10}(P/P_0))]^{1/2}$, and Kelvin/BJH mesopore distribution ($2\text{–}50\text{ nm}$).
 
-### Verified Quality Gates (v1.2.0)
+### Verified Quality Gates (v1.3.0)
 
 | Verification Gate | Verified Result |
 | :--- | :--- |
-| **Numerical & Utility Unit Tests** (`npm test`) | **101 / 101 passing** (`0` failures) |
+| **Numerical & Utility Unit Tests** (`npm test`) | **105 / 105 passing** (`0` failures) |
 | **Cross-Module Numeric Parity** (`window.__phaselabVerify()`) | **67 / 67 passing** across all 5 tabs & Sample Dossier |
 | **Accessibility Audit (`axe-core` WCAG 2.2 AA)** | **0 violations** (0 critical, 0 serious, 0 moderate, 0 minor) across all 5 tabs & modals |
 | **Built-In Preset Smoke Test** | **20 / 20 presets** verified across all modules with `0` console/page errors |
@@ -70,7 +70,7 @@ PhaseLab is a zero-backend, offline-first Progressive Web App (PWA) for quantita
 Additional engineering documentation:
 - [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md) — Semantic archival tokens, typography scale, layout geometry, and WCAG 2.2 AA contrast table
 - [`AUDIT.md`](AUDIT.md) — Complete data-flow map and P0/P1/P2 scientific audit log
-- [`CHANGELOG.md`](CHANGELOG.md) — Chronological engineering milestones through v1.2.0
+- [`CHANGELOG.md`](CHANGELOG.md) — Chronological engineering milestones through v1.3.0
 
 ---
 
@@ -89,7 +89,7 @@ npm install
 # Start development server (http://localhost:3000)
 npm run dev
 
-# Run all 101 mathematical, parser, and workspace unit tests
+# Run all 105 mathematical, parser, and workspace unit tests
 npm test
 
 # Type-check and build production bundle

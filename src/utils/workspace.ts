@@ -57,8 +57,14 @@ import {
 } from './derivedResults';
 import { formatFixed, formatR2 } from './formatters';
 import { getDefaultActiveFtirGroupIds } from './ftirOverlays';
+import {
+  createDefaultXrdFigureStyle,
+  hydrateXrdFigureStyle,
+  pickDefaultPhaseSymbol,
+  type XrdFigureStyle,
+} from './xrdFigureStyle';
 
-export const PHASELAB_VERSION = 'PhaseLab v1.2.0' as const;
+export const PHASELAB_VERSION = 'PhaseLab v1.3.0' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
 
@@ -130,9 +136,15 @@ export interface XrdWorkspaceState {
   crystalSystem: CrystalSystem;
   loadedRefPhases: LoadedReferencePhase[];
   supportSubtraction: XrdSupportSubtractionState;
+  figureStyle: XrdFigureStyle;
 }
 
-export { createDefaultSupportSubtractionState, type XrdSupportSubtractionState };
+export {
+  createDefaultSupportSubtractionState,
+  createDefaultXrdFigureStyle,
+  type XrdSupportSubtractionState,
+  type XrdFigureStyle,
+};
 
 export interface RamanDatasetSlot {
   id: string;
@@ -436,6 +448,7 @@ export function createDefaultXrdState(): XrdWorkspaceState {
     crystalSystem: initialPreset.id === 'licoo2' ? 'hexagonal' : 'cubic',
     loadedRefPhases: [],
     supportSubtraction: createDefaultSupportSubtractionState(),
+    figureStyle: createDefaultXrdFigureStyle(),
   };
 }
 
@@ -644,7 +657,12 @@ export function hydrateModulesState(
               })
             : defaults.xrd.datasets,
         whPeaks: Array.isArray(xrdRaw.whPeaks) ? xrdRaw.whPeaks : [],
-        loadedRefPhases: Array.isArray(xrdRaw.loadedRefPhases) ? xrdRaw.loadedRefPhases : [],
+        loadedRefPhases: Array.isArray(xrdRaw.loadedRefPhases)
+          ? xrdRaw.loadedRefPhases.map((ph, idx) => ({
+              ...ph,
+              symbol: ph.symbol ?? pickDefaultPhaseSymbol(idx),
+            }))
+          : [],
         supportSubtraction: {
           ...defaults.xrd.supportSubtraction,
           ...(xrdRaw.supportSubtraction ?? {}),
@@ -655,6 +673,7 @@ export function hydrateModulesState(
             ? xrdRaw.supportSubtraction.exclusionZones
             : [],
         },
+        figureStyle: hydrateXrdFigureStyle(xrdRaw.figureStyle),
       }
     : defaults.xrd;
 

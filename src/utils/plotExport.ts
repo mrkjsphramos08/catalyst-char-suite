@@ -9,6 +9,9 @@
  *  - Zero clipped labels or transient interactive crosshair artifacts
  */
 
+import type { JournalPresetId } from './xrdFigureStyle';
+import { computePhysicalExportDimensions } from './xrdFigureStyle';
+
 export interface PlotExportOptions {
   background: 'white' | 'transparent';
   includeTitle: boolean;
@@ -19,6 +22,7 @@ export interface LegendExportEntry {
   color: string;
   type?: 'line' | 'scatter' | 'line-scatter' | 'sticks';
   dashed?: boolean;
+  dashArray?: string;
   hollowMarkers?: boolean;
   markerRing?: boolean;
   strokeWidth?: number;
@@ -32,6 +36,13 @@ export interface PublicationSvgConfig {
   subtitle?: string;
   legendItems: LegendExportEntry[];
   options?: PlotExportOptions;
+  /** Optional journal preset for physical mm/in SVG dimensions on export */
+  journalPreset?: JournalPresetId;
+  /** Optional custom font stacks from Publication Figure Studio */
+  fontFamilySans?: string;
+  fontFamilyMono?: string;
+  /** Suppress external top legend header when legend is rendered inside-box, right-inline, or hidden */
+  hideLegendHeader?: boolean;
 }
 
 export const DEFAULT_PLOT_EXPORT_OPTIONS: PlotExportOptions = {
@@ -112,11 +123,14 @@ export function layoutExportLegendRows(
 export function buildPublicationSvg(
   svgEl: SVGSVGElement,
   config: PublicationSvgConfig
-): { svg: string; width: number; height: number } {
+): { svg: string; width: number; height: number; svgWidthAttr: string; svgHeightAttr: string } {
   const opts: PlotExportOptions = {
     ...DEFAULT_PLOT_EXPORT_OPTIONS,
     ...(config.options ?? {}),
   };
+
+  const fontSans = config.fontFamilySans ?? FONT_SANS;
+  const fontMono = config.fontFamilyMono ?? FONT_MONO;
 
   const clone = svgEl.cloneNode(true) as SVGSVGElement;
   clone.querySelectorAll('[data-export-ignore="true"]').forEach((n) => n.remove());
@@ -135,12 +149,14 @@ export function buildPublicationSvg(
       /mono/i.test(existingFamily) ||
       cls.includes('tick-label') ||
       textNode.getAttribute('data-font') === 'mono';
-    textNode.setAttribute('font-family', isMono ? FONT_MONO : FONT_SANS);
+    textNode.setAttribute('font-family', isMono ? fontMono : fontSans);
   });
 
   const padX = 24;
   const legendMaxW = Math.max(240, config.width - padX * 2);
-  const legendRows = layoutExportLegendRows(config.legendItems, legendMaxW);
+  const legendRows = config.hideLegendHeader
+    ? []
+    : layoutExportLegendRows(config.legendItems, legendMaxW);
 
   let headerOffsetY = 0;
   const titleBlockH = opts.includeTitle ? (config.subtitle ? 36 : 22) : 0;
@@ -169,17 +185,28 @@ export function buildPublicationSvg(
   }
   clone.appendChild(contentGroup);
 
+  const physDims =
+    config.journalPreset && config.journalPreset !== 'workbench'
+      ? computePhysicalExportDimensions(config.journalPreset, 600, outWidth, outHeight)
+      : null;
+
+  const svgWidthAttr = physDims ? physDims.svgWidthAttr : String(outWidth);
+  const svgHeightAttr = physDims ? physDims.svgHeightAttr : String(outHeight);
+
   clone.setAttribute('xmlns', SVG_NS);
-  clone.setAttribute('width', String(outWidth));
-  clone.setAttribute('height', String(outHeight));
+  clone.setAttribute('width', svgWidthAttr);
+  clone.setAttribute('height', svgHeightAttr);
   clone.setAttribute('viewBox', `0 0 ${outWidth} ${outHeight}`);
+  if (physDims) {
+    clone.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  }
 
   const styleEl = createSvgEl('style');
   styleEl.textContent = `
-    text { font-family: ${FONT_SANS}; }
-    .tick-label { font-family: ${FONT_MONO}; font-size: 10.5px; fill: #52524E; }
-    .axis-title { font-family: ${FONT_SANS}; font-size: 11.5px; font-weight: 600; fill: #141413; }
-    .legend-text { font-family: ${FONT_SANS}; font-size: 10.5px; fill: #141413; }
+    text { font-family: ${fontSans}; }
+    .tick-label { font-family: ${fontMono}; font-size: 10.5px; fill: #52524E; }
+    .axis-title { font-family: ${fontSans}; font-size: 11.5px; font-weight: 600; fill: #141413; }
+    .legend-text { font-family: ${fontSans}; font-size: 10.5px; fill: #141413; }
   `;
 
   const firstChild = clone.firstChild;
@@ -210,7 +237,7 @@ export function buildPublicationSvg(
         y: cursorY,
         'font-size': 13,
         'font-weight': 600,
-        'font-family': FONT_SANS,
+        'font-family': fontSans,
         fill: '#141413',
       });
       titleEl.textContent = config.title;
@@ -222,7 +249,7 @@ export function buildPublicationSvg(
           x: padX,
           y: cursorY,
           'font-size': 10,
-          'font-family': FONT_MONO,
+          'font-family': fontMono,
           fill: '#575753',
         });
         subEl.textContent = config.subtitle;
@@ -273,7 +300,7 @@ export function buildPublicationSvg(
                 y2: swatchY,
                 stroke: item.color,
                 'stroke-width': item.strokeWidth ?? 1.6,
-                'stroke-dasharray': item.dashed ? '4 2.5' : undefined,
+                'stroke-dasharray': item.dashArray ?? (item.dashed ? '4 2.5' : undefined),
                 opacity: item.opacity ?? 1,
               })
             );
@@ -307,7 +334,7 @@ export function buildPublicationSvg(
                 y2: swatchY,
                 stroke: item.color,
                 'stroke-width': item.strokeWidth ?? 1.75,
-                'stroke-dasharray': item.dashed ? '4 2.5' : undefined,
+                'stroke-dasharray': item.dashArray ?? (item.dashed ? '4 2.5' : undefined),
                 opacity: item.opacity ?? 1,
               })
             );
@@ -319,7 +346,7 @@ export function buildPublicationSvg(
             y: ry,
             'font-size': 10.5,
             'font-weight': 500,
-            'font-family': FONT_SANS,
+            'font-family': fontSans,
             fill: '#141413',
             class: 'legend-text',
           });
@@ -334,17 +361,24 @@ export function buildPublicationSvg(
 
   const serializer = new XMLSerializer();
   const svgStr = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(clone);
-  return { svg: svgStr, width: outWidth, height: outHeight };
+  return { svg: svgStr, width: outWidth, height: outHeight, svgWidthAttr, svgHeightAttr };
 }
 
 /**
- * Rasterize a standalone publication SVG to a 300 DPI (3x) PNG Blob after awaiting webfont readiness.
+ * Rasterize a standalone publication SVG to a 300 DPI or 600 DPI PNG Blob after awaiting webfont readiness.
+ * When `targetPixelWidth` & `targetPixelHeight` are supplied (e.g. ACS 3.33 in @ 600 DPI -> 1998 × 1535 px),
+ * updates the temporary SVG decode size to exact target pixels so Chromium rasterizes razor-sharp vectors.
  */
 export async function renderSvgToPngBlob(
   svgStr: string,
   width: number,
   height: number,
-  options?: { scale?: number; background?: 'white' | 'transparent' }
+  options?: {
+    scale?: number;
+    targetPixelWidth?: number;
+    targetPixelHeight?: number;
+    background?: 'white' | 'transparent';
+  }
 ): Promise<{ blob: Blob; pixelWidth: number; pixelHeight: number }> {
   if (typeof document !== 'undefined' && 'fonts' in document && document.fonts?.ready) {
     try {
@@ -356,8 +390,16 @@ export async function renderSvgToPngBlob(
 
   const scale = options?.scale ?? 3;
   const background = options?.background ?? 'white';
-  const pixelWidth = Math.max(1, Math.round(width * scale));
-  const pixelHeight = Math.max(1, Math.round(height * scale));
+  const pixelWidth = Math.max(1, Math.round(options?.targetPixelWidth ?? width * scale));
+  const pixelHeight = Math.max(1, Math.round(options?.targetPixelHeight ?? height * scale));
+
+  // Ensure crisp vector rasterization at exact target pixels on the root <svg> tag
+  const rasterSvgStr = svgStr.replace(/<svg\b([^>]*)>/, (_match, attrs: string) => {
+    const cleaned = attrs
+      .replace(/\swidth="[^"]*"/g, '')
+      .replace(/\sheight="[^"]*"/g, '');
+    return `<svg${cleaned} width="${pixelWidth}" height="${pixelHeight}">`;
+  });
 
   const canvas = document.createElement('canvas');
   canvas.width = pixelWidth;
@@ -367,7 +409,7 @@ export async function renderSvgToPngBlob(
     throw new Error('Canvas 2D context unavailable');
   }
 
-  const svgBlob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+  const svgBlob = new Blob([rasterSvgStr], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(svgBlob);
 
   try {

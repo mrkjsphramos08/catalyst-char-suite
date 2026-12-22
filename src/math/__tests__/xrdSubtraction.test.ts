@@ -318,7 +318,7 @@ describe('Difference XRD (d-XRD) Math Engine', () => {
     );
   });
 
-  it('reports PhaseLab v1.2.0 across workspace version metadata', () => {
-    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.2.0');
+  it('reports PhaseLab v1.3.0 across workspace version metadata', () => {
+    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.3.0');
   });
 });

@@ -58,7 +58,9 @@ import { formatFixed, formatR2 } from '../utils/formatters';
 import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
+  type PlotGuideLine,
   type PlotLegendToggle,
+  type PlotPublicationStyle,
   type PlotSeries,
   type PlotSplitLowerPane,
   type StickMetadata,
@@ -69,6 +71,7 @@ import {
   REFERENCE_PHASE_COLORS,
   type LoadedReferencePhase,
 } from '../components/CodReferencePanel';
+import { XrdFigureStylePopover } from '../components/XrdFigureStylePopover';
 import { inferCrystalSystemFromSpaceGroup } from '../services/cod';
 import { LatticeRefinementCard } from '../components/LatticeRefinementCard';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
@@ -92,6 +95,14 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import { useToast } from '../components/ToastProvider';
 import { useFileImport } from '../context/FileImportContext';
 import type { XrdDatasetSlot } from '../utils/workspace';
+import {
+  createDefaultXrdFigureStyle,
+  getPaletteStroke,
+  matchPhaseSymbolsToPeaks,
+  pickDefaultPhaseSymbol,
+  type PhaseSymbol,
+  type XrdFigureStyle,
+} from '../utils/xrdFigureStyle';
 
 // Colorblind-safe 9-color archival palette (1 primary + up to 8 waterfall comparison scans)
 const SERIES_COLORS = [
@@ -198,7 +209,12 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     crystalSystem,
     loadedRefPhases,
     supportSubtraction: supportSub,
+    figureStyle: rawFigureStyle,
   } = xrdState;
+
+  const figureStyle: XrdFigureStyle = rawFigureStyle ?? createDefaultXrdFigureStyle();
+  const setFigureStyle = (next: XrdFigureStyle) =>
+    setXrdState((prev) => ({ ...prev, figureStyle: next }));
 
   const effectiveNormMode: XrdNormalizationMode =
     normalizationMode ?? (normalize ? 'minmax01' : 'none');
@@ -318,8 +334,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     () => processedSlots.filter((item) => item.visible).length,
     [processedSlots]
   );
-  const showWaterfallLabels =
+  const isWaterfallStacked =
     !isSplitDxrd && (compareDisplayMode === 'waterfall' || verticalOffset > 0) && visibleProcessedCount >= 2;
+  const showWaterfallLabels =
+    isWaterfallStacked || (!isSplitDxrd && figureStyle.legendPlacement === 'right-inline');
 
   const txPts = React.useCallback(
     (pts: Point2D[]) => transformXrdPointsX(pts, xAxisMode, activeLambda),
@@ -355,6 +373,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       stickLabels,
       stickMeta,
       stickScale: 0.85,
+      codTag: primaryPreset.shortName,
       color: '#5A6070',
       type: 'sticks',
       strokeWidth: 1.4,
@@ -387,6 +406,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       out.push({
         id: phase.id,
         label: phase.codId ? `${phase.formula} (COD ${phase.codId})` : `${phase.formula} (CIF)`,
+        codTag: phase.codId ? `${phase.formula} (COD ${phase.codId})` : phase.formula,
         points: pts,
         stickLabels: labels,
         stickMeta: metas,
@@ -617,7 +637,30 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     processedSlots.forEach((item, idx) => {
       if (!item.visible) return;
       const isActiveDxrdPrimary = idx === 0 && derivedSub.active && derivedSub.ready;
-      const traceColor = item.slot.color || SERIES_COLORS[idx % SERIES_COLORS.length];
+      const palStroke = getPaletteStroke(figureStyle.palette, idx);
+      const traceColor =
+        figureStyle.palette === 'archival'
+          ? item.slot.color || SERIES_COLORS[idx % SERIES_COLORS.length]
+          : palStroke.color;
+      const isDefaultWbStroke =
+        figureStyle.preset === 'workbench' && Math.abs(figureStyle.strokeWidth - 1.7) < 0.01;
+      const strokeW = isDefaultWbStroke
+        ? idx === 0
+          ? 1.7
+          : 1.4
+        : idx === 0
+          ? figureStyle.strokeWidth
+          : Math.max(0.8, Number((figureStyle.strokeWidth * 0.88).toFixed(2)));
+
+      let baselineY: number | undefined;
+      if (figureStyle.waterfallAreaFill && yScaleMode !== 'log' && item.displayPts.length > 0) {
+        let minVal = Infinity;
+        for (const p of item.displayPts) {
+          if (Number.isFinite(p.y) && p.y < minVal) minVal = p.y;
+        }
+        if (Number.isFinite(minVal)) baselineY = minVal;
+      }
+
       list.push({
         id: item.slot.id,
         label:
@@ -629,8 +672,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         rightMarginLabel: showWaterfallLabels ? item.slot.label : undefined,
         points: txPts(item.displayPts),
         color: traceColor,
+        dashArray: palStroke.dashArray,
         type: 'line',
-        strokeWidth: idx === 0 ? 1.7 : 1.4,
+        strokeWidth: strokeW,
+        baselineY,
+        areaFillOpacity: figureStyle.waterfallAreaFill ? 0.12 : undefined,
         negativeFill:
           isActiveDxrdPrimary && !supportSub.clampNegative && yScaleMode !== 'log'
             ? 'rgba(200, 30, 30, 0.14)'
@@ -687,6 +733,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     refStickSeries,
     codStickSeriesList,
     txPts,
+    figureStyle.palette,
+    figureStyle.preset,
+    figureStyle.strokeWidth,
+    figureStyle.waterfallAreaFill,
   ]);
 
   // Synchronized Lower Pane for d-XRD Split Stack
@@ -797,7 +847,15 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       const color =
         REFERENCE_PHASE_COLORS.find((c) => !usedColors.has(c)) ??
         REFERENCE_PHASE_COLORS[prev.length % REFERENCE_PHASE_COLORS.length];
-      return [...prev, { ...phase, color, latticeShiftPct: 0 }];
+      return [
+        ...prev,
+        {
+          ...phase,
+          color,
+          latticeShiftPct: 0,
+          symbol: phase.symbol ?? pickDefaultPhaseSymbol(prev.length),
+        },
+      ];
     });
   };
 
@@ -816,6 +874,12 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const handleUpdateCodPhaseShift = (id: string, latticeShiftPct: number) => {
     setLoadedRefPhases((prev) =>
       prev.map((p) => (p.id === id ? { ...p, latticeShiftPct } : p))
+    );
+  };
+
+  const handleUpdateCodPhaseSymbol = (id: string, symbol: PhaseSymbol) => {
+    setLoadedRefPhases((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, symbol } : p))
     );
   };
 
@@ -2508,6 +2572,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         onTogglePhaseVisible={handleToggleCodPhase}
         onUpdatePhaseScale={handleUpdateCodPhaseScale}
         onUpdatePhaseShift={handleUpdateCodPhaseShift}
+        onUpdatePhaseSymbol={handleUpdateCodPhaseSymbol}
         onRemovePhase={handleRemoveCodPhase}
         onIndexWhWithPhase={handleIndexWhWithPhase}
       />
@@ -2550,7 +2615,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
           {datasets.map((slot, idx) => {
             const isPrimary = idx === 0;
             const isVisible = isPrimary ? true : slot.visible !== false;
-            const dotColor = slot.color || SERIES_COLORS[idx % SERIES_COLORS.length];
+            const dotColor =
+              figureStyle.palette !== 'archival'
+                ? getPaletteStroke(figureStyle.palette, idx).color
+                : slot.color || SERIES_COLORS[idx % SERIES_COLORS.length];
             return (
               <div
                 key={slot.id}
@@ -3365,6 +3433,124 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   </div>
                 </div>
               }
+              toolbarBeforeExport={
+                <XrdFigureStylePopover
+                  style={figureStyle}
+                  onChange={setFigureStyle}
+                  isWaterfallStacked={isWaterfallStacked}
+                  loadedRefPhaseCount={loadedRefPhases.length}
+                  activePeakTwoTheta={peakAnalysis.valid ? peakAnalysis.twoTheta0 : undefined}
+                  activePeakHkl={
+                    peakAnalysis.valid
+                      ? matchNearestHkl(peakAnalysis.twoTheta0, 0.3) ?? undefined
+                      : undefined
+                  }
+                  activePeakWindow={peakMax > peakMin ? [peakMin, peakMax] : undefined}
+                  xAxisIsTwoTheta={xAxisMode === 'twoTheta'}
+                />
+              }
+              publicationStyle={(() => {
+                // Multi-phase symbol stamps (±0.25° match against visible loaded COD/.cif phases)
+                let stampedPhaseSymbols: PlotPublicationStyle['stampedPhaseSymbols'];
+                let phaseSymbolKey: PlotPublicationStyle['phaseSymbolKey'];
+                if (figureStyle.stampPhaseSymbols && projectedCodPhases.length > 0) {
+                  const visiblePhaseInputs = projectedCodPhases
+                    .filter((item) => item.phase.visible && item.projected.length > 0)
+                    .map((item, idx) => ({
+                      id: item.phase.id,
+                      label: item.phase.codId
+                        ? `${item.phase.formula} (COD ${item.phase.codId})`
+                        : item.phase.formula,
+                      color: item.phase.color,
+                      symbol: item.phase.symbol ?? pickDefaultPhaseSymbol(idx),
+                      peakTwoThetas: item.projected.map((p) => p.twoTheta),
+                    }));
+                  const primaryPlottedData = plotSeries[0]?.points ?? [];
+                  const matched = matchPhaseSymbolsToPeaks(
+                    detectedPeaks.map((pk) => ({
+                      id: pk.id,
+                      twoTheta: pk.twoTheta,
+                      intensity: pk.amplitude,
+                    })),
+                    visiblePhaseInputs,
+                    0.25
+                  );
+                  stampedPhaseSymbols = matched
+                    .map((st) => {
+                      const xVal = transformXrdX(st.twoTheta, xAxisMode, activeLambda);
+                      if (xVal === null) return null;
+                      // Snap Y to actual plotted apex near xVal so symbols track Linear/√I/Log10 & normalization
+                      let apexY = st.intensity;
+                      if (primaryPlottedData.length > 0) {
+                        const tol = xAxisMode === 'twoTheta' ? 0.3 : 0.08;
+                        let bestY = -Infinity;
+                        for (let i = 0; i < primaryPlottedData.length; i++) {
+                          if (Math.abs(primaryPlottedData[i].x - xVal) <= tol) {
+                            if (primaryPlottedData[i].y > bestY) bestY = primaryPlottedData[i].y;
+                          }
+                        }
+                        if (Number.isFinite(bestY)) apexY = bestY;
+                      }
+                      return { ...st, twoTheta: xVal, intensity: apexY };
+                    })
+                    .filter((s): s is NonNullable<typeof s> => s !== null);
+                  phaseSymbolKey = visiblePhaseInputs.map((p) => ({
+                    id: p.id,
+                    symbol: p.symbol,
+                    label: p.label,
+                    color: p.color,
+                  }));
+                }
+
+                // Project Zoom Inset bounds onto active X-axis
+                const insetX1 = transformXrdX(figureStyle.zoomInset.minTwoTheta, xAxisMode, activeLambda);
+                const insetX2 = transformXrdX(figureStyle.zoomInset.maxTwoTheta, xAxisMode, activeLambda);
+                const zoomInset =
+                  figureStyle.zoomInset.enabled && insetX1 !== null && insetX2 !== null
+                    ? {
+                        enabled: true,
+                        minX: Math.min(insetX1, insetX2),
+                        maxX: Math.max(insetX1, insetX2),
+                        corner: figureStyle.zoomInset.corner,
+                        showCalloutBox: figureStyle.zoomInset.showCalloutBox,
+                      }
+                    : undefined;
+
+                // Project X-axis breaks onto active X-axis
+                const projectedBreaks = figureStyle.axisBreaksEnabled
+                  ? figureStyle.axisBreaks
+                      .map((b) => {
+                        const x1 = transformXrdX(b.start, xAxisMode, activeLambda);
+                        const x2 = transformXrdX(b.end, xAxisMode, activeLambda);
+                        if (x1 === null || x2 === null) return null;
+                        return { start: Math.min(x1, x2), end: Math.max(x1, x2) };
+                      })
+                      .filter((b): b is { start: number; end: number } => b !== null)
+                  : [];
+
+                return {
+                  preset: figureStyle.preset,
+                  axisBox: figureStyle.axisBox,
+                  mirroredTicks: figureStyle.mirroredTicks,
+                  tickDirection: figureStyle.tickDirection,
+                  minorTicks: figureStyle.minorTicks,
+                  gridlines: figureStyle.gridlines,
+                  hideYNumbers: figureStyle.hideYNumbers,
+                  frameStrokeWidth: figureStyle.frameStrokeWidth,
+                  fontFamily: figureStyle.fontFamily,
+                  fontScale: figureStyle.fontScale,
+                  panelLabel: figureStyle.panelLabel,
+                  panelLabelPlacement: figureStyle.panelLabelPlacement,
+                  legendPlacement: figureStyle.legendPlacement,
+                  hklOrientation: figureStyle.hklOrientation,
+                  refTrackStyle: figureStyle.refTrackStyle,
+                  stampedPhaseSymbols,
+                  phaseSymbolKey,
+                  zoomInset,
+                  axisBreaksEnabled: figureStyle.axisBreaksEnabled,
+                  axisBreaks: projectedBreaks,
+                };
+              })()}
               xLabel={
                 xAxisMode === 'd'
                   ? 'd-spacing (Å, descending)'
@@ -3372,7 +3558,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   ? 'Scattering Vector Q (Å⁻¹)'
                   : `2θ (degrees, ${activeRadLabel.split(' ')[0]} Kα)`
               }
-              yLabel={yAxisLabel}
+              yLabel={figureStyle.hideYNumbers ? 'Intensity (a.u.)' : yAxisLabel}
               yScale={yScaleMode}
               reverseX={xAxisMode === 'd'}
               xTickDecimals={xAxisMode === 'twoTheta' ? 1 : 2}
@@ -3423,14 +3609,30 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                   };
                 })
                 .filter((v): v is { x: number; label: string } => v !== null)}
-              guideLines={
-                !isSplitDxrd &&
-                yScaleMode !== 'log' &&
-                ((deconvPeakCount > 1 && deconvolution?.valid && !showFitResidualSubAxis) ||
-                  (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals))
-                  ? [{ axis: 'y', value: 0, color: '#D4D4CE', dashed: false }]
-                  : []
-              }
+              guideLines={(() => {
+                const guides: PlotGuideLine[] = [];
+                if (
+                  !isSplitDxrd &&
+                  yScaleMode !== 'log' &&
+                  ((deconvPeakCount > 1 && deconvolution?.valid && !showFitResidualSubAxis) ||
+                    (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals))
+                ) {
+                  guides.push({ axis: 'y', value: 0, color: '#D4D4CE', dashed: false });
+                }
+                for (const sg of figureStyle.shiftGuides) {
+                  const xPos = transformXrdX(sg.twoTheta, xAxisMode, activeLambda);
+                  if (xPos !== null) {
+                    guides.push({
+                      axis: 'x',
+                      value: xPos,
+                      label: sg.label,
+                      color: sg.color ?? '#575753',
+                      dashed: true,
+                    });
+                  }
+                }
+                return guides;
+              })()}
               annotations={(() => {
                 if (isSplitDxrd || deconvPeakCount !== 1 || !peakAnalysis.valid) return [];
                 const xPos = transformXrdX(peakAnalysis.twoTheta0, xAxisMode, activeLambda);
