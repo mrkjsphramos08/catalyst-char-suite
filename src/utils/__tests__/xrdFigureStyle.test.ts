@@ -193,6 +193,6 @@ describe('PhaseLab v1.3.0 Publication Figure Studio', () => {
     // Hydrate partial/corrupt figureStyle safely
     const safeStyle = hydrateXrdFigureStyle({ strokeWidth: 99 });
     assert.equal(safeStyle.strokeWidth, 2.5);
-    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.3.0');
+    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.4.0');
   });
 });

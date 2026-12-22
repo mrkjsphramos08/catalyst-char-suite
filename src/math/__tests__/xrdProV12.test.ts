@@ -376,7 +376,7 @@ describe('PhaseLab v1.2.0 — Pro XRD Workstation & Precision d-XRD v2', () => {
   });
 
   it('maintains v1.0/v1.1 .phaselab.json backward compatibility and neutral v1.2.0 defaults', () => {
-    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.3.0');
+    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.4.0');
 
     const defaults = createDefaultModulesState();
     const derived = deriveAllWorkspaceResults(defaults);

@@ -9,9 +9,18 @@ import type { PeakProfileModel, SavitzkyGolayWindow } from '../math/xrd';
 import type { Point2D } from '../math/regression';
 import {
   ScientificPlot,
+  type PlotAnnotation,
   type PlotGuideLine,
+  type PlotMetricsCallout,
+  type PlotPublicationStyle,
   type PlotSeries,
 } from '../components/ScientificPlot';
+import { FigureStylePopover } from '../components/FigureStylePopover';
+import {
+  createDefaultModuleFigureStyle,
+  getPaletteStroke,
+  type ModuleFigureStyle,
+} from '../utils/figureStyle';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import {
   RAMAN_REF_COLORS,
@@ -62,11 +71,14 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
   const {
     modules,
     derived,
+    figureStyles,
     customRamanLibrary,
     saveCustomRamanPhase,
     deleteCustomRamanPhase,
     setRamanState,
   } = useWorkspace();
+  const figureStyle: ModuleFigureStyle =
+    figureStyles.raman ?? createDefaultModuleFigureStyle('raman');
   const [dockTab, setDockTab] = useState<'deconv' | 'peaks' | 'equations'>('deconv');
 
   useEffect(() => {
@@ -149,6 +161,8 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
     display,
   } = derived.raman;
 
+  const isPubStyled = figureStyle.preset !== 'workbench' || figureStyle.palette !== 'archival';
+
   // Build SVG plot series
   const plotSeries = useMemo<PlotSeries[]>(() => {
     const list: PlotSeries[] = [];
@@ -179,6 +193,10 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
     }
 
     processedSlots.forEach((item, idx) => {
+      const palStroke = getPaletteStroke(figureStyle.palette, idx);
+      const strokeColor = isPubStyled
+        ? palStroke.color
+        : SERIES_COLORS[idx % SERIES_COLORS.length];
       list.push({
         id: item.slot.id,
         label:
@@ -186,13 +204,19 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
             ? item.slot.label
             : `${item.slot.label}${verticalOffset > 0 ? ` (+${verticalOffset * idx}%)` : ''}`,
         points: item.displayPts,
-        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        color: strokeColor,
         type: 'line',
-        strokeWidth: idx === 0 ? 1.65 : 1.35,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : idx === 0 ? 1.65 : 1.35,
+        dashArray: isPubStyled ? palStroke.dashArray : undefined,
       });
     });
 
     if (deconv.valid) {
+      const localBaseY =
+        deconv.baselineCurve.length > 0
+          ? Math.min(...deconv.baselineCurve.map((pt) => pt.y))
+          : 0;
+
       list.push({
         id: 'raman-local-base',
         label: 'Local Baseline',
@@ -207,15 +231,21 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
 
       if (deconv.peakCount > 1) {
         deconv.components.forEach((comp, idx) => {
+          const compColor =
+            figureStyle.palette === 'archival'
+              ? DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length]
+              : getPaletteStroke(figureStyle.palette, idx + 1).color;
           list.push({
             id: `raman-sub-${comp.index}`,
             label: `Band ${comp.index} (${comp.shift0.toFixed(1)} cm⁻¹)`,
             points: comp.curve,
-            color: DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length],
+            color: compColor,
             type: 'line',
             strokeWidth: 1.35,
-            dashed: true,
-            opacity: 0.9,
+            dashed: !figureStyle.ramanComponentFills,
+            opacity: 0.92,
+            baselineY: figureStyle.ramanComponentFills ? localBaseY : undefined,
+            areaFillOpacity: figureStyle.ramanComponentFills ? 0.16 : undefined,
             includeInAutoScale: false,
           });
         });
@@ -234,9 +264,14 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
                   : 'P-Voigt'
               } Fit`,
         points: deconv.compositeCurve,
-        color: '#C81E1E',
+        color: figureStyle.palette === 'grayscale' ? '#000000' : '#C81E1E',
         type: 'line',
         strokeWidth: 1.9,
+        dashArray: figureStyle.palette === 'grayscale' ? '5 3' : undefined,
+        baselineY:
+          deconv.peakCount === 1 && figureStyle.ramanComponentFills ? localBaseY : undefined,
+        areaFillOpacity:
+          deconv.peakCount === 1 && figureStyle.ramanComponentFills ? 0.14 : undefined,
         includeInAutoScale: false,
       });
     }
@@ -316,19 +351,154 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
     refDisplayStyle,
     dataBounds.minX,
     dataBounds.maxX,
+    figureStyle.palette,
+    figureStyle.strokeWidth,
+    figureStyle.ramanComponentFills,
+    isPubStyled,
   ]);
 
-  // Reference vibrational mode markers
+  // Reference vibrational mode markers + optional Publication band-center guides
   const modeGuideLines = useMemo<PlotGuideLine[]>(() => {
-    if (!showModeMarkers || !primaryPreset) return [];
-    return primaryPreset.referenceModes.map((m) => ({
-      axis: 'x',
-      value: m.shiftCm,
-      label: `${m.label} (${m.shiftCm})`,
-      color: '#0F766E',
-      dashed: true,
-    }));
-  }, [showModeMarkers, primaryPreset]);
+    const guides: PlotGuideLine[] = [];
+    if (showModeMarkers && primaryPreset) {
+      primaryPreset.referenceModes.forEach((m) => {
+        guides.push({
+          axis: 'x',
+          value: m.shiftCm,
+          label: `${m.label} (${m.shiftCm})`,
+          color: '#0F766E',
+          dashed: true,
+        });
+      });
+    }
+    if (figureStyle.ramanBandCenterGuides && deconv.valid) {
+      deconv.components.forEach((comp, idx) => {
+        const matchedMode = detectedPeaks.find(
+          (pk) => pk.modeLabel && Math.abs(pk.shiftCm - comp.shift0) <= 30
+        );
+        const lbl = matchedMode?.modeLabel
+          ? `${matchedMode.modeLabel} ${comp.shift0.toFixed(0)}`
+          : `${comp.shift0.toFixed(0)} cm⁻¹`;
+        guides.push({
+          axis: 'x',
+          value: comp.shift0,
+          label: lbl,
+          color:
+            figureStyle.palette === 'archival'
+              ? DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length]
+              : getPaletteStroke(figureStyle.palette, idx + 1).color,
+          dashed: true,
+        });
+      });
+    }
+    return guides;
+  }, [
+    showModeMarkers,
+    primaryPreset,
+    figureStyle.ramanBandCenterGuides,
+    figureStyle.palette,
+    deconv,
+    detectedPeaks,
+  ]);
+
+  const ramanAnnotations = useMemo<PlotAnnotation[]>(() => {
+    if (!deconv.valid) return [];
+    if (figureStyle.ramanLabelOrientation === 'vertical') {
+      return deconv.components.map((comp, idx) => {
+        const yPt = comp.curve.reduce(
+          (best, pt) =>
+            Math.abs(pt.x - comp.shift0) < Math.abs(best.x - comp.shift0) ? pt : best,
+          comp.curve[0] ?? { x: comp.shift0, y: comp.amplitude }
+        );
+        const matchedMode = detectedPeaks.find(
+          (pk) => pk.modeLabel && Math.abs(pk.shiftCm - comp.shift0) <= 30
+        );
+        return {
+          x: comp.shift0,
+          y: yPt.y,
+          label: matchedMode?.modeLabel
+            ? `${matchedMode.modeLabel} (${comp.shift0.toFixed(0)} cm⁻¹)`
+            : `${comp.shift0.toFixed(0)} cm⁻¹`,
+          color:
+            figureStyle.palette === 'archival'
+              ? DECONV_SUBPEAK_COLORS[idx % DECONV_SUBPEAK_COLORS.length]
+              : getPaletteStroke(figureStyle.palette, idx + 1).color,
+        };
+      });
+    }
+    if (deconv.peakCount === 1 && primaryComp) {
+      return [
+        {
+          x: primaryComp.shift0,
+          y:
+            deconv.compositeCurve.reduce(
+              (best, pt) =>
+                Math.abs(pt.x - primaryComp.shift0) < Math.abs(best.x - primaryComp.shift0)
+                  ? pt
+                  : best,
+              deconv.compositeCurve[0]
+            )?.y ?? primaryComp.amplitude,
+          label: `${primaryComp.shift0.toFixed(1)} cm⁻¹`,
+          color: '#C81E1E',
+        },
+      ];
+    }
+    return [];
+  }, [
+    deconv,
+    primaryComp,
+    detectedPeaks,
+    figureStyle.ramanLabelOrientation,
+    figureStyle.palette,
+  ]);
+
+  const ramanMetricsCallout = useMemo<PlotMetricsCallout | undefined>(() => {
+    if (!figureStyle.ramanMetricsCallout) return undefined;
+    const lines: string[] = [];
+    if (bandRatio.isCarbonDGRatio && bandRatio.valid) {
+      lines.push(`I_D / I_G = ${display.bandRatioHeight}`);
+      if (bandRatio.areaRatio !== null) {
+        lines.push(`A_D / A_G = ${display.bandRatioArea}`);
+      }
+      if (bandRatio.laNm !== null) {
+        lines.push(`L_a = ${display.carbonLa} nm (λ=${display.laserNm} nm)`);
+      }
+      if (deconv.valid) {
+        lines.push(`Fit R² = ${display.fitR2}`);
+      }
+    } else if (deconv.valid && primaryComp) {
+      lines.push(`ν₀ = ${primaryComp.shift0.toFixed(1)} cm⁻¹`);
+      lines.push(`FWHM = ${primaryComp.fwhm.toFixed(1)} cm⁻¹`);
+      lines.push(`Fit R² = ${display.fitR2}`);
+    }
+    if (lines.length === 0) return undefined;
+    return {
+      title: bandRatio.isCarbonDGRatio ? 'Carbon Order' : 'Deconvolution',
+      lines,
+      corner: 'top-left',
+    };
+  }, [figureStyle.ramanMetricsCallout, bandRatio, display, deconv, primaryComp]);
+
+  const ramanPublicationStyle = useMemo<PlotPublicationStyle>(
+    () => ({
+      preset: figureStyle.preset,
+      axisBox: figureStyle.axisBox,
+      tickDirection: figureStyle.tickDirection,
+      mirroredTicks: figureStyle.mirroredTicks,
+      minorTicks: figureStyle.minorTicks,
+      gridlines: figureStyle.gridlines,
+      hideYNumbers: figureStyle.hideYNumbers,
+      frameStrokeWidth: figureStyle.frameStrokeWidth,
+      fontFamily: figureStyle.fontFamily,
+      fontScale: figureStyle.fontScale,
+      legendPlacement: figureStyle.legendPlacement,
+      panelLabel: figureStyle.panelLabel,
+      panelLabelPlacement: figureStyle.panelLabelPlacement,
+      annotationOrientation: figureStyle.ramanLabelOrientation,
+      metricsCallout: ramanMetricsCallout,
+    }),
+    [figureStyle, ramanMetricsCallout]
+  );
 
   const handleSelectPrimaryPreset = (presetId: string) => {
     const preset = RAMAN_PRESETS.find((p) => p.id === presetId);
@@ -1278,12 +1448,26 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
                   ? ' · Linear Baseline'
                   : ''
               }`}
+              toolbarBeforeExport={
+                <FigureStylePopover
+                  moduleId="raman"
+                  isStacked={datasets.length > 1 && verticalOffset > 0}
+                />
+              }
+              publicationStyle={ramanPublicationStyle}
               xLabel="Raman Shift (cm⁻¹)"
-              yLabel={normalize ? 'Normalized Intensity (a.u.)' : 'Intensity (counts)'}
+              yLabel={
+                figureStyle.hideYNumbers || normalize
+                  ? 'Intensity (a.u.)'
+                  : 'Intensity (counts)'
+              }
               series={plotSeries}
               height={420}
               residualSeries={
-                deconv.valid && deconv.peakCount > 1 && deconv.residualCurve.length > 0
+                figureStyle.ramanShowResidual &&
+                deconv.valid &&
+                deconv.peakCount > 1 &&
+                deconv.residualCurve.length > 0
                   ? {
                       label: 'Resid. (I_obs − I_fit)',
                       points: deconv.residualCurve,
@@ -1305,26 +1489,7 @@ export const RamanModule: React.FC<RamanModuleProps> = ({ requestedSubTab }) => 
                   ? `${pk.modeLabel} ${pk.shiftCm.toFixed(1)} cm⁻¹`
                   : `${pk.shiftCm.toFixed(1)} cm⁻¹`,
               }))}
-              annotations={
-                deconv.valid && deconv.peakCount === 1 && primaryComp
-                  ? [
-                      {
-                        x: primaryComp.shift0,
-                        y:
-                          deconv.compositeCurve.reduce(
-                            (best, pt) =>
-                              Math.abs(pt.x - primaryComp.shift0) <
-                              Math.abs(best.x - primaryComp.shift0)
-                                ? pt
-                                : best,
-                            deconv.compositeCurve[0]
-                          )?.y ?? primaryComp.amplitude,
-                        label: `${primaryComp.shift0.toFixed(1)} cm⁻¹`,
-                        color: '#C81E1E',
-                      },
-                    ]
-                  : []
-              }
+              annotations={ramanAnnotations}
               svgFilename={`phaselab_raman_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="raman-primary-plot"

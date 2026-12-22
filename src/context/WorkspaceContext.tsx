@@ -30,8 +30,11 @@ import {
   sanitizeSampleFilename,
   saveWorkspaceToStorage,
   serializeWorkspaceToJson,
+  type AllModuleFigureStyles,
   type BetWorkspaceState,
   type FtirWorkspaceState,
+  type ModuleFigureStyle,
+  type ModuleId,
   type RamanWorkspaceState,
   type SampleMetadata,
   type SaveLifecycleState,
@@ -41,6 +44,11 @@ import {
   type WorkspaceModulesState,
   type XrdWorkspaceState,
 } from '../utils/workspace';
+import {
+  autoLabelAllPanels,
+  createDefaultAllFigureStyles,
+  syncStyleToAllModules,
+} from '../utils/figureStyle';
 import {
   canRedoWorkspace,
   canUndoWorkspace,
@@ -87,6 +95,15 @@ interface WorkspaceContextValue {
   setFtirState: (updater: StateUpdater<FtirWorkspaceState>) => void;
   setTaucState: (updater: StateUpdater<TaucWorkspaceState>) => void;
   setBetState: (updater: StateUpdater<BetWorkspaceState>) => void;
+  figureStyles: AllModuleFigureStyles;
+  syncFigureStyleGlobally: boolean;
+  setSyncFigureStyleGlobally: (enabled: boolean) => void;
+  setModuleFigureStyle: (
+    moduleId: ModuleId,
+    updater: StateUpdater<ModuleFigureStyle>
+  ) => void;
+  syncFigureStyleAcrossAllTabs: (sourceModuleId: ModuleId) => void;
+  autoLabelFigurePanels: (format?: 'paren' | 'nature') => void;
   exportSessionFile: () => { filename: string; json: string };
   importSessionJson: (rawText: string) => { ok: true; sampleName: string } | { ok: false; error: string };
   resetWorkspace: () => void;
@@ -294,11 +311,24 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const nextXrd = typeof updater === 'function' ? updater(prevXrd) : updater;
       if (Object.is(prevXrd, nextXrd)) return prev;
       const meta = deriveChangeCoalesceMeta('xrd', prevXrd, nextXrd);
+      const prevStyles = prev.present.modules.figureStyles ?? createDefaultAllFigureStyles();
+      const nextStyles = Object.is(prevXrd.figureStyle, nextXrd.figureStyle)
+        ? prevStyles
+        : prev.present.modules.syncFigureStyleGlobally
+        ? syncStyleToAllModules(nextXrd.figureStyle, {
+            ...prevStyles,
+            xrd: nextXrd.figureStyle,
+          })
+        : { ...prevStyles, xrd: nextXrd.figureStyle };
       return pushWorkspaceHistory(
         prev,
         {
           sampleMetadata: prev.present.sampleMetadata,
-          modules: { ...prev.present.modules, xrd: nextXrd },
+          modules: {
+            ...prev.present.modules,
+            xrd: { ...nextXrd, figureStyle: nextStyles.xrd },
+            figureStyles: nextStyles,
+          },
         },
         meta,
       );
@@ -369,6 +399,100 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           modules: { ...prev.present.modules, bet: nextBet },
         },
         meta,
+      );
+    });
+  }, []);
+
+  const setSyncFigureStyleGlobally = useCallback((enabled: boolean) => {
+    setHistory((prev) => {
+      if (prev.present.modules.syncFigureStyleGlobally === enabled) return prev;
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: {
+            ...prev.present.modules,
+            syncFigureStyleGlobally: enabled,
+          },
+        },
+        { groupKey: 'figureStyle:syncToggle', coalesceMs: 250 },
+      );
+    });
+  }, []);
+
+  const setModuleFigureStyle = useCallback(
+    (moduleId: ModuleId, updater: StateUpdater<ModuleFigureStyle>) => {
+      setHistory((prev) => {
+        const prevStyles = prev.present.modules.figureStyles ?? createDefaultAllFigureStyles();
+        const prevModStyle = prevStyles[moduleId];
+        const nextModStyle =
+          typeof updater === 'function' ? updater(prevModStyle) : updater;
+        if (Object.is(prevModStyle, nextModStyle)) return prev;
+
+        const nextStyles = prev.present.modules.syncFigureStyleGlobally
+          ? syncStyleToAllModules(nextModStyle, {
+              ...prevStyles,
+              [moduleId]: nextModStyle,
+            })
+          : {
+              ...prevStyles,
+              [moduleId]: nextModStyle,
+            };
+
+        return pushWorkspaceHistory(
+          prev,
+          {
+            sampleMetadata: prev.present.sampleMetadata,
+            modules: {
+              ...prev.present.modules,
+              xrd: Object.is(prev.present.modules.xrd.figureStyle, nextStyles.xrd)
+                ? prev.present.modules.xrd
+                : { ...prev.present.modules.xrd, figureStyle: nextStyles.xrd },
+              figureStyles: nextStyles,
+            },
+          },
+          { groupKey: `figureStyle:${moduleId}`, coalesceMs: 300 },
+        );
+      });
+    },
+    [],
+  );
+
+  const syncFigureStyleAcrossAllTabs = useCallback((sourceModuleId: ModuleId) => {
+    setHistory((prev) => {
+      const prevStyles = prev.present.modules.figureStyles ?? createDefaultAllFigureStyles();
+      const source = prevStyles[sourceModuleId];
+      const nextStyles = syncStyleToAllModules(source, prevStyles);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: {
+            ...prev.present.modules,
+            xrd: { ...prev.present.modules.xrd, figureStyle: nextStyles.xrd },
+            figureStyles: nextStyles,
+          },
+        },
+        { coalesceMs: 0 },
+      );
+    });
+  }, []);
+
+  const autoLabelFigurePanels = useCallback((format?: 'paren' | 'nature') => {
+    setHistory((prev) => {
+      const prevStyles = prev.present.modules.figureStyles ?? createDefaultAllFigureStyles();
+      const nextStyles = autoLabelAllPanels(prevStyles, format);
+      return pushWorkspaceHistory(
+        prev,
+        {
+          sampleMetadata: prev.present.sampleMetadata,
+          modules: {
+            ...prev.present.modules,
+            xrd: { ...prev.present.modules.xrd, figureStyle: nextStyles.xrd },
+            figureStyles: nextStyles,
+          },
+        },
+        { coalesceMs: 0 },
       );
     });
   }, []);
@@ -475,6 +599,9 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const canUndo = canUndoWorkspace(history);
   const canRedo = canRedoWorkspace(history);
 
+  const figureStyles = modules.figureStyles ?? createDefaultAllFigureStyles();
+  const syncFigureStyleGlobally = Boolean(modules.syncFigureStyleGlobally);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       sampleMetadata,
@@ -499,6 +626,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFtirState,
       setTaucState,
       setBetState,
+      figureStyles,
+      syncFigureStyleGlobally,
+      setSyncFigureStyleGlobally,
+      setModuleFigureStyle,
+      syncFigureStyleAcrossAllTabs,
+      autoLabelFigurePanels,
       exportSessionFile,
       importSessionJson,
       resetWorkspace,
@@ -526,6 +659,12 @@ export const WorkspaceProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFtirState,
       setTaucState,
       setBetState,
+      figureStyles,
+      syncFigureStyleGlobally,
+      setSyncFigureStyleGlobally,
+      setModuleFigureStyle,
+      syncFigureStyleAcrossAllTabs,
+      autoLabelFigurePanels,
       exportSessionFile,
       importSessionJson,
       resetWorkspace,

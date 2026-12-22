@@ -17,9 +17,19 @@ import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
   type PlotAnnotation,
+  type PlotCustomInset,
+  type PlotGuideLine,
+  type PlotMetricsCallout,
+  type PlotPublicationStyle,
   type PlotSeries,
   type PlotShadedBand,
 } from '../components/ScientificPlot';
+import { FigureStylePopover } from '../components/FigureStylePopover';
+import {
+  createDefaultModuleFigureStyle,
+  getPaletteStroke,
+  type ModuleFigureStyle,
+} from '../utils/figureStyle';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
@@ -67,7 +77,9 @@ interface TaucModuleProps {
 }
 
 export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
-  const { modules, derived, setTaucState } = useWorkspace();
+  const { modules, derived, figureStyles, setTaucState } = useWorkspace();
+  const figureStyle: ModuleFigureStyle =
+    figureStyles.tauc ?? createDefaultModuleFigureStyle('tauc');
   const { registerModuleDropHandler } = useFileImport();
   const taucState = modules.tauc;
   const {
@@ -306,15 +318,19 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
     return `(${base})^(${exp}) (a.u.)`;
   }, [inputMode, transition]);
 
+  const isPubStyled = figureStyle.preset !== 'workbench' || figureStyle.palette !== 'archival';
+
   const taucPlotSeries = useMemo<PlotSeries[]>(() => {
+    const primaryPal = getPaletteStroke(figureStyle.palette, 0);
     const list: PlotSeries[] = [
       {
         id: 'tauc-primary',
         label: `${activeName} (Primary)`,
         points: analysis.points.map((p) => ({ x: p.hv, y: p.taucY })),
-        color: '#1E3A5F',
+        color: isPubStyled ? primaryPal.color : '#1E3A5F',
         type: 'line',
-        strokeWidth: 1.85,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : 1.85,
+        dashArray: isPubStyled ? primaryPal.dashArray : undefined,
       },
     ];
 
@@ -323,7 +339,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
         id: 'tauc-edge-tangent',
         label: `Edge Tangent (Eg = ${analysis.bandGapEv!.toFixed(2)} eV)`,
         points: analysis.tangentLine,
-        color: '#C81E1E',
+        color: figureStyle.palette === 'grayscale' ? '#000000' : '#C81E1E',
         type: 'line',
         strokeWidth: 1.85,
         dashed: true,
@@ -340,7 +356,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
         id: 'tauc-makula-baseline',
         label: 'Sub-Bandgap Baseline (Makula)',
         points: analysis.baselineLine,
-        color: '#6D28D9',
+        color: figureStyle.palette === 'grayscale' ? '#444444' : '#6D28D9',
         type: 'line',
         strokeWidth: 1.65,
         dashed: true,
@@ -348,22 +364,25 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
       });
     }
 
-    for (const { sample, res } of comparisonAnalyses) {
+    comparisonAnalyses.forEach(({ sample, res }, idx) => {
+      const cmpPal = getPaletteStroke(figureStyle.palette, idx + 1);
+      const cmpColor = isPubStyled ? cmpPal.color : sample.color;
       list.push({
         id: `cmp-curve-${sample.id}`,
         label: `${sample.name}${res.bandGapEv !== null ? ` (${res.bandGapEv.toFixed(2)} eV)` : ''}`,
         points: res.points.map((p) => ({ x: p.hv, y: p.taucY })),
-        color: sample.color,
+        color: cmpColor,
         type: 'line',
-        strokeWidth: 1.6,
-        opacity: 0.9,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : 1.6,
+        dashArray: isPubStyled ? cmpPal.dashArray : undefined,
+        opacity: 0.92,
       });
       if (res.valid && res.tangentLine.length === 2) {
         list.push({
           id: `cmp-tan-${sample.id}`,
           label: `${sample.name} Tangent`,
           points: res.tangentLine,
-          color: sample.color,
+          color: cmpColor,
           type: 'line',
           strokeWidth: 1.35,
           dashed: true,
@@ -372,34 +391,222 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
           showInLegend: false,
         });
       }
-    }
+    });
     return list;
-  }, [activeName, analysis, extrapolationMode, comparisonAnalyses]);
+  }, [
+    activeName,
+    analysis,
+    extrapolationMode,
+    comparisonAnalyses,
+    figureStyle.palette,
+    figureStyle.strokeWidth,
+    isPubStyled,
+  ]);
 
   const rawSpectrumSeries = useMemo<PlotSeries[]>(() => {
+    const primaryPal = getPaletteStroke(figureStyle.palette, 0);
     const list: PlotSeries[] = [
       {
         id: 'raw-primary',
         label: `${activeName} · ${inputModeLabel(inputMode)}`,
         points: analysis.smoothedRaw,
-        color: '#1E3A5F',
+        color: isPubStyled ? primaryPal.color : '#1E3A5F',
         type: 'line',
-        strokeWidth: 1.75,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : 1.75,
+        dashArray: isPubStyled ? primaryPal.dashArray : undefined,
       },
     ];
-    for (const { sample, res } of comparisonAnalyses) {
+    comparisonAnalyses.forEach(({ sample, res }, idx) => {
+      const cmpPal = getPaletteStroke(figureStyle.palette, idx + 1);
       list.push({
         id: `raw-cmp-${sample.id}`,
         label: sample.name,
         points: res.smoothedRaw,
-        color: sample.color,
+        color: isPubStyled ? cmpPal.color : sample.color,
         type: 'line',
-        strokeWidth: 1.55,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : 1.55,
+        dashArray: isPubStyled ? cmpPal.dashArray : undefined,
         opacity: 0.88,
       });
-    }
+    });
     return list;
-  }, [activeName, inputMode, analysis.smoothedRaw, comparisonAnalyses]);
+  }, [
+    activeName,
+    inputMode,
+    analysis.smoothedRaw,
+    comparisonAnalyses,
+    figureStyle.palette,
+    figureStyle.strokeWidth,
+    isPubStyled,
+  ]);
+
+  const taucGuideLines = useMemo<PlotGuideLine[]>(() => {
+    const guides: PlotGuideLine[] = [{ axis: 'y', value: 0, color: '#8A8A84', dashed: false }];
+    if (figureStyle.taucDropLine && analysis.valid && analysis.bandGapEv !== null) {
+      guides.push({
+        axis: 'x',
+        value: analysis.bandGapEv,
+        label: `Eg = ${analysis.bandGapEv.toFixed(2)} eV`,
+        color: figureStyle.palette === 'grayscale' ? '#222222' : '#C81E1E',
+        dashed: true,
+      });
+    }
+    return guides;
+  }, [figureStyle.taucDropLine, figureStyle.palette, analysis.valid, analysis.bandGapEv]);
+
+  const taucCustomInset = useMemo<PlotCustomInset | undefined>(() => {
+    if (figureStyle.taucInsetMode === 'raw-drs' && analysis.smoothedRaw.length >= 2) {
+      const primaryColor = isPubStyled ? getPaletteStroke(figureStyle.palette, 0).color : '#1E3A5F';
+      return {
+        corner: figureStyle.taucInsetCorner,
+        title: 'UV-Vis / DRS',
+        xLabel: 'λ (nm)',
+        yLabel:
+          inputMode === 'absorbance'
+            ? 'Abs'
+            : inputMode === 'transmittance-pct'
+              ? '%T'
+              : inputMode === 'reflectance-frac'
+                ? 'R'
+                : '%R',
+        visibleSpectrumBar: figureStyle.taucShowVisibleBar,
+        series: [
+          {
+            id: 'inset-raw-primary',
+            points: analysis.smoothedRaw,
+            color: primaryColor,
+            strokeWidth: 1.35,
+          },
+          ...comparisonAnalyses.map(({ sample, res }, idx) => ({
+            id: `inset-raw-cmp-${sample.id}`,
+            points: res.smoothedRaw,
+            color: isPubStyled ? getPaletteStroke(figureStyle.palette, idx + 1).color : sample.color,
+            strokeWidth: 1.15,
+          })),
+        ],
+        guideLines:
+          analysis.valid && analysis.edgeWavelengthNm !== null
+            ? [
+                {
+                  axis: 'x',
+                  value: analysis.edgeWavelengthNm,
+                  color: figureStyle.palette === 'grayscale' ? '#333333' : '#C81E1E',
+                  dashed: true,
+                },
+              ]
+            : [],
+      };
+    }
+    if (figureStyle.taucInsetMode === 'urbach' && urbach.points.length >= 2) {
+      const primaryColor = isPubStyled ? getPaletteStroke(figureStyle.palette, 0).color : '#1E3A5F';
+      const insetSeries: PlotCustomInset['series'] = [
+        {
+          id: 'inset-urbach-data',
+          points: urbach.points.map((p) => ({ x: p.hv, y: p.lnAlpha })),
+          color: primaryColor,
+          strokeWidth: 1.3,
+        },
+      ];
+      if (urbach.valid && urbach.fitLine.length === 2) {
+        insetSeries.push({
+          id: 'inset-urbach-fit',
+          points: urbach.fitLine,
+          color: figureStyle.palette === 'grayscale' ? '#000000' : '#C81E1E',
+          strokeWidth: 1.4,
+          dashed: true,
+        });
+      }
+      return {
+        corner: figureStyle.taucInsetCorner,
+        title: urbach.valid ? `Urbach (Eu = ${display.urbachEnergyMev} meV)` : 'Urbach Tail',
+        xLabel: 'hν (eV)',
+        yLabel: 'ln F(R)',
+        series: insetSeries,
+      };
+    }
+    return undefined;
+  }, [
+    figureStyle.taucInsetMode,
+    figureStyle.taucInsetCorner,
+    figureStyle.taucShowVisibleBar,
+    figureStyle.palette,
+    isPubStyled,
+    inputMode,
+    analysis,
+    comparisonAnalyses,
+    urbach,
+    display.urbachEnergyMev,
+  ]);
+
+  const taucMetricsCallout = useMemo<PlotMetricsCallout | undefined>(() => {
+    if (!figureStyle.taucInlineEgCallout || !analysis.valid || analysis.bandGapEv === null) {
+      return undefined;
+    }
+    const lines = [
+      `E_g = ${display.bandGapEv} eV (${display.absorptionOnsetNm} nm)`,
+      `${TAUC_TRANSITIONS[transition].shortLabel} (n = ${TAUC_TRANSITIONS[transition].formulaLabel})`,
+      extrapolationMode === 'makula'
+        ? `Makula 2-Tangent · R² = ${display.rSquared}`
+        : `Fit R² = ${display.rSquared}`,
+    ];
+    return {
+      title: 'Optical Band Gap',
+      lines,
+      corner:
+        figureStyle.taucInsetMode !== 'none' && figureStyle.taucInsetCorner === 'top-left'
+          ? 'bottom-right'
+          : 'top-left',
+    };
+  }, [
+    figureStyle.taucInlineEgCallout,
+    figureStyle.taucInsetMode,
+    figureStyle.taucInsetCorner,
+    analysis.valid,
+    analysis.bandGapEv,
+    display,
+    transition,
+    extrapolationMode,
+  ]);
+
+  const taucPublicationStyle = useMemo<PlotPublicationStyle>(
+    () => ({
+      preset: figureStyle.preset,
+      axisBox: figureStyle.axisBox,
+      tickDirection: figureStyle.tickDirection,
+      mirroredTicks: figureStyle.mirroredTicks,
+      minorTicks: figureStyle.minorTicks,
+      gridlines: figureStyle.gridlines,
+      hideYNumbers: figureStyle.hideYNumbers,
+      frameStrokeWidth: figureStyle.frameStrokeWidth,
+      fontFamily: figureStyle.fontFamily,
+      fontScale: figureStyle.fontScale,
+      legendPlacement: figureStyle.legendPlacement,
+      panelLabel: figureStyle.panelLabel,
+      panelLabelPlacement: figureStyle.panelLabelPlacement,
+      customInset: taucCustomInset,
+      metricsCallout: taucMetricsCallout,
+    }),
+    [figureStyle, taucCustomInset, taucMetricsCallout]
+  );
+
+  const rawPublicationStyle = useMemo<PlotPublicationStyle>(
+    () => ({
+      preset: figureStyle.preset,
+      axisBox: figureStyle.axisBox,
+      tickDirection: figureStyle.tickDirection,
+      mirroredTicks: figureStyle.mirroredTicks,
+      minorTicks: figureStyle.minorTicks,
+      gridlines: figureStyle.gridlines,
+      hideYNumbers: figureStyle.hideYNumbers,
+      frameStrokeWidth: figureStyle.frameStrokeWidth,
+      fontFamily: figureStyle.fontFamily,
+      fontScale: figureStyle.fontScale,
+      legendPlacement: figureStyle.legendPlacement,
+      panelLabel: figureStyle.panelLabel,
+      panelLabelPlacement: figureStyle.panelLabelPlacement,
+    }),
+    [figureStyle]
+  );
 
   const urbachSeries = useMemo<PlotSeries[]>(() => {
     const list: PlotSeries[] = [
@@ -1187,6 +1394,8 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                       ? undefined
                       : `${activeName} · ${TAUC_TRANSITIONS[transition].label}`
                   }
+                  toolbarBeforeExport={<FigureStylePopover moduleId="tauc" />}
+                  publicationStyle={taucPublicationStyle}
                   xLabel="Photon Energy hν (eV)"
                   yLabel={taucYAxisLabel}
                   series={taucPlotSeries}
@@ -1203,7 +1412,7 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                       : undefined
                   }
                   shadedBands={taucShadedBands}
-                  guideLines={[{ axis: 'y', value: 0, color: '#8A8A84', dashed: false }]}
+                  guideLines={taucGuideLines}
                   annotations={taucAnnotations}
                   snapPeaks={
                     analysis.valid && analysis.bandGapEv !== null
@@ -1235,11 +1444,15 @@ export const TaucModule: React.FC<TaucModuleProps> = ({ requestedSubTab }) => {
                       ? undefined
                       : `${inputModeLabel(inputMode)} vs. Wavelength (380–750 nm visible band)`
                   }
+                  toolbarBeforeExport={
+                    viewMode === 'raw' ? <FigureStylePopover moduleId="tauc" /> : undefined
+                  }
+                  publicationStyle={rawPublicationStyle}
                   xLabel="Wavelength λ (nm)"
                   yLabel={inputModeLabel(inputMode)}
                   series={rawSpectrumSeries}
                   height={viewMode === 'split' ? 385 : 410}
-                  visibleSpectrumBar={true}
+                  visibleSpectrumBar={figureStyle.taucShowVisibleBar}
                   formatCrosshairX={(lam) =>
                     `λ = ${lam.toFixed(0)} nm · hν = ${lam > 0.1 ? (1239.84193 / lam).toFixed(2) : '—'} eV`
                   }

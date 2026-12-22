@@ -71,7 +71,7 @@ import {
   REFERENCE_PHASE_COLORS,
   type LoadedReferencePhase,
 } from '../components/CodReferencePanel';
-import { XrdFigureStylePopover } from '../components/XrdFigureStylePopover';
+import { FigureStylePopover } from '../components/FigureStylePopover';
 import { inferCrystalSystemFromSpaceGroup } from '../services/cod';
 import { LatticeRefinementCard } from '../components/LatticeRefinementCard';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
@@ -96,13 +96,13 @@ import { useToast } from '../components/ToastProvider';
 import { useFileImport } from '../context/FileImportContext';
 import type { XrdDatasetSlot } from '../utils/workspace';
 import {
-  createDefaultXrdFigureStyle,
+  createDefaultModuleFigureStyle,
   getPaletteStroke,
   matchPhaseSymbolsToPeaks,
   pickDefaultPhaseSymbol,
+  type ModuleFigureStyle,
   type PhaseSymbol,
-  type XrdFigureStyle,
-} from '../utils/xrdFigureStyle';
+} from '../utils/figureStyle';
 
 // Colorblind-safe 9-color archival palette (1 primary + up to 8 waterfall comparison scans)
 const SERIES_COLORS = [
@@ -141,7 +141,7 @@ function readAccordionStored(key: string, fallback: boolean): boolean {
 }
 
 export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
-  const { modules, derived, setXrdState } = useWorkspace();
+  const { modules, derived, figureStyles, setXrdState } = useWorkspace();
   const [dockTab, setDockTab] = useState<'fit' | 'wh' | 'lattice' | 'equations'>('fit');
   const [inspectorTab, setInspectorTab] = useState<'analyze' | 'library'>('analyze');
   const [radPrepOpen, setRadPrepOpen] = useState<boolean>(() =>
@@ -212,9 +212,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     figureStyle: rawFigureStyle,
   } = xrdState;
 
-  const figureStyle: XrdFigureStyle = rawFigureStyle ?? createDefaultXrdFigureStyle();
-  const setFigureStyle = (next: XrdFigureStyle) =>
-    setXrdState((prev) => ({ ...prev, figureStyle: next }));
+  const figureStyle: ModuleFigureStyle =
+    figureStyles.xrd ?? rawFigureStyle ?? createDefaultModuleFigureStyle('xrd');
 
   const effectiveNormMode: XrdNormalizationMode =
     normalizationMode ?? (normalize ? 'minmax01' : 'none');
@@ -3434,10 +3433,9 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 </div>
               }
               toolbarBeforeExport={
-                <XrdFigureStylePopover
-                  style={figureStyle}
-                  onChange={setFigureStyle}
-                  isWaterfallStacked={isWaterfallStacked}
+                <FigureStylePopover
+                  moduleId="xrd"
+                  isStacked={isWaterfallStacked}
                   loadedRefPhaseCount={loadedRefPhases.length}
                   activePeakTwoTheta={peakAnalysis.valid ? peakAnalysis.twoTheta0 : undefined}
                   activePeakHkl={

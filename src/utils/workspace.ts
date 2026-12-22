@@ -58,13 +58,17 @@ import {
 import { formatFixed, formatR2 } from './formatters';
 import { getDefaultActiveFtirGroupIds } from './ftirOverlays';
 import {
+  createDefaultAllFigureStyles,
   createDefaultXrdFigureStyle,
+  hydrateAllFigureStyles,
   hydrateXrdFigureStyle,
   pickDefaultPhaseSymbol,
+  type AllModuleFigureStyles,
+  type ModuleFigureStyle,
   type XrdFigureStyle,
-} from './xrdFigureStyle';
+} from './figureStyle';
 
-export const PHASELAB_VERSION = 'PhaseLab v1.3.0' as const;
+export const PHASELAB_VERSION = 'PhaseLab v1.4.0' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
 
@@ -142,8 +146,11 @@ export interface XrdWorkspaceState {
 export {
   createDefaultSupportSubtractionState,
   createDefaultXrdFigureStyle,
+  createDefaultAllFigureStyles,
   type XrdSupportSubtractionState,
   type XrdFigureStyle,
+  type ModuleFigureStyle,
+  type AllModuleFigureStyles,
 };
 
 export interface RamanDatasetSlot {
@@ -366,6 +373,8 @@ export interface WorkspaceModulesState {
   ftir: FtirWorkspaceState;
   tauc: TaucWorkspaceState;
   bet: BetWorkspaceState;
+  figureStyles: AllModuleFigureStyles;
+  syncFigureStyleGlobally: boolean;
 }
 
 export interface WorkspaceSessionFile {
@@ -374,6 +383,9 @@ export interface WorkspaceSessionFile {
   sampleMetadata: SampleMetadata;
   modules: WorkspaceModulesState;
   kpis: WorkspaceKpis;
+  /** Optional top-level mirror for cross-version clarity */
+  figureStyles?: AllModuleFigureStyles;
+  syncFigureStyleGlobally?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -556,12 +568,17 @@ export function createDefaultBetState(): BetWorkspaceState {
 }
 
 export function createDefaultModulesState(): WorkspaceModulesState {
+  const figureStyles = createDefaultAllFigureStyles();
+  const xrd = createDefaultXrdState();
+  xrd.figureStyle = figureStyles.xrd;
   return {
-    xrd: createDefaultXrdState(),
+    xrd,
     raman: createDefaultRamanState(),
     ftir: createDefaultFtirState(),
     tauc: createDefaultTaucState(),
     bet: createDefaultBetState(),
+    figureStyles,
+    syncFigureStyleGlobally: false,
   };
 }
 
@@ -795,7 +812,20 @@ export function hydrateModulesState(
       }
     : defaults.bet;
 
-  return { xrd, raman, ftir, tauc, bet };
+  // Unified 5-module Publication Figure Studio hydration (with v1.0–v1.3 xrdFigureStyle migration)
+  const rawRecord = raw as Record<string, unknown>;
+  const legacyXrdStyle =
+    (rawRecord.xrdFigureStyle as Partial<ModuleFigureStyle> | undefined) ??
+    xrdRaw?.figureStyle;
+  const figureStyles = hydrateAllFigureStyles(
+    raw.figureStyles,
+    legacyXrdStyle
+  );
+  // Keep xrd.figureStyle strictly synchronized with figureStyles.xrd
+  xrd.figureStyle = figureStyles.xrd;
+  const syncFigureStyleGlobally = Boolean(raw.syncFigureStyleGlobally);
+
+  return { xrd, raman, ftir, tauc, bet, figureStyles, syncFigureStyleGlobally };
 }
 
 /**
@@ -876,6 +906,8 @@ function buildStorageModulesPayload(
         })
         .filter((c): c is ComparisonBetSample => c !== null),
     },
+    figureStyles: modules.figureStyles,
+    syncFigureStyleGlobally: modules.syncFigureStyleGlobally,
   };
 }
 
@@ -1020,7 +1052,19 @@ export function parseWorkspaceJson(rawText: string): ParseWorkspaceResult {
     date: typeof metaRaw.date === 'string' && metaRaw.date ? metaRaw.date : defaultsMeta.date,
   };
 
-  const modules = hydrateModulesState(record.modules as Partial<WorkspaceModulesState> | undefined);
+  const rawModulesObj = (record.modules ?? {}) as Partial<WorkspaceModulesState> &
+    Record<string, unknown>;
+  const modules = hydrateModulesState({
+    ...rawModulesObj,
+    figureStyles:
+      (rawModulesObj.figureStyles as AllModuleFigureStyles | undefined) ??
+      (record.figureStyles as AllModuleFigureStyles | undefined),
+    syncFigureStyleGlobally:
+      typeof rawModulesObj.syncFigureStyleGlobally === 'boolean'
+        ? rawModulesObj.syncFigureStyleGlobally
+        : Boolean(record.syncFigureStyleGlobally),
+    ...(record.xrdFigureStyle ? { xrdFigureStyle: record.xrdFigureStyle } : {}),
+  } as Partial<WorkspaceModulesState>);
   const computedKpis = computeAllWorkspaceKpis(modules);
   // Preserve saved KPIs if raw uploaded arrays were stripped in settings-only fallback,
   // otherwise use freshly computed KPIs from hydrated modules.

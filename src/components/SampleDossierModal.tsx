@@ -1,10 +1,12 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   Download,
+  Layers,
   Printer,
   X,
 } from 'lucide-react';
@@ -16,6 +18,7 @@ import {
   type DossierActionTarget,
 } from '../utils/dossierReport';
 import { dossierToCsv, dossierToMarkdown } from '../utils/dossierExport';
+import { exportPublicationFigurePack } from '../utils/dossierFigurePack';
 import { sanitizeSampleFilename } from '../utils/workspace';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
@@ -55,14 +58,28 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({
   onClose,
   onNavigate,
 }) => {
-  const { sampleMetadata, modules, derived, updateSampleMetadata } = useWorkspace();
+  const { sampleMetadata, modules, derived, figureStyles, updateSampleMetadata } = useWorkspace();
   const { showToast } = useToast();
   const [copied, setCopied] = useState(false);
   const [includeFigures, setIncludeFigures] = useState(true);
   const [includeMethods, setIncludeMethods] = useState(true);
+  const [packMenuOpen, setPackMenuOpen] = useState(false);
+  const [exportingPack, setExportingPack] = useState<'svg' | 'png600' | null>(null);
+  const packMenuRef = useRef<HTMLDivElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap({ containerRef: modalRef, isOpen: open, onClose });
+
+  useEffect(() => {
+    if (!packMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (packMenuRef.current && !packMenuRef.current.contains(e.target as Node)) {
+        setPackMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [packMenuOpen]);
 
   const report = useMemo(
     () => buildSampleDossierReport({ sampleMetadata, modules }, derived),
@@ -101,6 +118,31 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({
 
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleExportFigurePack = async (format: 'svg' | 'png600') => {
+    setPackMenuOpen(false);
+    setExportingPack(format);
+    try {
+      const files = await exportPublicationFigurePack(
+        format,
+        modules,
+        derived,
+        figureStyles,
+        report.sampleMetadata.sampleName
+      );
+      showToast({
+        message: `Exported ${files.length} publication figures (${format === 'svg' ? 'Vector SVG' : '600 DPI PNG'})`,
+        detail: `${files[0]} … ${files[files.length - 1]}`,
+      });
+    } catch {
+      showToast({
+        message: 'Publication Figure Pack export failed',
+        detail: 'Try exporting individual figures from each tab.',
+      });
+    } finally {
+      setExportingPack(null);
+    }
   };
 
   const handleNotRunNavigate = (target?: DossierActionTarget) => {
@@ -204,6 +246,62 @@ export const SampleDossierModal: React.FC<SampleDossierModalProps> = ({
               />
               <span>Export CSV</span>
             </button>
+
+            {/* Publication Figure Pack Dropdown */}
+            <div ref={packMenuRef} className="relative">
+              <button
+                type="button"
+                disabled={exportingPack !== null}
+                onClick={() => setPackMenuOpen((v) => !v)}
+                aria-expanded={packMenuOpen}
+                aria-haspopup="menu"
+                data-testid="dossier-figure-pack-btn"
+                className="inline-flex items-center gap-1.5 h-7 px-2.5 text-xs font-medium text-[var(--ink-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] border border-[var(--border-control)] rounded-[var(--radius-control)] transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Layers className="w-3.5 h-3.5 text-[var(--ink-secondary)]" aria-hidden="true" />
+                <span>
+                  {exportingPack === 'png600'
+                    ? 'Rendering 600 DPI…'
+                    : exportingPack === 'svg'
+                      ? 'Exporting SVG…'
+                      : 'Figure Pack'}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[var(--ink-muted)]" aria-hidden="true" />
+              </button>
+              {packMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Publication Figure Pack export options"
+                  data-testid="dossier-figure-pack-menu"
+                  className="absolute right-0 top-8 z-50 w-60 bg-[var(--bg-canvas)] border border-[var(--border-control)] rounded-[var(--radius-control)] shadow-lg py-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="dossier-export-all-svg"
+                    onClick={() => handleExportFigurePack('svg')}
+                    className="w-full text-left px-3 py-1.5 text-xs text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] flex flex-col"
+                  >
+                    <span className="font-medium">Export All 5 Figures (SVG)</span>
+                    <span className="text-[10px] text-[var(--ink-muted)]">
+                      Panels (a)–(e) · physical journal dimensions
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="dossier-export-all-png600"
+                    onClick={() => handleExportFigurePack('png600')}
+                    className="w-full text-left px-3 py-1.5 text-xs text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)] flex flex-col border-t border-[var(--border-hairline)]"
+                  >
+                    <span className="font-medium">Export All 5 Figures (600 DPI PNG)</span>
+                    <span className="text-[10px] text-[var(--ink-muted)]">
+                      Publication raster pack · active per-tab styles
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"

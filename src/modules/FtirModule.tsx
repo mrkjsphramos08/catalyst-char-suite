@@ -17,9 +17,17 @@ import { getDefaultActiveFtirGroupIds, getFtirOverlayGroups } from '../utils/fti
 import { sanitizeFilename } from '../utils/plotExport';
 import {
   ScientificPlot,
+  type PlotAnnotation,
+  type PlotPublicationStyle,
   type PlotSeries,
   type PlotShadedBand,
 } from '../components/ScientificPlot';
+import { FigureStylePopover } from '../components/FigureStylePopover';
+import {
+  createDefaultModuleFigureStyle,
+  getPaletteStroke,
+  type ModuleFigureStyle,
+} from '../utils/figureStyle';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { NistReferencePanel } from '../components/NistReferencePanel';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
@@ -51,7 +59,9 @@ interface FtirModuleProps {
 }
 
 export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
-  const { modules, derived, setFtirState } = useWorkspace();
+  const { modules, derived, figureStyles, setFtirState } = useWorkspace();
+  const figureStyle: ModuleFigureStyle =
+    figureStyles.ftir ?? createDefaultModuleFigureStyle('ftir');
   const { registerModuleDropHandler } = useFileImport();
   const [dockTab, setDockTab] = useState<'groups' | 'bands' | 'equations'>('groups');
 
@@ -115,8 +125,11 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     [materialFamily]
   );
 
+  const isPubStyled = figureStyle.preset !== 'workbench' || figureStyle.palette !== 'archival';
+
   // Functional-group top-margin architectural range brackets synced with Material Family
   const activeShadedBands = useMemo<PlotShadedBand[]>(() => {
+    if (!figureStyle.ftirShowDiagnosticBrackets) return [];
     const selected = new Set(activeGroupIds);
     return familyOverlayGroups.filter((g) => selected.has(g.id)).map((g) => ({
       id: g.id,
@@ -126,7 +139,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
       color: g.color,
       style: 'top-bracket' as const,
     }));
-  }, [activeGroupIds, familyOverlayGroups]);
+  }, [activeGroupIds, familyOverlayGroups, figureStyle.ftirShowDiagnosticBrackets]);
 
   const visibleActiveGroupCount = useMemo(() => {
     const selected = new Set(activeGroupIds);
@@ -138,6 +151,10 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     const list: PlotSeries[] = [];
 
     processedSlots.forEach((item, idx) => {
+      const palStroke = getPaletteStroke(figureStyle.palette, idx);
+      const strokeColor = isPubStyled
+        ? palStroke.color
+        : SERIES_COLORS[idx % SERIES_COLORS.length];
       list.push({
         id: item.slot.id,
         label:
@@ -145,9 +162,10 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
             ? item.slot.label
             : `${item.slot.label}${verticalOffset > 0 ? ` (+${verticalOffset * idx}%)` : ''}`,
         points: item.shiftedDisplayPts,
-        color: SERIES_COLORS[idx % SERIES_COLORS.length],
+        color: strokeColor,
         type: 'line',
-        strokeWidth: idx === 0 ? 1.65 : 1.35,
+        strokeWidth: isPubStyled ? figureStyle.strokeWidth : idx === 0 ? 1.65 : 1.35,
+        dashArray: isPubStyled ? palStroke.dashArray : undefined,
       });
     });
 
@@ -156,7 +174,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
         id: 'ftir-local-baseline',
         label: 'Local Band Baseline',
         points: bandAnalysis.localBaselinePts,
-        color: '#C81E1E',
+        color: figureStyle.palette === 'grayscale' ? '#333333' : '#C81E1E',
         type: 'line',
         strokeWidth: 1.35,
         dashed: true,
@@ -165,7 +183,85 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
     }
 
     return list;
-  }, [processedSlots, verticalOffset, bandAnalysis]);
+  }, [
+    processedSlots,
+    verticalOffset,
+    bandAnalysis,
+    figureStyle.palette,
+    figureStyle.strokeWidth,
+    isPubStyled,
+  ]);
+
+  const ftirAnnotations = useMemo<PlotAnnotation[]>(() => {
+    if (figureStyle.ftirLabelOrientation === 'vertical') {
+      const activeBreaks = figureStyle.axisBreaksEnabled ? figureStyle.axisBreaks : [];
+      const inBreak = (wn: number) =>
+        activeBreaks.some((b) => wn > Math.min(b.start, b.end) && wn < Math.max(b.start, b.end));
+      const topBands = [...detectedBands]
+        .filter((b) => !inBreak(b.wavenumber))
+        .sort((a, b) => b.prominence - a.prominence)
+        .slice(0, 6);
+      return topBands.map((b) => {
+        const shortGroup =
+          b.suggestedGroup && b.suggestedGroup !== 'Unassigned'
+            ? b.suggestedGroup.split(/[ (]/)[0]
+            : '';
+        return {
+          x: b.wavenumber,
+          y: b.intensity,
+          label: shortGroup
+            ? `${b.wavenumber.toFixed(0)} ${shortGroup}`
+            : `${b.wavenumber.toFixed(0)} cm⁻¹`,
+          color:
+            figureStyle.palette === 'grayscale'
+              ? '#111111'
+              : getFtirFunctionalGroupColor(b.suggestedGroup),
+          placement: displayMode === 'transmittance' ? 'below' : 'above',
+        };
+      });
+    }
+    return bandAnalysis
+      ? [
+          {
+            x: bandAnalysis.centerCm,
+            y: bandAnalysis.intensity,
+            label: `${bandAnalysis.centerCm.toFixed(0)} cm⁻¹`,
+            color: '#C81E1E',
+            placement: displayMode === 'transmittance' ? 'below' : 'above',
+          },
+        ]
+      : [];
+  }, [
+    figureStyle.ftirLabelOrientation,
+    figureStyle.axisBreaksEnabled,
+    figureStyle.axisBreaks,
+    figureStyle.palette,
+    detectedBands,
+    bandAnalysis,
+    displayMode,
+  ]);
+
+  const ftirPublicationStyle = useMemo<PlotPublicationStyle>(
+    () => ({
+      preset: figureStyle.preset,
+      axisBox: figureStyle.axisBox,
+      tickDirection: figureStyle.tickDirection,
+      mirroredTicks: figureStyle.mirroredTicks,
+      minorTicks: figureStyle.minorTicks,
+      gridlines: figureStyle.gridlines,
+      hideYNumbers: figureStyle.hideYNumbers,
+      frameStrokeWidth: figureStyle.frameStrokeWidth,
+      fontFamily: figureStyle.fontFamily,
+      fontScale: figureStyle.fontScale,
+      legendPlacement: figureStyle.legendPlacement,
+      panelLabel: figureStyle.panelLabel,
+      panelLabelPlacement: figureStyle.panelLabelPlacement,
+      annotationOrientation: figureStyle.ftirLabelOrientation,
+      axisBreaksEnabled: figureStyle.axisBreaksEnabled,
+      axisBreaks: figureStyle.axisBreaks,
+    }),
+    [figureStyle]
+  );
 
   const defaultYDomain = useMemo<[number, number] | undefined>(() => {
     if (datasets.length > 1 && verticalOffset > 0) return undefined;
@@ -976,8 +1072,24 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
               subtitle={`${primarySlot.label} · ${
                 displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (A)'
               } · ${reverseAxis ? '4000 → 400 cm⁻¹' : '400 → 4000 cm⁻¹'}`}
+              toolbarBeforeExport={
+                <FigureStylePopover
+                  moduleId="ftir"
+                  isStacked={datasets.length > 1 && verticalOffset > 0}
+                  ftirIsReversed={reverseAxis}
+                />
+              }
+              publicationStyle={ftirPublicationStyle}
               xLabel="Wavenumber (cm⁻¹)"
-              yLabel={displayMode === 'transmittance' ? 'Transmittance (%T)' : 'Absorbance (a.u.)'}
+              yLabel={
+                figureStyle.hideYNumbers
+                  ? displayMode === 'transmittance'
+                    ? 'Transmittance (a.u.)'
+                    : 'Absorbance (a.u.)'
+                  : displayMode === 'transmittance'
+                    ? 'Transmittance (%T)'
+                    : 'Absorbance (a.u.)'
+              }
               series={plotSeries}
               height={420}
               reverseX={reverseAxis}
@@ -998,19 +1110,7 @@ export const FtirModule: React.FC<FtirModuleProps> = ({ requestedSubTab }) => {
                 x: b.wavenumber,
                 label: `${b.wavenumber.toFixed(0)} cm⁻¹ (${b.suggestedGroup.split(' ')[0]})`,
               }))}
-              annotations={
-                bandAnalysis
-                  ? [
-                      {
-                        x: bandAnalysis.centerCm,
-                        y: bandAnalysis.intensity,
-                        label: `${bandAnalysis.centerCm.toFixed(0)} cm⁻¹`,
-                        color: '#C81E1E',
-                        placement: displayMode === 'transmittance' ? 'below' : 'above',
-                      },
-                    ]
-                  : []
-              }
+              annotations={ftirAnnotations}
               svgFilename={`phaselab_ftir_${sanitizeFilename(primarySlot.label)}.svg`}
               csvExport={csvExport}
               testId="ftir-primary-plot"

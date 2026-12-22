@@ -880,7 +880,7 @@ export const XrdFigureStylePopover: React.FC<XrdFigureStylePopoverProps> = ({
                           [
                             ['top-right', 'Top-Right'],
                             ['top-left', 'Top-Left'],
-                          ] as [InsetCorner, string][]
+                          ] as ['top-left' | 'top-right', string][]
                         ).map(([val, lbl]) => (
                           <button
                             key={val}

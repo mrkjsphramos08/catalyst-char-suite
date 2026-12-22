@@ -11,7 +11,19 @@ import {
 import type { Point2D } from '../math/regression';
 import { formatFixed } from '../utils/formatters';
 import { sanitizeFilename } from '../utils/plotExport';
-import { ScientificPlot, type PlotSeries } from '../components/ScientificPlot';
+import {
+  ScientificPlot,
+  type PlotCustomInset,
+  type PlotMetricsCallout,
+  type PlotPublicationStyle,
+  type PlotSeries,
+} from '../components/ScientificPlot';
+import { FigureStylePopover } from '../components/FigureStylePopover';
+import {
+  createDefaultModuleFigureStyle,
+  getPaletteStroke,
+  type ModuleFigureStyle,
+} from '../utils/figureStyle';
 import { DataUploader, type UploadedDataset } from '../components/DataUploader';
 import { KpiStrip, type KpiItem } from '../components/KpiStrip';
 import { EquationsDrawer } from '../components/EquationsDrawer';
@@ -47,7 +59,9 @@ interface BetModuleProps {
 }
 
 export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
-  const { modules, derived, setBetState } = useWorkspace();
+  const { modules, derived, figureStyles, setBetState } = useWorkspace();
+  const figureStyle: ModuleFigureStyle =
+    figureStyles.bet ?? createDefaultModuleFigureStyle('bet');
   const { registerModuleDropHandler } = useFileImport();
   const betState = modules.bet;
   const {
@@ -224,6 +238,8 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
     ]);
   };
 
+  const isPubStyled = figureStyle.preset !== 'workbench' || figureStyle.palette !== 'archival';
+
   const isothermSeries = useMemo<PlotSeries[]>(() => {
     const sortedAds = [...adsorptionPts].sort((a, b) => a.x - b.x);
     const inWindowAds = sortedAds.filter(
@@ -233,14 +249,79 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
       (p) => p.x < pMin - 1e-6 || p.x > pMax + 1e-6
     );
 
+    const primaryPal = getPaletteStroke(figureStyle.palette, 0);
+    const primaryColor = isPubStyled ? primaryPal.color : '#1E3A5F';
+    const strokeW = isPubStyled ? figureStyle.strokeWidth : 1.75;
+
+    // IUPAC 2015 publication marker convention: filled markers for adsorption, crisp hollow white-filled markers for desorption
+    if (figureStyle.betIupacMarkers) {
+      const list: PlotSeries[] = [
+        {
+          id: 'bet-ads-primary',
+          label: `${activeName} (Ads. ●)`,
+          points: sortedAds,
+          color: primaryColor,
+          type: 'line-scatter',
+          strokeWidth: strokeW,
+          dashArray: isPubStyled ? primaryPal.dashArray : undefined,
+          markerRadius: 3.1,
+          hollowMarkers: false,
+        },
+      ];
+      if (showDesorption && desorptionPts.length > 0) {
+        list.push({
+          id: 'bet-des-primary',
+          label: `${activeName} (Des. ○)`,
+          points: [...desorptionPts].sort((a, b) => b.x - a.x),
+          color: primaryColor,
+          type: 'line-scatter',
+          strokeWidth: Math.max(1.1, strokeW - 0.2),
+          markerRadius: 3.1,
+          hollowMarkers: true,
+        });
+      }
+      comparisons.forEach((cmp, idx) => {
+        const cmpPal = getPaletteStroke(figureStyle.palette, idx + 1);
+        const cmpColor = isPubStyled ? cmpPal.color : cmp.color;
+        list.push({
+          id: `bet-cmp-ads-${cmp.id}`,
+          label: `${cmp.name} (Ads. ●)`,
+          points: [...cmp.adsorption].sort((a, b) => a.x - b.x),
+          color: cmpColor,
+          type: 'line-scatter',
+          strokeWidth: Math.max(1.2, strokeW - 0.1),
+          dashArray: isPubStyled ? cmpPal.dashArray : undefined,
+          markerRadius: 2.8,
+          hollowMarkers: false,
+          opacity: 0.92,
+        });
+        if (showDesorption && cmp.desorption.length > 0) {
+          list.push({
+            id: `bet-cmp-des-${cmp.id}`,
+            label: `${cmp.name} (Des. ○)`,
+            points: [...cmp.desorption].sort((a, b) => b.x - a.x),
+            color: cmpColor,
+            type: 'line-scatter',
+            strokeWidth: Math.max(1.0, strokeW - 0.3),
+            markerRadius: 2.8,
+            hollowMarkers: true,
+            opacity: 0.88,
+            showInLegend: false,
+          });
+        }
+      });
+      return list;
+    }
+
     const list: PlotSeries[] = [
       {
         id: 'bet-ads-primary',
         label: `${activeName} (Ads. Curve)`,
         points: sortedAds,
-        color: '#1E3A5F',
+        color: primaryColor,
         type: 'line',
-        strokeWidth: 1.75,
+        strokeWidth: strokeW,
+        dashArray: isPubStyled ? primaryPal.dashArray : undefined,
         showInLegend: false,
       },
     ];
@@ -261,7 +342,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
         id: 'bet-des-primary',
         label: `${activeName} (Des.)`,
         points: [...desorptionPts].sort((a, b) => b.x - a.x),
-        color: '#B45309',
+        color: isPubStyled ? getPaletteStroke(figureStyle.palette, 1).color : '#B45309',
         type: 'line-scatter',
         strokeWidth: 1.45,
         dashed: true,
@@ -270,12 +351,14 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
       });
     }
 
-    for (const cmp of comparisons) {
+    comparisons.forEach((cmp, idx) => {
+      const cmpPal = getPaletteStroke(figureStyle.palette, idx + 1);
+      const cmpColor = isPubStyled ? cmpPal.color : cmp.color;
       list.push({
         id: `bet-cmp-ads-${cmp.id}`,
         label: `${cmp.name} (Ads.)`,
         points: [...cmp.adsorption].sort((a, b) => a.x - b.x),
-        color: cmp.color,
+        color: cmpColor,
         type: 'line-scatter',
         strokeWidth: 1.55,
         markerRadius: 2.6,
@@ -286,7 +369,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
           id: `bet-cmp-des-${cmp.id}`,
           label: `${cmp.name} (Des.)`,
           points: [...cmp.desorption].sort((a, b) => b.x - a.x),
-          color: cmp.color,
+          color: cmpColor,
           type: 'line-scatter',
           strokeWidth: 1.25,
           dashed: true,
@@ -296,7 +379,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
           showInLegend: false,
         });
       }
-    }
+    });
 
     // Paint Rouquerol in-window adsorption bullseyes last so they remain cleanly above desorption curves/markers
     if (inWindowAds.length > 0) {
@@ -304,7 +387,7 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
         id: 'bet-ads-window',
         label: `${activeName} Ads. (BET Window)`,
         points: inWindowAds,
-        color: '#1E3A5F',
+        color: primaryColor,
         type: 'scatter',
         markerRadius: 4.1,
         markerRing: true,
@@ -313,7 +396,153 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
       });
     }
     return list;
-  }, [activeName, adsorptionPts, desorptionPts, showDesorption, comparisons, pMin, pMax]);
+  }, [
+    activeName,
+    adsorptionPts,
+    desorptionPts,
+    showDesorption,
+    comparisons,
+    pMin,
+    pMax,
+    figureStyle.betIupacMarkers,
+    figureStyle.palette,
+    figureStyle.strokeWidth,
+    isPubStyled,
+  ]);
+
+  const betCustomInset = useMemo<PlotCustomInset | undefined>(() => {
+    const primaryColor = isPubStyled ? getPaletteStroke(figureStyle.palette, 0).color : '#1E3A5F';
+    if (figureStyle.betInsetMode === 'bjh' && bjh.valid && bjh.points.length >= 2) {
+      const bjhPts = bjh.points.map((b) => ({
+        x: b.diameterNm,
+        y: bjhYMode === 'dVdLogD' ? b.dVdLogD : b.dVdD,
+      }));
+      return {
+        corner: figureStyle.betInsetCorner,
+        title:
+          bjh.peakDiameterNm !== null
+            ? `BJH (D_p = ${display.bjhPeakDiameter} nm)`
+            : 'BJH Pore Dist.',
+        xLabel: 'Pore Width (nm)',
+        yLabel: bjhYMode === 'dVdLogD' ? 'dV/d(log D)' : 'dV/dD',
+        xScale: bjhXScale,
+        series: [
+          {
+            id: 'inset-bjh-curve',
+            points: bjhPts,
+            color: primaryColor,
+            strokeWidth: 1.35,
+            areaFillOpacity: 0.16,
+          },
+        ],
+        guideLines:
+          bjh.peakDiameterNm !== null
+            ? [
+                {
+                  axis: 'x',
+                  value: bjh.peakDiameterNm,
+                  color: figureStyle.palette === 'grayscale' ? '#333333' : '#C81E1E',
+                  dashed: true,
+                },
+              ]
+            : [],
+      };
+    }
+    if (figureStyle.betInsetMode === 'bet-linear' && analysis.transformPoints.length >= 2) {
+      const inWin = analysis.transformPoints
+        .filter((p) => p.pRel >= pMin - 1e-6 && p.pRel <= pMax + 1e-6)
+        .map((p) => ({ x: p.pRel, y: p.betY }));
+      const insetSeries: PlotCustomInset['series'] = [
+        {
+          id: 'inset-bet-pts',
+          points: inWin.length >= 2 ? inWin : analysis.transformPoints.slice(0, 12).map((p) => ({ x: p.pRel, y: p.betY })),
+          color: primaryColor,
+          type: 'scatter',
+          markerRadius: 2.2,
+          hollowMarkers: false,
+        },
+      ];
+      if (analysis.valid && analysis.fitLine.length === 2) {
+        insetSeries.push({
+          id: 'inset-bet-ols',
+          points: analysis.fitLine,
+          color: figureStyle.palette === 'grayscale' ? '#000000' : '#C81E1E',
+          strokeWidth: 1.3,
+          dashed: true,
+        });
+      }
+      return {
+        corner: figureStyle.betInsetCorner,
+        title: `BET Linear (R² = ${display.rSquared})`,
+        xLabel: 'P / P₀',
+        yLabel: '1/[V(P₀/P−1)]',
+        series: insetSeries,
+      };
+    }
+    return undefined;
+  }, [
+    figureStyle.betInsetMode,
+    figureStyle.betInsetCorner,
+    figureStyle.palette,
+    isPubStyled,
+    bjh,
+    bjhYMode,
+    bjhXScale,
+    analysis,
+    pMin,
+    pMax,
+    display.bjhPeakDiameter,
+    display.rSquared,
+  ]);
+
+  const betMetricsCallout = useMemo<PlotMetricsCallout | undefined>(() => {
+    if (!figureStyle.betSummaryCallout || !analysis.valid) return undefined;
+    const lines = [
+      `S_BET = ${display.betSurfaceArea} m²/g`,
+      `V_p = ${display.totalPoreVolume} cm³/g`,
+      ...(bjh.peakDiameterNm !== null
+        ? [`D_peak = ${display.bjhPeakDiameter} nm`]
+        : [`D_avg = ${display.avgPoreDiameter} nm`]),
+      `C = ${display.betConstantC} · ${iupac.badge}`,
+    ];
+    return {
+      title: 'Textural Summary',
+      lines,
+      corner:
+        figureStyle.betInsetMode !== 'none' && figureStyle.betInsetCorner === 'top-left'
+          ? 'bottom-right'
+          : 'top-left',
+    };
+  }, [
+    figureStyle.betSummaryCallout,
+    figureStyle.betInsetMode,
+    figureStyle.betInsetCorner,
+    analysis.valid,
+    bjh.peakDiameterNm,
+    display,
+    iupac.badge,
+  ]);
+
+  const betPublicationStyle = useMemo<PlotPublicationStyle>(
+    () => ({
+      preset: figureStyle.preset,
+      axisBox: figureStyle.axisBox,
+      tickDirection: figureStyle.tickDirection,
+      mirroredTicks: figureStyle.mirroredTicks,
+      minorTicks: figureStyle.minorTicks,
+      gridlines: figureStyle.gridlines,
+      hideYNumbers: figureStyle.hideYNumbers,
+      frameStrokeWidth: figureStyle.frameStrokeWidth,
+      fontFamily: figureStyle.fontFamily,
+      fontScale: figureStyle.fontScale,
+      legendPlacement: figureStyle.legendPlacement,
+      panelLabel: figureStyle.panelLabel,
+      panelLabelPlacement: figureStyle.panelLabelPlacement,
+      customInset: betCustomInset,
+      metricsCallout: betMetricsCallout,
+    }),
+    [figureStyle, betCustomInset, betMetricsCallout]
+  );
 
   const betPlotSeries = useMemo<PlotSeries[]>(() => {
     const maxDisplayP = Math.max(0.38, Math.min(0.58, pMax + 0.1));
@@ -1256,13 +1485,19 @@ export const BetModule: React.FC<BetModuleProps> = ({ requestedSubTab }) => {
               fillHeight
               title="N₂ Adsorption–Desorption Isotherm (77 K)"
               subtitle={activeName}
+              toolbarBeforeExport={<FigureStylePopover moduleId="bet" />}
+              publicationStyle={betPublicationStyle}
               xLabel="Relative Pressure (P / P₀)"
-              yLabel="Volume Adsorbed (cm³ g⁻¹ STP)"
+              yLabel={
+                figureStyle.hideYNumbers
+                  ? 'Volume Adsorbed (a.u.)'
+                  : 'Volume Adsorbed (cm³ g⁻¹ STP)'
+              }
               series={isothermSeries}
               height={400}
               defaultXDomain={[0, 1.02]}
               highlightRange={
-                pMax > pMin
+                figureStyle.betShowRouquerolWindow && pMax > pMin
                   ? { min: pMin, max: pMax, label: 'BET Window', color: '#1E3A5F' }
                   : undefined
               }
