@@ -63,13 +63,15 @@ export const DossierFigureThumbnail: React.FC<DossierFigureThumbnailProps> = ({
 
     if (moduleId === 'xrd') {
       primary = derived.xrd.primaryPts;
-      fitCurve =
-        modules.xrd.deconvPeakCount > 1 && derived.xrd.deconvolution?.valid
+      const showFit = modules.xrd.showPeakFitOverlay !== false;
+      fitCurve = showFit
+        ? modules.xrd.deconvPeakCount > 1 && derived.xrd.deconvolution?.valid
           ? derived.xrd.deconvolution.compositeCurve
           : derived.xrd.peakAnalysis.valid
           ? derived.xrd.peakAnalysis.fittedCurve
-          : [];
-      highlightRange = [modules.xrd.peakMin, modules.xrd.peakMax];
+          : []
+        : [];
+      highlightRange = showFit ? [modules.xrd.peakMin, modules.xrd.peakMax] : null;
       xUnit = '°';
     } else if (moduleId === 'raman') {
       primary = derived.raman.primaryPts;

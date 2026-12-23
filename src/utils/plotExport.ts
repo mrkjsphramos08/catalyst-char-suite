@@ -9,8 +9,9 @@
  *  - Zero clipped labels or transient interactive crosshair artifacts
  */
 
-import type { JournalPresetId } from './xrdFigureStyle';
-import { computePhysicalExportDimensions } from './xrdFigureStyle';
+import type { JournalPresetId } from './figureStyle';
+import { getJournalExportDimensions } from './figureStyle';
+export { getJournalExportDimensions };
 
 export interface PlotExportOptions {
   background: 'white' | 'transparent';
@@ -167,7 +168,7 @@ export function buildPublicationSvg(
   }
 
   const outWidth = config.width;
-  const outHeight = config.height + headerOffsetY + 4;
+  const outHeight = headerOffsetY > 0 ? config.height + headerOffsetY + 4 : config.height;
 
   // Move non-<defs> children into a translated wrapper so the header + inline legend sit cleanly above the plot
   const contentGroup = createSvgEl('g', {
@@ -187,11 +188,11 @@ export function buildPublicationSvg(
 
   const physDims =
     config.journalPreset && config.journalPreset !== 'workbench'
-      ? computePhysicalExportDimensions(config.journalPreset, 600, outWidth, outHeight)
+      ? getJournalExportDimensions(config.journalPreset, 600, outWidth, outHeight)
       : null;
 
-  const svgWidthAttr = physDims ? physDims.svgWidthAttr : String(outWidth);
-  const svgHeightAttr = physDims ? physDims.svgHeightAttr : String(outHeight);
+  const svgWidthAttr = physDims ? physDims.widthAttr : String(outWidth);
+  const svgHeightAttr = physDims ? physDims.heightAttr : String(outHeight);
 
   clone.setAttribute('xmlns', SVG_NS);
   clone.setAttribute('width', svgWidthAttr);

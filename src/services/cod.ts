@@ -501,6 +501,139 @@ function cleanFormula(raw?: unknown): string {
   return raw.replace(/^-?\s*|\s*-?$/g, '').trim() || 'Unknown';
 }
 
+const VALID_ELEMENT_SYMBOLS = new Set([
+  'H', 'He', 'Li', 'Be', 'B', 'C', 'N', 'O', 'F', 'Ne',
+  'Na', 'Mg', 'Al', 'Si', 'P', 'S', 'Cl', 'Ar', 'K', 'Ca',
+  'Sc', 'Ti', 'V', 'Cr', 'Mn', 'Fe', 'Co', 'Ni', 'Cu', 'Zn',
+  'Ga', 'Ge', 'As', 'Se', 'Br', 'Kr', 'Rb', 'Sr', 'Y', 'Zr',
+  'Nb', 'Mo', 'Tc', 'Ru', 'Rh', 'Pd', 'Ag', 'Cd', 'In', 'Sn',
+  'Sb', 'Te', 'I', 'Xe', 'Cs', 'Ba', 'La', 'Ce', 'Pr', 'Nd',
+  'Pm', 'Sm', 'Eu', 'Gd', 'Tb', 'Dy', 'Ho', 'Er', 'Tm', 'Yb',
+  'Lu', 'Hf', 'Ta', 'W', 'Re', 'Os', 'Ir', 'Pt', 'Au', 'Hg',
+  'Tl', 'Pb', 'Bi', 'Po', 'At', 'Rn', 'Fr', 'Ra', 'Ac', 'Th',
+  'Pa', 'U', 'Np', 'Pu', 'Am', 'Cm', 'Bk', 'Cf', 'Es', 'Fm',
+  'Md', 'No', 'Lr', 'Rf', 'Db', 'Sg', 'Bh', 'Hs', 'Mt', 'Ds',
+  'Rg', 'Cn', 'Nh', 'Fl', 'Mc', 'Lv', 'Ts', 'Og',
+]);
+
+function normalizeElementSymbol(raw: string): string | null {
+  const cleaned = String(raw || '').trim().replace(/[^a-zA-Z]/g, '');
+  if (!cleaned || cleaned.length > 2) return null;
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1).toLowerCase();
+}
+
+function parseChemnameFormulaToken(
+  rawToken: string
+): { symbols: string[]; isStrongFormula: boolean } | null {
+  if (!rawToken) return null;
+  const cleaned = rawToken
+    .replace(/^[αβγδεηθκλμοπρστω]-/i, '')
+    .replace(/[()[\]{}·•*,;:]/g, '')
+    .replace(/[+-](?:[xyzδ]|delta)$/i, '')
+    .replace(/[+-]$/, '');
+  if (!cleaned) return null;
+
+  const symbols: string[] = [];
+  let hasDigit = false;
+  let i = 0;
+  const n = cleaned.length;
+
+  while (i < n) {
+    const ch = cleaned[i];
+    if (ch < 'A' || ch > 'Z') return null;
+
+    let sym = ch;
+    let next = i + 1;
+    if (next < n && cleaned[next] >= 'a' && cleaned[next] <= 'z') {
+      const twoChar = ch + cleaned[next];
+      if (VALID_ELEMENT_SYMBOLS.has(twoChar)) {
+        sym = twoChar;
+        next += 1;
+      } else {
+        return null;
+      }
+    } else if (!VALID_ELEMENT_SYMBOLS.has(sym)) {
+      return null;
+    }
+
+    symbols.push(sym);
+    i = next;
+
+    const numStart = i;
+    while (i < n && ((cleaned[i] >= '0' && cleaned[i] <= '9') || cleaned[i] === '.')) {
+      i += 1;
+    }
+    if (i > numStart) {
+      hasDigit = true;
+      if (
+        i + 1 < n &&
+        (cleaned[i] === '-' || cleaned[i] === '+') &&
+        /[xyzδ]/i.test(cleaned[i + 1])
+      ) {
+        i += 2;
+      }
+    }
+  }
+
+  if (symbols.length === 0) return null;
+  return {
+    symbols,
+    isStrongFormula: hasDigit || symbols.length >= 2,
+  };
+}
+
+/**
+ * Defensive exact-element guard on COD `chemname` metadata.
+ * Rejects formula-like `chemname` entries containing valid periodic-table elements
+ * outside `allowedElements` while preserving ordinary English chemical/mineral names.
+ */
+export function hasForeignElementsInChemname(
+  chemname: string,
+  allowedElements: string[]
+): boolean {
+  if (typeof chemname !== 'string' || !chemname.trim()) return false;
+  if (!Array.isArray(allowedElements) || allowedElements.length === 0) return false;
+
+  const allowedSet = new Set(
+    allowedElements.map(normalizeElementSymbol).filter((el): el is string => Boolean(el))
+  );
+  if (allowedSet.size === 0) return false;
+
+  const sanitized = chemname
+    .replace(/\(\s*(?:0|[IVX]+)(?:\s*[,/-]\s*(?:0|[IVX]+))*\s*\)/g, ' ')
+    .trim();
+  if (!sanitized) return false;
+
+  const rawTokens = sanitized.split(/\s+/).filter(Boolean);
+  const parsedTokens = rawTokens.map(parseChemnameFormulaToken);
+
+  for (const parsed of parsedTokens) {
+    if (!parsed || !parsed.isStrongFormula) continue;
+    for (const sym of parsed.symbols) {
+      if (!allowedSet.has(sym)) return true;
+    }
+  }
+
+  let runStart = -1;
+  for (let i = 0; i <= parsedTokens.length; i++) {
+    const parsed = i < parsedTokens.length ? parsedTokens[i] : null;
+    if (parsed) {
+      if (runStart === -1) runStart = i;
+    } else if (runStart !== -1) {
+      if (i - runStart >= 2) {
+        for (let j = runStart; j < i; j++) {
+          for (const sym of parsedTokens[j]!.symbols) {
+            if (!allowedSet.has(sym)) return true;
+          }
+        }
+      }
+      runStart = -1;
+    }
+  }
+
+  return false;
+}
+
 export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry[]> {
   const hasQuery =
     parseElementList(params.elements).length > 0 ||
@@ -556,12 +689,16 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
     if (!codId) continue;
 
     const formula = cleanFormula(item.formula ?? item.calcformula);
+    const chemname = String(item.chemname ?? '').trim();
     if (enforceExact) {
       const rowEls = Array.from(new Set(formula.match(/[A-Z][a-z]?/g) ?? []));
       if (
         rowEls.length !== reqElementSet.size ||
         rowEls.some((el) => !reqElementSet.has(el))
       ) {
+        continue;
+      }
+      if (hasForeignElementsInChemname(chemname, reqElements)) {
         continue;
       }
     }
@@ -571,7 +708,7 @@ export async function searchCod(params: CodSearchParams): Promise<CodSearchEntry
       formula,
       sg: String(item.sg ?? item.sgHall ?? '—').trim() || '—',
       mineral: String(item.mineral ?? '').trim(),
-      chemname: String(item.chemname ?? '').trim(),
+      chemname,
       commonname: String(item.commonname ?? '').trim(),
       title: String(item.title ?? '').trim(),
       a: parseOptionalNumber(item.a),

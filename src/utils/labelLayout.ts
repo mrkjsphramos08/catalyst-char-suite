@@ -471,9 +471,11 @@ export function layoutWindowBadge(params: {
   plotLeft: number;
   plotRight: number;
   plotTop: number;
+  plotBottom?: number;
   hasTopBracketBand: boolean;
   guideXs: number[];
   occupiedAboveSpine?: Rect2D[];
+  obstacles?: Rect2D[];
 }): WindowBadgeLayoutResult {
   const {
     label,
@@ -482,8 +484,11 @@ export function layoutWindowBadge(params: {
     plotLeft,
     plotRight,
     plotTop,
+    plotBottom,
     hasTopBracketBand,
     guideXs,
+    occupiedAboveSpine = [],
+    obstacles = [],
   } = params;
   const badgeW = estimateTextWidth(label, 9, { mono: true, paddingX: 12 });
   const badgeH = 15;
@@ -498,9 +503,37 @@ export function layoutWindowBadge(params: {
     Math.min(plotRight - badgeW, aboveSpineCenterX - badgeW / 2)
   );
 
+  const hitsAny = (rect: Rect2D, extra: Rect2D[] = []): boolean =>
+    obstacles.some((obs) => rectsOverlap(rect, obs, 3)) ||
+    extra.some((obs) => rectsOverlap(rect, obs, 3));
+
+  const tryAboveSpine = (): WindowBadgeLayoutResult | null => {
+    const candidateXs = [
+      aboveSpineX,
+      Math.max(plotLeft, Math.min(plotRight - badgeW, visibleLeft)),
+      Math.max(plotLeft, Math.min(plotRight - badgeW, visibleRight - badgeW)),
+    ];
+    for (const ax of candidateXs) {
+      const rect: Rect2D = { x: ax, y: aboveSpineY, width: badgeW, height: badgeH };
+      if (!hitsAny(rect, occupiedAboveSpine)) {
+        return {
+          badgeX: ax,
+          badgeY: aboveSpineY,
+          badgeW,
+          badgeH,
+          anchoredAboveSpine: true,
+          rect,
+        };
+      }
+    }
+    return null;
+  };
+
   // If narrow window or FTIR top bracket band occupies the top interior, anchor neatly above top spine
   const tooNarrow = visibleW < badgeW + 14;
   if (tooNarrow || hasTopBracketBand) {
+    const above = tryAboveSpine();
+    if (above) return above;
     const rect: Rect2D = { x: aboveSpineX, y: aboveSpineY, width: badgeW, height: badgeH };
     return {
       badgeX: aboveSpineX,
@@ -512,7 +545,7 @@ export function layoutWindowBadge(params: {
     };
   }
 
-  // Try top-right inner corner first, then top-left inner corner, avoiding any vertical guide line passing through the pill
+  // Try top-right inner corner first, then top-left inner corner, avoiding vertical guide lines AND plot obstacles (legend/panel badge/insets)
   const innerY = plotTop + 6;
   const candidatesX = [
     Math.max(plotLeft + 6, Math.min(plotRight - badgeW - 6, visibleRight - badgeW - 6)),
@@ -521,8 +554,8 @@ export function layoutWindowBadge(params: {
 
   for (const cx of candidatesX) {
     const hitsGuide = guideXs.some((gx) => gx >= cx - 8 && gx <= cx + badgeW + 8);
-    if (!hitsGuide) {
-      const rect: Rect2D = { x: cx, y: innerY, width: badgeW, height: badgeH };
+    const rect: Rect2D = { x: cx, y: innerY, width: badgeW, height: badgeH };
+    if (!hitsGuide && !hitsAny(rect)) {
       return {
         badgeX: cx,
         badgeY: innerY,
@@ -534,8 +567,28 @@ export function layoutWindowBadge(params: {
     }
   }
 
-  // Fallback when vertical reference markers crowd both inner corners (e.g. Raman D/G window):
-  // anchor cleanly above the top plot spine so there is guaranteed zero text overlap!
+  // Try cleanly above top plot spine next (guaranteed zero overlap with interior legend or curves)
+  const above = tryAboveSpine();
+  if (above) return above;
+
+  // Fallback inside lower-right of the shaded window if above-spine is crowded
+  if (plotBottom !== undefined && plotBottom - plotTop > 60) {
+    const lowerY = plotBottom - badgeH - 8;
+    for (const cx of candidatesX) {
+      const rect: Rect2D = { x: cx, y: lowerY, width: badgeW, height: badgeH };
+      if (!hitsAny(rect)) {
+        return {
+          badgeX: cx,
+          badgeY: lowerY,
+          badgeW,
+          badgeH,
+          anchoredAboveSpine: false,
+          rect,
+        };
+      }
+    }
+  }
+
   const rect: Rect2D = { x: aboveSpineX, y: aboveSpineY, width: badgeW, height: badgeH };
   return {
     badgeX: aboveSpineX,

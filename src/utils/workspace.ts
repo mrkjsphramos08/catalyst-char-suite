@@ -68,7 +68,7 @@ import {
   type XrdFigureStyle,
 } from './figureStyle';
 
-export const PHASELAB_VERSION = 'PhaseLab v1.4.0' as const;
+export const PHASELAB_VERSION = 'PhaseLab v1.4.1' as const;
 export const WORKSPACE_SCHEMA_VERSION = '1.0' as const;
 export const WORKSPACE_STORAGE_KEY = 'phaselab_workspace_v1';
 
@@ -133,6 +133,7 @@ export interface XrdWorkspaceState {
   corrMode: BroadeningCorrectionMode;
   shapeFactorK: number;
   scherrerBroadeningInput: ScherrerBroadeningInput;
+  showPeakFitOverlay: boolean;
   showFitResidualSubAxis: boolean;
   ratioPeakAId: string | null;
   ratioPeakBId: string | null;
@@ -453,6 +454,7 @@ export function createDefaultXrdState(): XrdWorkspaceState {
     corrMode: 'gaussian',
     shapeFactorK: 0.9,
     scherrerBroadeningInput: 'fwhm',
+    showPeakFitOverlay: true,
     showFitResidualSubAxis: false,
     ratioPeakAId: null,
     ratioPeakBId: null,
@@ -659,6 +661,8 @@ export function hydrateModulesState(
         ...xrdRaw,
         normalizationMode:
           xrdRaw.normalizationMode ?? (xrdRaw.normalize ? 'minmax01' : 'none'),
+        showPeakFitOverlay:
+          typeof xrdRaw.showPeakFitOverlay === 'boolean' ? xrdRaw.showPeakFitOverlay : true,
         datasets:
           Array.isArray(xrdRaw.datasets) && xrdRaw.datasets.length > 0
             ? xrdRaw.datasets.map((slot) => {

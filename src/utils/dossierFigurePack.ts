@@ -11,16 +11,17 @@ import type { Point2D } from '../math/regression';
 import { TAUC_TRANSITIONS } from '../math/tauc';
 import {
   ALL_FIGURE_MODULES,
-  computePhysicalExportDimensions,
   createBrokenAxisMapper,
   createDefaultModuleFigureStyle,
+  getJournalExportDimensions,
   getPaletteStroke,
   resolveFigureTypography,
   type AllModuleFigureStyles,
   type FigureModuleId,
+  type JournalPresetId,
   type ModuleFigureStyle,
 } from './figureStyle';
-import { renderSvgToPngBlob, sanitizeFilename } from './plotExport';
+import { renderSvgToPngBlob } from './plotExport';
 import type { DerivedWorkspaceResults } from './derivedResults';
 import type { WorkspaceModulesState } from './workspace';
 
@@ -134,6 +135,33 @@ function buildModuleSpec(
           areaFillOpacity: style.waterfallAreaFill ? 0.12 : undefined,
         };
       });
+    if (modules.xrd.showPeakFitOverlay !== false) {
+      if (modules.xrd.deconvPeakCount > 1 && xrd.deconvolution?.valid) {
+        series.push({
+          label: `Composite (${modules.xrd.deconvPeakCount}-Peak Fit)`,
+          points: xrd.deconvolution.compositeCurve,
+          color: style.palette === 'grayscale' ? '#000000' : '#C81E1E',
+          strokeWidth: 1.7,
+          dashArray: style.palette === 'grayscale' ? '5 3' : undefined,
+        });
+      } else if (xrd.peakAnalysis.valid && xrd.peakAnalysis.fittedCurve.length > 1) {
+        const profileLabel =
+          modules.xrd.profileModel === 'gaussian'
+            ? 'Gaussian'
+            : modules.xrd.profileModel === 'lorentzian'
+            ? 'Lorentzian'
+            : modules.xrd.profileModel === 'split-pseudo-voigt'
+            ? `Split P-Voigt (η=${modules.xrd.eta.toFixed(2)})`
+            : `P-Voigt (η=${modules.xrd.eta.toFixed(2)})`;
+        series.push({
+          label: `${profileLabel} Fit`,
+          points: xrd.peakAnalysis.fittedCurve,
+          color: style.palette === 'grayscale' ? '#000000' : '#C81E1E',
+          strokeWidth: 1.7,
+          dashArray: style.palette === 'grayscale' ? '5 3' : undefined,
+        });
+      }
+    }
     return {
       title: `XRD — ${xrd.primarySlot.label}`,
       xLabel: '2θ (°)',
@@ -432,6 +460,7 @@ export function buildDossierFigureSvg(
   figureStyles: AllModuleFigureStyles
 ): {
   svg: string;
+  filenameBase: string;
   viewWidth: number;
   viewHeight: number;
   pixelWidth600: number;
@@ -447,8 +476,13 @@ export function buildDossierFigureSvg(
   const axisTitlePx = Number((11.5 * typo.scaleFactor).toFixed(1));
   const panelLabelPx = Number((14 * typo.scaleFactor).toFixed(1));
 
-  const viewWidth = 640;
-  const viewHeight = 492;
+  // Always enforce physical journal export sizing (defaulting to ACS Single 3.33x2.56 in if module is in Workbench)
+  const effectiveExportPreset: JournalPresetId =
+    style.preset === 'workbench' ? 'acs-single' : style.preset;
+  const phys = getJournalExportDimensions(effectiveExportPreset, 600);
+
+  const viewWidth = phys.logicalWidth;
+  const viewHeight = phys.logicalHeight;
   const padL = style.hideYNumbers ? 36 : 62;
   const padR = 22;
   const padT = style.panelLabel && style.panelLabelPlacement === 'outside' ? 30 : 22;
@@ -494,11 +528,10 @@ export function buildDossierFigureSvg(
   const yTicks = niceTicks(yMin, yMax, 5);
 
   const parts: string[] = [];
-  const phys = computePhysicalExportDimensions(style.preset, 600, viewWidth, viewHeight);
 
   parts.push(`<?xml version="1.0" encoding="UTF-8"?>`);
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${phys.svgWidthAttr}" height="${phys.svgHeightAttr}" viewBox="0 0 ${viewWidth} ${viewHeight}" preserveAspectRatio="xMidYMid meet">`
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${phys.widthAttr}" height="${phys.heightAttr}" viewBox="0 0 ${viewWidth} ${viewHeight}" preserveAspectRatio="xMidYMid meet">`
   );
   parts.push(
     `<defs><clipPath id="pack-clip-${moduleId}"><rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}"/></clipPath></defs>`
@@ -776,8 +809,11 @@ export function buildDossierFigureSvg(
 
   parts.push(`</svg>`);
 
+  const filenameBase = `phaselab_fig_${PANEL_LETTERS[moduleId]}_${MODULE_SLUGS[moduleId]}`;
+
   return {
     svg: parts.join('\n'),
+    filenameBase,
     viewWidth,
     viewHeight,
     pixelWidth600: phys.pixelWidth,
@@ -803,22 +839,20 @@ export async function exportPublicationFigurePack(
   modules: WorkspaceModulesState,
   derived: DerivedWorkspaceResults,
   figureStyles: AllModuleFigureStyles,
-  sampleName: string
+  _sampleName?: string
 ): Promise<string[]> {
-  const prefix = sanitizeFilename(sampleName || 'phaselab');
+  void _sampleName;
   const exportedFiles: string[] = [];
 
   for (const moduleId of ALL_FIGURE_MODULES) {
     const fig = buildDossierFigureSvg(moduleId, modules, derived, figureStyles);
-    const letter = PANEL_LETTERS[moduleId];
-    const slug = MODULE_SLUGS[moduleId];
     if (format === 'svg') {
-      const filename = `${prefix}_fig_${letter}_${slug}.svg`;
+      const filename = `${fig.filenameBase}.svg`;
       const blob = new Blob([fig.svg], { type: 'image/svg+xml;charset=utf-8' });
       triggerBlobDownload(blob, filename);
       exportedFiles.push(filename);
     } else {
-      const filename = `${prefix}_fig_${letter}_${slug}_600dpi.png`;
+      const filename = `${fig.filenameBase}_600dpi.png`;
       const { blob } = await renderSvgToPngBlob(fig.svg, fig.viewWidth, fig.viewHeight, {
         targetPixelWidth: fig.pixelWidth600,
         targetPixelHeight: fig.pixelHeight600,

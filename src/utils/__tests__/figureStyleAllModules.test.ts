@@ -150,7 +150,7 @@ describe('PhaseLab v1.4.0 Cross-Module Publication Figure Studio', () => {
     assert.equal(hydratedDirect.xrd.preset, 'elsevier');
     assert.equal(hydratedDirect.xrd.palette, 'okabe-ito');
     assert.equal(hydratedDirect.bet.preset, 'workbench');
-    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.4.0');
+    assert.equal(PHASELAB_VERSION, 'PhaseLab v1.4.1');
   });
 
   it('generates valid standalone physical publication SVGs for all 5 modules in Sample Dossier Figure Pack', () => {

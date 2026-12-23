@@ -70,6 +70,8 @@ export const FigureStylePopover: React.FC<FigureStylePopoverProps> = ({
   ftirIsReversed = true,
 }) => {
   const {
+    modules,
+    setXrdState,
     figureStyles,
     syncFigureStyleGlobally,
     setSyncFigureStyleGlobally,
@@ -848,6 +850,23 @@ export const FigureStylePopover: React.FC<FigureStylePopoverProps> = ({
                 </div>
 
                 <div className="pt-2 border-t border-[var(--border-hairline)] space-y-1.5">
+                  <label className="flex items-center justify-between gap-2 min-h-[24px] cursor-pointer">
+                    <span className="font-medium text-[11px] text-[var(--ink-primary)]">
+                      Show Peak Fit &amp; Window
+                    </span>
+                    <input
+                      type="checkbox"
+                      data-testid="pub-show-peak-fit-toggle"
+                      checked={modules.xrd.showPeakFitOverlay !== false}
+                      onChange={(e) =>
+                        setXrdState((prev) => ({
+                          ...prev,
+                          showPeakFitOverlay: e.target.checked,
+                        }))
+                      }
+                      className="accent-[var(--cta-bg)] w-3.5 h-3.5"
+                    />
+                  </label>
                   <label className="flex items-center justify-between gap-2 min-h-[24px] cursor-pointer">
                     <span className="text-[11px] text-[var(--ink-primary)]">
                       Waterfall translucent area fill (12%)

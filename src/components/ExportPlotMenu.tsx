@@ -14,10 +14,10 @@ import {
   type PlotExportOptions,
 } from '../utils/plotExport';
 import {
-  computePhysicalExportDimensions,
+  getJournalExportDimensions,
   JOURNAL_PRESETS,
   type JournalPresetId,
-} from '../utils/xrdFigureStyle';
+} from '../utils/figureStyle';
 
 export interface PlotCsvExportConfig {
   filename: string;
@@ -26,15 +26,19 @@ export interface PlotCsvExportConfig {
   rows: (string | number)[][];
 }
 
+export interface ExportSvgPayload {
+  svg: string;
+  width: number;
+  height: number;
+  svgWidthAttr?: string;
+  svgHeightAttr?: string;
+}
+
 interface ExportPlotMenuProps {
   baseFilename: string;
-  getSvgString: (options?: PlotExportOptions) => {
-    svg: string;
-    width: number;
-    height: number;
-    svgWidthAttr?: string;
-    svgHeightAttr?: string;
-  } | null;
+  getSvgString: (
+    options?: PlotExportOptions
+  ) => ExportSvgPayload | null | Promise<ExportSvgPayload | null>;
   csvExport?: PlotCsvExportConfig;
   journalPreset?: JournalPresetId;
 }
@@ -120,11 +124,11 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
 
   const exportOptions: PlotExportOptions = { background, includeTitle };
 
-  const previewPhys300 = computePhysicalExportDimensions(journalPreset, 300, 820, 420);
-  const previewPhys600 = computePhysicalExportDimensions(journalPreset, 600, 820, 420);
+  const previewPhys300 = getJournalExportDimensions(journalPreset, 300, 820, 420);
+  const previewPhys600 = getJournalExportDimensions(journalPreset, 600, 820, 420);
 
-  const handleExportSvg = () => {
-    const data = getSvgString(exportOptions);
+  const handleExportSvg = async () => {
+    const data = await getSvgString(exportOptions);
     if (!data) return;
     const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
     const suffix = isJournalMode ? `_${journalPreset}` : '';
@@ -143,14 +147,15 @@ export const ExportPlotMenu: React.FC<ExportPlotMenuProps> = ({
   };
 
   const handleExportPng = async (dpi: 300 | 600) => {
-    const data = getSvgString(exportOptions);
-    if (!data || exportingDpi !== null) return;
+    if (exportingDpi !== null) return;
     setExportingDpi(dpi);
 
     const cleanBase = sanitizeFilename(baseFilename.replace(/\.svg$/i, ''));
     const suffix = isJournalMode ? `_${journalPreset}` : '';
     try {
-      const dims = computePhysicalExportDimensions(journalPreset, dpi, data.width, data.height);
+      const data = await getSvgString(exportOptions);
+      if (!data) return;
+      const dims = getJournalExportDimensions(journalPreset, dpi, data.width, data.height);
       const { blob, pixelWidth, pixelHeight } = await renderSvgToPngBlob(
         data.svg,
         data.width,

@@ -2,6 +2,15 @@
 
 All notable engineering, scientific, and UX milestones across the PhaseLab desktop characterization workbench.
 
+## [v1.4.1] — Drop-In Journal Polish Hotfix
+- **Unified Physical-Aspect Journal Export Engine (`src/utils/figureStyle.ts`, `src/utils/plotExport.ts`, `src/utils/dossierFigurePack.ts`, `src/components/ScientificPlot.tsx`):** Unified single-tab and Sample Dossier Figure Pack exports under `getJournalExportDimensions(styleOrPreset, dpi)`. Single-tab journal exports now render off-screen at the preset's exact aspect-matched logical canvas (e.g., `640×492` for ACS Single `3.33in × 2.56in`, `960×513` for ACS Double `7.00in × 3.74in`, `640×489` for Nature `89mm × 68mm`, `640×498` for Elsevier `90mm × 70mm`) with zero viewport letterboxing, exact physical `in`/`mm` SVG units, and exact `1998 × 1535 px` (600 DPI) / `999 × 768 px` (300 DPI) rasters. Standardized Figure Pack filenames to `phaselab_fig_<letter>_<module>.svg` / `_600dpi.png`.
+- **Zero `<text>` Collisions Across All 5 Modules (`src/components/ScientificPlot.tsx`, `src/utils/labelLayout.ts`):**
+  - **XRD:** Vertical `90°` `(hkl)` annotations start ≥ 10px above the highest stamped phase symbol (`● ▲ ■ ◆ ★ ▽`) and check rotated 2D bounding rectangles against stamps, legends, insets, panel labels, and peer labels.
+  - **Raman:** Added a `10px` clean separation gutter between the main spectrum bottom spine and the residual sub-axis top spine, suppressing colliding top residual ticks within `16px` of the main `0` tick.
+  - **UV-Vis / Tauc & Global Obstacles:** Registered inside legend boxes, panel labels, insets, and phase symbol keys as collision obstacles for window badges, vertical guides, and point annotations so `"Absorption Edge"` and legend titles never overlap.
+- **Defensive COD `chemname` Exact-Element Guard (`api/cod.js`, `src/services/cod.ts`):** Added `hasForeignElementsInChemname` to reject mis-indexed multinary COD rows whose formula-like `chemname` contains foreign elements (e.g. `(Sr2 Co O3) (Co O2)1.796`, `Li57 Co19.5 O48`) while preserving English chemical/mineral names (`Cobalt(II,III) oxide`, `Tricobalt tetroxide`, `Spinel`).
+- **Version & PWA Cache Sync:** Bumped `PHASELAB_VERSION` to `PhaseLab v1.4.1` and Service Worker cache to `phaselab-static-v1.4.1`.
+
 ## [v1.4.0] — Cross-Module Publication Figure Studio (All 5 Modules)
 - **Shared Cross-Module Figure Styling (`src/utils/figureStyle.ts`, `src/components/FigureStylePopover.tsx`):** Refactored `xrdFigureStyle` into a unified `ModuleFigureStyle` + `AllModuleFigureStyles` architecture deployed across **all five characterization modules** (`XRD`, `Raman`, `FTIR`, `UV-Vis / Tauc`, and `BET Physisorption`) with 1-click **`Pub Mode`**, **`Sync All 5 Tabs`**, live **`Auto-Sync`**, and **`Auto-Label Panels (a)–(e)`** (or Nature `a–e`) plus seamless v1.0–v1.3 `.phaselab.json` migration.
 - **Technique-Specific Publication Features (`src/components/ScientificPlot.tsx` & Modules):**

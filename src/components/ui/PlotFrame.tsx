@@ -1,8 +1,8 @@
 import React from 'react';
 import { Minus, Move, MoveHorizontal, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { ExportPlotMenu, type PlotCsvExportConfig } from '../ExportPlotMenu';
+import { ExportPlotMenu, type ExportSvgPayload, type PlotCsvExportConfig } from '../ExportPlotMenu';
 import type { PlotExportOptions } from '../../utils/plotExport';
-import type { JournalPresetId } from '../../utils/xrdFigureStyle';
+import type { JournalPresetId } from '../../utils/figureStyle';
 import { SegmentedControl } from './SegmentedControl';
 
 export interface PlotFrameProps {
@@ -20,13 +20,9 @@ export interface PlotFrameProps {
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   svgFilename: string;
-  getSvgString: (options?: PlotExportOptions) => {
-    svg: string;
-    width: number;
-    height: number;
-    svgWidthAttr?: string;
-    svgHeightAttr?: string;
-  } | null;
+  getSvgString: (
+    options?: PlotExportOptions
+  ) => ExportSvgPayload | null | Promise<ExportSvgPayload | null>;
   csvExport?: PlotCsvExportConfig;
   headerRight?: React.ReactNode;
   /** Optional control cluster rendered directly beside Axes & Export (e.g. XRD Figure Style popover) */

@@ -830,6 +830,12 @@ export interface PhysicalExportDimensions {
   /** Exact SVG width/height attribute string (e.g. "3.33in", "89mm", or "820") */
   svgWidthAttr: string;
   svgHeightAttr: string;
+  /** Aliases for svgWidthAttr / svgHeightAttr matching the unified journal dimension contract */
+  widthAttr: string;
+  heightAttr: string;
+  /** Aspect-matched logical SVG viewBox width & height (zero letterboxing) */
+  logicalWidth: number;
+  logicalHeight: number;
   /** Target raster pixel dimensions at the requested DPI */
   pixelWidth: number;
   pixelHeight: number;
@@ -838,6 +844,16 @@ export interface PhysicalExportDimensions {
 }
 
 const MM_PER_INCH = 25.4;
+
+const JOURNAL_LOGICAL_VIEWBOX: Partial<
+  Record<JournalPresetId, { logicalWidth: number; logicalHeight: number }>
+> = {
+  'acs-single': { logicalWidth: 640, logicalHeight: 492 },
+  'acs-double': { logicalWidth: 960, logicalHeight: 513 },
+  nature: { logicalWidth: 640, logicalHeight: 489 },
+  elsevier: { logicalWidth: 640, logicalHeight: 498 },
+  poster: { logicalWidth: 960, logicalHeight: 540 },
+};
 
 export function computePhysicalExportDimensions(
   presetId: JournalPresetId,
@@ -851,14 +867,20 @@ export function computePhysicalExportDimensions(
 
   if (spec.widthMm === null || spec.heightMm === null) {
     const scale = dpi === 600 ? 6 : 3;
+    const widthAttr = String(safeW);
+    const heightAttr = String(safeH);
     return {
       isPhysicalJournal: false,
       widthMm: null,
       heightMm: null,
       widthIn: null,
       heightIn: null,
-      svgWidthAttr: String(safeW),
-      svgHeightAttr: String(safeH),
+      svgWidthAttr: widthAttr,
+      svgHeightAttr: heightAttr,
+      widthAttr,
+      heightAttr,
+      logicalWidth: safeW,
+      logicalHeight: safeH,
       pixelWidth: Math.round(safeW * scale),
       pixelHeight: Math.round(safeH * scale),
       aspectRatio: safeW / safeH,
@@ -880,6 +902,12 @@ export function computePhysicalExportDimensions(
       ? `${heightIn.toFixed(2)}in`
       : `${spec.heightMm.toFixed(1).replace(/\.0$/, '')}mm`;
 
+  const presetLogical = JOURNAL_LOGICAL_VIEWBOX[presetId];
+  const logicalWidth = presetLogical ? presetLogical.logicalWidth : 640;
+  const logicalHeight = presetLogical
+    ? presetLogical.logicalHeight
+    : Math.max(200, Math.round((logicalWidth * spec.heightMm) / spec.widthMm));
+
   const dimLabel =
     spec.physicalUnit === 'in'
       ? `${widthIn.toFixed(2)} × ${heightIn.toFixed(2)} in`
@@ -893,11 +921,30 @@ export function computePhysicalExportDimensions(
     heightIn,
     svgWidthAttr,
     svgHeightAttr,
+    widthAttr: svgWidthAttr,
+    heightAttr: svgHeightAttr,
+    logicalWidth,
+    logicalHeight,
     pixelWidth,
     pixelHeight,
     aspectRatio: spec.widthMm / spec.heightMm,
     summaryLabel: `${dimLabel} · ${pixelWidth} × ${pixelHeight} px`,
   };
+}
+
+/**
+ * Single physical-dimension contract shared by single-tab exports and Sample Dossier Figure Pack.
+ * Accepts either a JournalPresetId or a ModuleFigureStyle object.
+ */
+export function getJournalExportDimensions(
+  styleOrPreset: JournalPresetId | Pick<ModuleFigureStyle, 'preset'>,
+  dpi: 300 | 600 = 600,
+  fallbackSvgWidth = 820,
+  fallbackSvgHeight = 420
+): PhysicalExportDimensions {
+  const presetId: JournalPresetId =
+    typeof styleOrPreset === 'string' ? styleOrPreset : styleOrPreset.preset;
+  return computePhysicalExportDimensions(presetId, dpi, fallbackSvgWidth, fallbackSvgHeight);
 }
 
 // ---------------------------------------------------------------------------

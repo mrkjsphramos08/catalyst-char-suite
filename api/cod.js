@@ -84,6 +84,135 @@ export function buildUpstreamCodSearchParams(rawParams = {}) {
   };
 }
 
+const VALID_ELEMENT_SYMBOLS = new Set([
+  'H', 'He', 'Li', 'Be', 'B', 'C', 'N', 'O', 'F', 'Ne',
+  'Na', 'Mg', 'Al', 'Si', 'P', 'S', 'Cl', 'Ar', 'K', 'Ca',
+  'Sc', 'Ti', 'V', 'Cr', 'Mn', 'Fe', 'Co', 'Ni', 'Cu', 'Zn',
+  'Ga', 'Ge', 'As', 'Se', 'Br', 'Kr', 'Rb', 'Sr', 'Y', 'Zr',
+  'Nb', 'Mo', 'Tc', 'Ru', 'Rh', 'Pd', 'Ag', 'Cd', 'In', 'Sn',
+  'Sb', 'Te', 'I', 'Xe', 'Cs', 'Ba', 'La', 'Ce', 'Pr', 'Nd',
+  'Pm', 'Sm', 'Eu', 'Gd', 'Tb', 'Dy', 'Ho', 'Er', 'Tm', 'Yb',
+  'Lu', 'Hf', 'Ta', 'W', 'Re', 'Os', 'Ir', 'Pt', 'Au', 'Hg',
+  'Tl', 'Pb', 'Bi', 'Po', 'At', 'Rn', 'Fr', 'Ra', 'Ac', 'Th',
+  'Pa', 'U', 'Np', 'Pu', 'Am', 'Cm', 'Bk', 'Cf', 'Es', 'Fm',
+  'Md', 'No', 'Lr', 'Rf', 'Db', 'Sg', 'Bh', 'Hs', 'Mt', 'Ds',
+  'Rg', 'Cn', 'Nh', 'Fl', 'Mc', 'Lv', 'Ts', 'Og',
+]);
+
+function parseChemnameFormulaToken(rawToken) {
+  if (!rawToken) return null;
+  let cleaned = String(rawToken)
+    .replace(/^[αβγδεηθκλμοπρστω]-/i, '')
+    .replace(/[()[\]{}·•*,;:]/g, '')
+    .replace(/[+-](?:[xyzδ]|delta)$/i, '')
+    .replace(/[+-]$/, '');
+  if (!cleaned) return null;
+
+  const symbols = [];
+  let hasDigit = false;
+  let i = 0;
+  const n = cleaned.length;
+
+  while (i < n) {
+    const ch = cleaned[i];
+    if (ch < 'A' || ch > 'Z') return null;
+
+    let sym = ch;
+    let next = i + 1;
+    if (next < n && cleaned[next] >= 'a' && cleaned[next] <= 'z') {
+      const twoChar = ch + cleaned[next];
+      if (VALID_ELEMENT_SYMBOLS.has(twoChar)) {
+        sym = twoChar;
+        next += 1;
+      } else {
+        return null;
+      }
+    } else if (!VALID_ELEMENT_SYMBOLS.has(sym)) {
+      return null;
+    }
+
+    symbols.push(sym);
+    i = next;
+
+    // Optional stoichiometric number (e.g. 2, 19.5, 1.796)
+    const numStart = i;
+    while (i < n && ((cleaned[i] >= '0' && cleaned[i] <= '9') || cleaned[i] === '.')) {
+      i += 1;
+    }
+    if (i > numStart) {
+      hasDigit = true;
+      // Optional non-stoichiometric suffix like 1-x or 3-δ
+      if (
+        i + 1 < n &&
+        (cleaned[i] === '-' || cleaned[i] === '+') &&
+        /[xyzδ]/i.test(cleaned[i + 1])
+      ) {
+        i += 2;
+      }
+    }
+  }
+
+  if (symbols.length === 0) return null;
+  return {
+    symbols,
+    isStrongFormula: hasDigit || symbols.length >= 2,
+  };
+}
+
+/**
+ * Defensive exact-element guard on COD `chemname` metadata.
+ * Rejects formula-like `chemname` entries containing valid periodic-table elements
+ * outside `allowedElements` (e.g. "(Sr2 Co O3) (Co O2)1.796" or "Li57 Co19.5 O48"
+ * when searching strictly for ["Co", "O"]), while never rejecting English names
+ * like "Cobalt(II,III) oxide", "Tricobalt tetroxide", or "Spinel".
+ */
+export function hasForeignElementsInChemname(chemname, allowedElements) {
+  if (typeof chemname !== 'string' || !chemname.trim()) return false;
+  if (!Array.isArray(allowedElements) || allowedElements.length === 0) return false;
+
+  const allowedSet = new Set(allowedElements.map(normalizeElementSymbol).filter(Boolean));
+  if (allowedSet.size === 0) return false;
+
+  // Strip Roman-numeral oxidation states like (II), (III), (II,III), (IV)
+  const sanitized = chemname
+    .replace(/\(\s*(?:0|[IVX]+)(?:\s*[,/-]\s*(?:0|[IVX]+))*\s*\)/g, ' ')
+    .trim();
+  if (!sanitized) return false;
+
+  const rawTokens = sanitized.split(/\s+/).filter(Boolean);
+  const parsedTokens = rawTokens.map(parseChemnameFormulaToken);
+
+  for (let i = 0; i < parsedTokens.length; i++) {
+    const parsed = parsedTokens[i];
+    if (!parsed) continue;
+    if (parsed.isStrongFormula) {
+      for (const sym of parsed.symbols) {
+        if (!allowedSet.has(sym)) return true;
+      }
+    }
+  }
+
+  // Also inspect contiguous sequences of >= 2 formula tokens (e.g. "Sr Co O3" or "Li Co O2")
+  let runStart = -1;
+  for (let i = 0; i <= parsedTokens.length; i++) {
+    const parsed = i < parsedTokens.length ? parsedTokens[i] : null;
+    if (parsed) {
+      if (runStart === -1) runStart = i;
+    } else if (runStart !== -1) {
+      if (i - runStart >= 2) {
+        for (let j = runStart; j < i; j++) {
+          for (const sym of parsedTokens[j].symbols) {
+            if (!allowedSet.has(sym)) return true;
+          }
+        }
+      }
+      runStart = -1;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Defensive server-side guard: filters parsed COD JSON rows so multinary phases
  * cannot leak through when exact-element filtering is requested.
@@ -96,6 +225,7 @@ export function filterCodRowsByExactElements(rows, { requestedElements = [], str
   if (strictMin === null && strictMax === null) return rows;
 
   const reqSet = new Set(requestedElements.map(normalizeElementSymbol).filter(Boolean));
+  const reqList = Array.from(reqSet);
   const enforceExactSet =
     reqSet.size > 0 && strictMin !== null && strictMax !== null && strictMin === strictMax && strictMin === reqSet.size;
 
@@ -118,6 +248,9 @@ export function filterCodRowsByExactElements(rows, { requestedElements = [], str
       }
       for (const reqEl of reqSet) {
         if (!els.includes(reqEl)) return false;
+      }
+      if (typeof row.chemname === 'string' && hasForeignElementsInChemname(row.chemname, reqList)) {
+        return false;
       }
     }
     return true;

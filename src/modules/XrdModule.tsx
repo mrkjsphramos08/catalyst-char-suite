@@ -201,6 +201,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     betaInst,
     corrMode,
     scherrerBroadeningInput = 'fwhm',
+    showPeakFitOverlay = true,
     showFitResidualSubAxis = false,
     shapeFactorK,
     ratioPeakAId,
@@ -270,6 +271,8 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
   const setCorrMode = (v: BroadeningCorrectionMode) => setXrdState((p) => ({ ...p, corrMode: v }));
   const setScherrerBroadeningInput = (v: ScherrerBroadeningInput) =>
     setXrdState((p) => ({ ...p, scherrerBroadeningInput: v }));
+  const setShowPeakFitOverlay = (v: boolean) =>
+    setXrdState((p) => ({ ...p, showPeakFitOverlay: v }));
   const setShowFitResidualSubAxis = (v: boolean) =>
     setXrdState((p) => ({ ...p, showFitResidualSubAxis: v }));
   const setShapeFactorK = (v: number) => setXrdState((p) => ({ ...p, shapeFactorK: v }));
@@ -421,8 +424,38 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     return out;
   }, [projectedCodPhases, xAxisMode, activeLambda]);
 
+  const activeFitLegendLabel = useMemo(() => {
+    if (deconvPeakCount > 1 && deconvolution?.valid) {
+      return `Composite (${deconvPeakCount}-Peak Fit)`;
+    }
+    if (peakAnalysis.valid && peakAnalysis.fittedCurve.length > 0) {
+      const profileLabel =
+        profileModel === 'gaussian'
+          ? 'Gaussian'
+          : profileModel === 'lorentzian'
+          ? 'Lorentzian'
+          : profileModel === 'split-pseudo-voigt'
+          ? `Split P-Voigt (η=${eta.toFixed(2)})`
+          : `P-Voigt (η=${eta.toFixed(2)})`;
+      return `${profileLabel} Fit`;
+    }
+    return null;
+  }, [deconvPeakCount, deconvolution, peakAnalysis, profileModel, eta]);
+
   const legendToggleSeries = useMemo<PlotLegendToggle[]>(() => {
     const toggles: PlotLegendToggle[] = [];
+    if (activeFitLegendLabel) {
+      toggles.push({
+        id: 'peak-fit',
+        label: activeFitLegendLabel,
+        color: '#C81E1E',
+        visible: showPeakFitOverlay,
+        swatchType: 'line',
+        strokeWidth: 2,
+        title: 'Toggle peak fit overlay',
+        onToggle: () => setShowPeakFitOverlay(!showPeakFitOverlay),
+      });
+    }
     if (primaryPreset) {
       toggles.push({
         id: 'ref-sticks',
@@ -442,10 +475,11 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       });
     }
     return toggles;
-  }, [primaryPreset, showRefSticks, loadedRefPhases]);
+  }, [activeFitLegendLabel, showPeakFitOverlay, primaryPreset, showRefSticks, loadedRefPhases]);
 
   // Build fit & deconvolution curve series (placed on main pane normally, or lower pane in Split Stack d-XRD)
   const fitAndDeconvSeries = useMemo<PlotSeries[]>(() => {
+    if (!showPeakFitOverlay) return [];
     const out: PlotSeries[] = [];
     if (deconvPeakCount > 1 && deconvolution?.valid) {
       out.push({
@@ -481,6 +515,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         color: '#C81E1E',
         type: 'line',
         strokeWidth: 2,
+        showInLegend: false,
         includeInAutoScale: false,
       });
 
@@ -523,11 +558,13 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
         color: '#C81E1E',
         type: 'line',
         strokeWidth: 2,
+        showInLegend: false,
         includeInAutoScale: false,
       });
     }
     return out;
   }, [
+    showPeakFitOverlay,
     deconvPeakCount,
     deconvolution,
     peakAnalysis,
@@ -775,9 +812,9 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
     txPts,
   ]);
 
-  // Residual sub-axis series when toggled in Peak Fit (only when not in Split Stack)
+  // Residual sub-axis series when toggled in Peak Fit (only when fit overlay is visible and not in Split Stack)
   const residualSubAxisSeries = useMemo(() => {
-    if (!showFitResidualSubAxis || isSplitDxrd) return undefined;
+    if (!showPeakFitOverlay || !showFitResidualSubAxis || isSplitDxrd) return undefined;
     const rawRes =
       deconvPeakCount > 1 && deconvolution?.valid
         ? deconvolution.residualCurve
@@ -790,13 +827,24 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
       label: 'Residual (I_obs − I_fit)',
       color: '#575753',
     };
-  }, [showFitResidualSubAxis, isSplitDxrd, deconvPeakCount, deconvolution, peakAnalysis, txPts]);
+  }, [
+    showPeakFitOverlay,
+    showFitResidualSubAxis,
+    isSplitDxrd,
+    deconvPeakCount,
+    deconvolution,
+    peakAnalysis,
+    txPts,
+  ]);
 
   // Provide negative Y headroom when rendering multi-peak residual trace or honest un-clamped d-XRD residuals
   const primaryYDomain = useMemo<[number, number] | undefined>(() => {
     if (yScaleMode === 'log' || isSplitDxrd) return undefined;
     const hasDeconvRes =
-      deconvPeakCount > 1 && Boolean(deconvolution?.valid) && !showFitResidualSubAxis;
+      showPeakFitOverlay &&
+      deconvPeakCount > 1 &&
+      Boolean(deconvolution?.valid) &&
+      !showFitResidualSubAxis;
     const hasDxrdNeg = derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals;
     if ((!hasDeconvRes && !hasDxrdNeg) || primaryPts.length === 0) {
       return undefined;
@@ -2440,6 +2488,17 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
           )}
 
         <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
+          <span>Show Fit Overlay on Plot</span>
+          <input
+            type="checkbox"
+            data-testid="xrd-show-fit-overlay-toggle"
+            checked={showPeakFitOverlay}
+            onChange={(e) => setShowPeakFitOverlay(e.target.checked)}
+            className="w-3.5 h-3.5"
+          />
+        </label>
+
+        <label className="flex items-center justify-between gap-2 min-h-[24px] text-xs text-[var(--ink-primary)] cursor-pointer">
           <span>Show Fit Residual Sub-Axis</span>
           <input
             type="checkbox"
@@ -3567,7 +3626,7 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
               height={425}
               defaultYDomain={primaryYDomain}
               highlightRange={(() => {
-                if (peakMax <= peakMin) return undefined;
+                if (!showPeakFitOverlay || peakMax <= peakMin) return undefined;
                 const x1 = transformXrdX(peakMin, xAxisMode, activeLambda);
                 const x2 = transformXrdX(peakMax, xAxisMode, activeLambda);
                 if (x1 === null || x2 === null) return undefined;
@@ -3612,7 +3671,10 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 if (
                   !isSplitDxrd &&
                   yScaleMode !== 'log' &&
-                  ((deconvPeakCount > 1 && deconvolution?.valid && !showFitResidualSubAxis) ||
+                  ((showPeakFitOverlay &&
+                    deconvPeakCount > 1 &&
+                    deconvolution?.valid &&
+                    !showFitResidualSubAxis) ||
                     (derivedSub.active && derivedSub.ready && derivedSub.hasNegativeResiduals))
                 ) {
                   guides.push({ axis: 'y', value: 0, color: '#D4D4CE', dashed: false });
@@ -3632,7 +3694,9 @@ export const XrdModule: React.FC<XrdModuleProps> = ({ requestedSubTab }) => {
                 return guides;
               })()}
               annotations={(() => {
-                if (isSplitDxrd || deconvPeakCount !== 1 || !peakAnalysis.valid) return [];
+                if (!showPeakFitOverlay || isSplitDxrd || deconvPeakCount !== 1 || !peakAnalysis.valid) {
+                  return [];
+                }
                 const xPos = transformXrdX(peakAnalysis.twoTheta0, xAxisMode, activeLambda);
                 if (xPos === null) return [];
                 return [

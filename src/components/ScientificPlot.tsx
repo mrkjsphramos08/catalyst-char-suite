@@ -1,4 +1,6 @@
 import React, { useMemo, useRef, useState, useCallback, useEffect } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import type { Point2D } from '../math/regression';
 import { PlotFrame } from './ui/PlotFrame';
 import {
@@ -7,6 +9,7 @@ import {
   layoutTopBracketBands,
   layoutVerticalGuideLabels,
   layoutWindowBadge,
+  rectsOverlap,
   type PlacedStickLabel,
   type Rect2D,
 } from '../utils/labelLayout';
@@ -23,6 +26,7 @@ import {
 } from '../utils/downsample';
 import {
   createBrokenAxisMapper,
+  getJournalExportDimensions,
   resolveFigureTypography,
   type AxisBoxStyle,
   type FigureFontFamily,
@@ -123,6 +127,11 @@ export interface PlotLegendToggle {
   color: string;
   visible: boolean;
   onToggle: () => void;
+  /** Swatch glyph in the interactive header & exported legend (defaults to 'sticks') */
+  swatchType?: 'sticks' | 'line';
+  dashed?: boolean;
+  strokeWidth?: number;
+  title?: string;
 }
 
 export interface PlotExportCsvConfig {
@@ -254,6 +263,10 @@ export interface ScientificPlotProps {
   formatCrosshairY?: (y: number) => string;
   frameless?: boolean;
   testId?: string;
+  /** Internal off-screen physical-aspect journal export dimensions (skips chrome & ResizeObserver) */
+  forcedExportSize?: { width: number; height: number };
+  initialCustomX?: [number, number] | null;
+  initialCustomY?: [number, number] | null;
 }
 
 function niceStep(range: number, targetTicks: number): number {
@@ -368,51 +381,57 @@ function generateLogYTicks(min: number, max: number): number[] {
   return ticks.length >= 2 ? ticks : [safeMin, safeMax];
 }
 
-export const ScientificPlot: React.FC<ScientificPlotProps> = ({
-  title,
-  subtitle,
-  xLabel,
-  yLabel,
-  series,
-  height = 360,
-  fillHeight = false,
-  reverseX = false,
-  xScale = 'linear',
-  yScale = 'linear',
-  visibleSpectrumBar = false,
-  highlightRange,
-  shadedBands = [],
-  annotations = [],
-  guideLines = [],
-  snapPeaks = [],
-  residualSeries,
-  splitLowerPane,
-  legendToggleSeries = [],
-  defaultXDomain,
-  defaultYDomain,
-  xTickDecimals,
-  yTickDecimals,
-  svgFilename = 'phaselab_figure.svg',
-  csvExport,
-  headerRight,
-  toolbarBeforeExport,
-  publicationStyle,
-  onRangeSelect,
-  rangeSelectLabel = 'Select Window',
-  rangeSelectDecimals = 2,
-  formatCrosshairX,
-  formatCrosshairY,
-  frameless = false,
-  testId,
-}) => {
+export const ScientificPlot: React.FC<ScientificPlotProps> = (props) => {
+  const {
+    title,
+    subtitle,
+    xLabel,
+    yLabel,
+    series,
+    height = 360,
+    fillHeight = false,
+    reverseX = false,
+    xScale = 'linear',
+    yScale = 'linear',
+    visibleSpectrumBar = false,
+    highlightRange,
+    shadedBands = [],
+    annotations = [],
+    guideLines = [],
+    snapPeaks = [],
+    residualSeries,
+    splitLowerPane,
+    legendToggleSeries = [],
+    defaultXDomain,
+    defaultYDomain,
+    xTickDecimals,
+    yTickDecimals,
+    svgFilename = 'phaselab_figure.svg',
+    csvExport,
+    headerRight,
+    toolbarBeforeExport,
+    publicationStyle,
+    onRangeSelect,
+    rangeSelectLabel = 'Select Window',
+    rangeSelectDecimals = 2,
+    formatCrosshairX,
+    formatCrosshairY,
+    frameless = false,
+    testId,
+    forcedExportSize,
+    initialCustomX = null,
+    initialCustomY = null,
+  } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [svgWidth, setSvgWidth] = useState(760);
-  const [svgHeight, setSvgHeight] = useState(height);
+  const [liveSvgWidth, setSvgWidth] = useState(forcedExportSize?.width ?? 760);
+  const [liveSvgHeight, setSvgHeight] = useState(forcedExportSize?.height ?? height);
+  const svgWidth = forcedExportSize?.width ?? liveSvgWidth;
+  const svgHeight = forcedExportSize?.height ?? liveSvgHeight;
 
   // Axis override state (zoom/pan or manual range inputs)
-  const [customX, setCustomX] = useState<[number, number] | null>(null);
-  const [customY, setCustomY] = useState<[number, number] | null>(null);
+  const [customX, setCustomX] = useState<[number, number] | null>(initialCustomX);
+  const [customY, setCustomY] = useState<[number, number] | null>(initialCustomY);
   const [showRangeControls, setShowRangeControls] = useState(false);
   const [interactionMode, setInteractionMode] = useState<'pan' | 'select'>('pan');
 
@@ -460,6 +479,14 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const [hoveredEdge, setHoveredEdge] = useState<'min' | 'max' | null>(null);
   const [activeDragEdge, setActiveDragEdge] = useState<'min' | 'max' | null>(null);
 
+  useEffect(() => {
+    if (!highlightRange) {
+      edgeDragRef.current = null;
+      setHoveredEdge(null);
+      setActiveDragEdge(null);
+    }
+  }, [highlightRange]);
+
   // requestAnimationFrame throttle refs for high-frequency pointer moves & drags
   const rafMoveIdRef = useRef<number | null>(null);
   const pendingPointerRef = useRef<{ clientX: number; clientY: number } | null>(null);
@@ -491,6 +518,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   }, []);
 
   useEffect(() => {
+    if (forcedExportSize) return;
     const el = containerRef.current;
     if (!el) return;
     const updateSize = () => {
@@ -505,16 +533,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fillHeight]);
+  }, [fillHeight, forcedExportSize]);
 
   // Reset zoomed axes automatically when axis coordinate representation changes
   useEffect(() => {
+    if (forcedExportSize) return;
     setCustomX(null);
-  }, [xLabel, reverseX, xScale]);
+  }, [xLabel, reverseX, xScale, forcedExportSize]);
 
   useEffect(() => {
+    if (forcedExportSize) return;
     setCustomY(null);
-  }, [yScale]);
+  }, [yScale, forcedExportSize]);
 
   const hasSplitLowerPane = Boolean(
     splitLowerPane && splitLowerPane.series.some((s) => s.points.length > 0)
@@ -679,7 +709,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const panelLabelText = (publicationStyle?.panelLabel ?? '').trim();
   const panelLabelPlacement: PanelLabelPlacement = publicationStyle?.panelLabelPlacement ?? 'inside';
 
-  const effectiveHeight = fillHeight ? Math.max(180, svgHeight) : height;
+  const effectiveHeight = forcedExportSize
+    ? forcedExportSize.height
+    : fillHeight
+    ? Math.max(180, svgHeight)
+    : height;
   const stickSeriesList = useMemo(
     () => series.filter((s) => s.type === 'sticks' && s.points.length > 0),
     [series]
@@ -694,6 +728,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   const hasResidualSubBand = Boolean(
     !hasSplitLowerPane && residualSeries && residualSeries.points.length >= 2
   );
+  const residualGap = hasResidualSubBand ? 10 : 0;
   const residualBandH = hasResidualSubBand
     ? Math.min(82, Math.max(54, Math.floor(effectiveHeight * 0.17)))
     : 0;
@@ -712,7 +747,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   };
   const plotW = Math.max(120, svgWidth - margin.left - margin.right);
   const totalPlotH = Math.max(120, effectiveHeight - margin.top - margin.bottom);
-  const availableMainH = Math.max(84, totalPlotH - residualBandH - stickBandH);
+  const availableMainH = Math.max(84, totalPlotH - residualBandH - residualGap - stickBandH);
   const splitGap = hasSplitLowerPane ? 10 : 0;
   const splitLowerH = hasSplitLowerPane ? Math.max(76, Math.floor((availableMainH - splitGap) * 0.48)) : 0;
   const plotH = hasSplitLowerPane
@@ -720,7 +755,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     : availableMainH;
   const splitLowerTop = margin.top + plotH + splitGap;
   const splitLowerBottom = splitLowerTop + splitLowerH;
-  const residualTop = hasSplitLowerPane ? splitLowerBottom : margin.top + plotH;
+  const residualTop = (hasSplitLowerPane ? splitLowerBottom : margin.top + plotH) + residualGap;
   const residualBottom = residualTop + residualBandH;
   const stickTop = residualBottom;
   const stickBottom = margin.top + totalPlotH;
@@ -774,7 +809,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
   const mapResidualY = useCallback(
     (y: number) => {
-      const pad = 6;
+      const pad = 8;
       const innerH = Math.max(12, residualBandH - pad * 2);
       const frac = (y + residualDomain.maxAbs) / (2 * residualDomain.maxAbs || 1);
       return residualBottom - pad - frac * innerH;
@@ -1519,7 +1554,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
         entries.push({
           label: tog.label,
           color: tog.color,
-          type: 'sticks',
+          type: tog.swatchType === 'line' ? 'line' : 'sticks',
+          dashed: tog.dashed,
+          strokeWidth: tog.strokeWidth ?? (tog.swatchType === 'line' ? 2 : undefined),
         });
       }
     }
@@ -1535,7 +1572,82 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
   }, [legendItems, legendToggleSeries, hasResidualSubBand, residualSeries]);
 
   const buildStandaloneSvg = useCallback(
-    (options?: PlotExportOptions): { svg: string; width: number; height: number } | null => {
+    (
+      options?: PlotExportOptions
+    ): {
+      svg: string;
+      width: number;
+      height: number;
+      svgWidthAttr: string;
+      svgHeightAttr: string;
+    } | null => {
+      const activePreset = publicationStyle?.preset;
+      const isJournalExport =
+        Boolean(activePreset && activePreset !== 'workbench') &&
+        !forcedExportSize &&
+        typeof document !== 'undefined';
+
+      if (isJournalExport && activePreset) {
+        const dims = getJournalExportDimensions(activePreset, 600);
+        const includeTitle = options?.includeTitle ?? false;
+        const hideLegendHeader = legendPlacement !== 'top';
+        const titleBlockH = includeTitle ? (effectiveSubtitle ? 36 : 22) : 0;
+        const estLegendRows =
+          !hideLegendHeader && exportLegendItems.length > 0
+            ? Math.max(1, Math.ceil(exportLegendItems.length / 3))
+            : 0;
+        const legendBlockH = estLegendRows > 0 ? estLegendRows * 16 + 8 : 0;
+        const headerReserve =
+          titleBlockH > 0 || legendBlockH > 0 ? 10 + titleBlockH + legendBlockH + 4 : 0;
+        const targetPlotH = Math.max(220, dims.logicalHeight - headerReserve);
+
+        const host = document.createElement('div');
+        host.style.position = 'fixed';
+        host.style.left = '-100000px';
+        host.style.top = '0';
+        host.style.width = `${dims.logicalWidth}px`;
+        host.style.height = `${targetPlotH}px`;
+        host.style.pointerEvents = 'none';
+        host.style.visibility = 'hidden';
+        document.body.appendChild(host);
+
+        const root = createRoot(host);
+        try {
+          flushSync(() => {
+            root.render(
+              <ScientificPlot
+                {...props}
+                fillHeight={false}
+                height={targetPlotH}
+                forcedExportSize={{ width: dims.logicalWidth, height: targetPlotH }}
+                initialCustomX={customX}
+                initialCustomY={customY}
+              />
+            );
+          });
+          const offSvg = host.querySelector('svg');
+          if (offSvg) {
+            return buildPublicationSvg(offSvg, {
+              width: dims.logicalWidth,
+              height: targetPlotH,
+              title,
+              subtitle: effectiveSubtitle,
+              legendItems: exportLegendItems,
+              options,
+              journalPreset: activePreset,
+              fontFamilySans: typo.sansStack,
+              fontFamilyMono: typo.monoStack,
+              hideLegendHeader,
+            });
+          }
+        } finally {
+          root.unmount();
+          if (host.parentNode) {
+            host.parentNode.removeChild(host);
+          }
+        }
+      }
+
       const svg = svgRef.current;
       if (!svg) return null;
       return buildPublicationSvg(svg, {
@@ -1552,6 +1664,10 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       });
     },
     [
+      props,
+      forcedExportSize,
+      customX,
+      customY,
       svgWidth,
       effectiveHeight,
       title,
@@ -1925,6 +2041,229 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     }
   };
 
+  // Precompute active inset bounds + inside-plot legend box + panel label rect as obstacles BEFORE annotation layout
+  const insideLegendLayout = useMemo(() => {
+    const isInsideLegend =
+      (legendPlacement === 'inside-box' ||
+        legendPlacement === 'inside-top-right' ||
+        legendPlacement === 'inside-top-left') &&
+      exportLegendItems.length > 0;
+    if (!isInsideLegend) return null;
+
+    const items = exportLegendItems.slice(0, 6);
+    const fontSize = 9 * typo.scaleFactor;
+    const lineH = Math.max(13, Math.round(13.5 * typo.scaleFactor));
+    const maxChars = Math.max(...items.map((it) => Math.min(26, it.label.length)));
+    const boxW = Math.min(210, Math.max(94, Math.ceil(maxChars * fontSize * 0.56) + 32));
+    const boxH = items.length * lineH + 10;
+    const hasTopBrackets = shadedBands.some((b) => b.style === 'top-bracket');
+    const by =
+      margin.top +
+      (publicationStyle?.phaseSymbolKey?.length
+        ? 26
+        : hasTopBrackets
+        ? 22
+        : 10);
+
+    const minLeft =
+      margin.left + (panelLabelText && panelLabelPlacement === 'inside' ? 34 : 10);
+    const maxLeft = Math.max(minLeft, margin.left + plotW - boxW - 10);
+
+    // Lightweight inset bounds preview matching zoomInsetLayout / customInsetLayout geometry
+    let activeInsetBox: { x: number; y: number; w: number; h: number; corner: InsetCorner } | null =
+      null;
+    const zCfg = publicationStyle?.zoomInset;
+    const cCfg = publicationStyle?.customInset;
+    const leftOffset = panelLabelText && panelLabelPlacement === 'inside' ? 32 : 10;
+    if (zCfg && zCfg.enabled && zCfg.maxX > zCfg.minX && plotW >= 180 && plotH >= 120) {
+      const iw = Math.min(224, Math.max(128, Math.floor(plotW * 0.34)));
+      const ih = Math.min(144, Math.max(88, Math.floor(plotH * 0.42)));
+      const ix = zCfg.corner === 'top-left' ? margin.left + leftOffset : margin.left + plotW - iw - 10;
+      activeInsetBox = { x: ix, y: margin.top + 10, w: iw, h: ih, corner: zCfg.corner };
+    } else if (cCfg && cCfg.series && cCfg.series.length > 0 && plotW >= 210 && plotH >= 140) {
+      const iw = Math.min(242, Math.max(150, Math.floor(plotW * 0.37)));
+      const ih = Math.min(148, Math.max(96, Math.floor(plotH * 0.44)));
+      const ix = cCfg.corner === 'top-left' ? margin.left + leftOffset : margin.left + plotW - iw - 10;
+      const iy = cCfg.corner === 'bottom-right' ? margin.top + plotH - ih - 10 : margin.top + 10;
+      activeInsetBox = { x: ix, y: iy, w: iw, h: ih, corner: cCfg.corner };
+    }
+
+    let bx = maxLeft;
+    if (legendPlacement === 'inside-top-left') {
+      bx = minLeft;
+      if (
+        activeInsetBox &&
+        bx < activeInsetBox.x + activeInsetBox.w + 8 &&
+        bx + boxW > activeInsetBox.x - 8 &&
+        by < activeInsetBox.y + activeInsetBox.h + 8
+      ) {
+        bx = Math.min(maxLeft, activeInsetBox.x + activeInsetBox.w + 12);
+      }
+    } else if (legendPlacement === 'inside-top-right') {
+      bx = maxLeft;
+      if (
+        activeInsetBox &&
+        bx < activeInsetBox.x + activeInsetBox.w + 8 &&
+        bx + boxW > activeInsetBox.x - 8 &&
+        by < activeInsetBox.y + activeInsetBox.h + 8
+      ) {
+        bx = Math.max(minLeft, activeInsetBox.x - boxW - 12);
+      }
+    } else {
+      const rawCandidates: number[] = [
+        maxLeft,
+        margin.left + plotW * 0.54 - boxW * 0.5,
+        margin.left + plotW * 0.38 - boxW * 0.5,
+        margin.left + plotW * 0.25 - boxW * 0.5,
+        minLeft,
+      ];
+      if (activeInsetBox && activeInsetBox.corner === 'top-right') {
+        rawCandidates.unshift(activeInsetBox.x - boxW - 14);
+      } else if (activeInsetBox && activeInsetBox.corner === 'top-left') {
+        rawCandidates.unshift(maxLeft);
+      }
+
+      const candidates = rawCandidates
+        .map((cx) => Math.max(minLeft, Math.min(maxLeft, cx)))
+        .filter((cx, i, arr) => arr.findIndex((o) => Math.abs(o - cx) < 6) === i);
+
+      const scoreCandidate = (cx: number, prefIdx: number): number => {
+        let penalty = prefIdx * 0.35;
+        if (activeInsetBox) {
+          const ix1 = activeInsetBox.x - 8;
+          const ix2 = activeInsetBox.x + activeInsetBox.w + 8;
+          const iy1 = activeInsetBox.y - 8;
+          const iy2 = activeInsetBox.y + activeInsetBox.h + 8;
+          if (cx < ix2 && cx + boxW > ix1 && by < iy2 && by + boxH > iy1) {
+            penalty += 10000;
+          }
+        }
+        for (const b of shadedBands) {
+          const bx1 = mapX(Math.min(b.min, b.max));
+          const bx2 = mapX(Math.max(b.min, b.max));
+          if (bx1 !== null && bx2 !== null) {
+            const l = Math.min(bx1, bx2) - 6;
+            const r = Math.max(bx1, bx2) + 6;
+            if (cx < r && cx + boxW > l) penalty += 180;
+          }
+        }
+        // Mildly prefer avoiding vertical guide lines so guide labels never crowd the legend
+        for (const gl of guideLines) {
+          if (gl.axis === 'x') {
+            const gx = mapX(gl.value);
+            if (gx >= cx - 6 && gx <= cx + boxW + 6) penalty += 60;
+          }
+        }
+        for (const s of series) {
+          const pts = s.points;
+          const step = Math.max(1, Math.floor(pts.length / 260));
+          for (let k = 0; k < pts.length; k += step) {
+            const px = mapX(pts[k].x);
+            if (px === null) continue;
+            if (px >= cx - 4 && px <= cx + boxW + 4) {
+              const py = mapY(pts[k].y);
+              if (py >= by - 12 && py <= by + boxH + 14) {
+                penalty += 25;
+              }
+            }
+          }
+        }
+        return penalty;
+      };
+
+      let bestScore = Infinity;
+      candidates.forEach((cx, idx) => {
+        const sc = scoreCandidate(cx, idx);
+        if (sc < bestScore) {
+          bestScore = sc;
+          bx = cx;
+        }
+      });
+    }
+
+    return {
+      items,
+      fontSize,
+      lineH,
+      boxW,
+      boxH,
+      bx,
+      by,
+      rect: { x: bx, y: by, width: boxW, height: boxH } as Rect2D,
+    };
+  }, [
+    legendPlacement,
+    exportLegendItems,
+    typo.scaleFactor,
+    shadedBands,
+    margin.top,
+    margin.left,
+    publicationStyle?.phaseSymbolKey,
+    publicationStyle?.zoomInset,
+    publicationStyle?.customInset,
+    panelLabelText,
+    panelLabelPlacement,
+    plotW,
+    plotH,
+    guideLines,
+    series,
+    mapX,
+    mapY,
+  ]);
+
+  // Unified obstacle list (inside legend, panel badge, active insets) respected by window badges, guides & labels
+  const plotObstacles = useMemo<Rect2D[]>(() => {
+    const list: Rect2D[] = [];
+    if (panelLabelText && panelLabelPlacement === 'inside') {
+      list.push({
+        x: margin.left + 6,
+        y: margin.top + 3,
+        width: Math.max(24, Math.ceil(panelLabelText.length * 8.5 * typo.scaleFactor) + 8),
+        height: Math.ceil(16 * typo.scaleFactor),
+      });
+    }
+    if (insideLegendLayout) {
+      list.push(insideLegendLayout.rect);
+    }
+    const leftOffset = panelLabelText && panelLabelPlacement === 'inside' ? 32 : 10;
+    const zCfg = publicationStyle?.zoomInset;
+    if (zCfg && zCfg.enabled && zCfg.maxX > zCfg.minX && plotW >= 180 && plotH >= 120) {
+      const iw = Math.min(224, Math.max(128, Math.floor(plotW * 0.34)));
+      const ih = Math.min(144, Math.max(88, Math.floor(plotH * 0.42)));
+      const ix = zCfg.corner === 'top-left' ? margin.left + leftOffset : margin.left + plotW - iw - 10;
+      list.push({ x: ix, y: margin.top + 10, width: iw, height: ih });
+    }
+    const cCfg = publicationStyle?.customInset;
+    if (cCfg && cCfg.series && cCfg.series.length > 0 && plotW >= 210 && plotH >= 140) {
+      const iw = Math.min(242, Math.max(150, Math.floor(plotW * 0.37)));
+      const ih = Math.min(148, Math.max(96, Math.floor(plotH * 0.44)));
+      const ix = cCfg.corner === 'top-left' ? margin.left + leftOffset : margin.left + plotW - iw - 10;
+      const iy = cCfg.corner === 'bottom-right' ? margin.top + plotH - ih - 10 : margin.top + 10;
+      list.push({ x: ix, y: iy, width: iw, height: ih });
+    }
+    if (publicationStyle?.phaseSymbolKey && publicationStyle.phaseSymbolKey.length > 0) {
+      list.push({
+        x: margin.left + 8,
+        y: margin.top + 4,
+        width: Math.min(plotW - 16, publicationStyle.phaseSymbolKey.length * 95),
+        height: 18,
+      });
+    }
+    return list;
+  }, [
+    panelLabelText,
+    panelLabelPlacement,
+    margin.left,
+    margin.top,
+    typo.scaleFactor,
+    insideLegendLayout,
+    publicationStyle?.zoomInset,
+    publicationStyle?.customInset,
+    publicationStyle?.phaseSymbolKey,
+    plotW,
+    plotH,
+  ]);
+
   // Precompute unified collision-free layout for shaded brackets, window badge, guides, annotations & sticks
   const annotationLayouts = useMemo(() => {
     const plotBounds = {
@@ -1979,16 +2318,18 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           plotLeft: plotBounds.left,
           plotRight: plotBounds.right,
           plotTop: plotBounds.top,
+          plotBottom: plotBounds.bottom,
           hasTopBracketBand:
             topBracketBands.length > 0 ||
             overlapsFullBand ||
             Boolean(publicationStyle?.customInset),
           guideXs: visibleGuideXs,
+          obstacles: plotObstacles,
         });
       }
     }
 
-    const occupiedInsidePlot: Rect2D[] = [...topBracketLayout.occupied];
+    const occupiedInsidePlot: Rect2D[] = [...topBracketLayout.occupied, ...plotObstacles];
     if (windowBadge && !windowBadge.anchoredAboveSpine) {
       occupiedInsidePlot.push(windowBadge.rect);
     }
@@ -2134,6 +2475,7 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     mapX,
     mapY,
     publicationStyle?.customInset,
+    plotObstacles,
   ]);
 
   // Unified active crosshair (either live hover or keyboard-stepped cursor)
@@ -2527,7 +2869,61 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     margin.top,
   ]);
 
+  // Precomputed stamped phase symbols (● ▲ ■ ◆ ★ ▼) with deterministic collision tracking
+  const placedPhaseStamps = useMemo(() => {
+    const raw = publicationStyle?.stampedPhaseSymbols;
+    if (!raw || raw.length === 0) return [];
+    const fontSize = 10.5 * typo.scaleFactor;
+    const placed: Array<{
+      id: string;
+      sx: number;
+      sy: number;
+      symbol: PhaseSymbol;
+      color: string;
+      rect: Rect2D;
+    }> = [];
+    const occupied: Rect2D[] = [
+      ...plotObstacles,
+      ...annotationLayouts.placedAnnotations.map((p) => p.rect),
+      ...Array.from(annotationLayouts.verticalGuideById.values()).map((g) => g.rect),
+    ];
+    if (annotationLayouts.windowBadge && !annotationLayouts.windowBadge.anchoredAboveSpine) {
+      occupied.push(annotationLayouts.windowBadge.rect);
+    }
+
+    for (const stamp of raw) {
+      const sx = mapXStrict(stamp.twoTheta);
+      if (sx === null || sx < margin.left + 6 || sx > margin.left + plotW - 6) continue;
+      let sy = Math.max(margin.top + 14, mapY(stamp.intensity) - 8 - stamp.stackIndex * 12);
+      const halfW = Math.max(6, fontSize * 0.62);
+      const symH = Math.max(11, fontSize * 1.15);
+      let rect: Rect2D = { x: sx - halfW, y: sy - symH + 2, width: halfW * 2, height: symH };
+      // If another symbol or obstacle overlaps at the same Y, stack cleanly upward
+      let guard = 0;
+      while (occupied.some((occ) => rectsOverlap(rect, occ, 2)) && sy - 12 >= margin.top + 12 && guard < 4) {
+        sy -= 12;
+        rect = { x: sx - halfW, y: sy - symH + 2, width: halfW * 2, height: symH };
+        guard++;
+      }
+      if (occupied.some((occ) => rectsOverlap(rect, occ, 1.5))) continue;
+      occupied.push(rect);
+      placed.push({ id: stamp.id, sx, sy, symbol: stamp.symbol, color: stamp.color, rect });
+    }
+    return placed;
+  }, [
+    publicationStyle?.stampedPhaseSymbols,
+    typo.scaleFactor,
+    plotObstacles,
+    annotationLayouts,
+    mapXStrict,
+    margin.left,
+    margin.top,
+    plotW,
+    mapY,
+  ]);
+
   // Vertical (hkl) peak labels rendered directly above experimental peaks in Bragg-tick mode
+  // Respects stamped phase symbols (≥10px clearance above highest symbol), legend, insets, point callouts, and peer labels
   const verticalPeakHklLabels = useMemo(() => {
     if (!hasStickSubBand || refTrackStyle !== 'bragg-ticks' || hklOrientation !== 'vertical') {
       return [];
@@ -2535,11 +2931,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     const primary = displaySeriesInfo.series.find((s) => s.type !== 'sticks' && s.points.length > 0);
     if (!primary) return [];
 
+    const fontSize = 9 * typo.scaleFactor;
     const candidates: Array<{
       id: string;
       x: number;
       sx: number;
-      sy: number;
+      baseY: number;
       label: string;
       color: string;
       intensity: number;
@@ -2560,12 +2957,11 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           }
         }
         if (!Number.isFinite(localMaxY)) continue;
-        const sy = Math.max(margin.top + 34, mapY(localMaxY) - 6);
         candidates.push({
           id: `vphkl-${stick.id}-${i}`,
           x: pt.x,
           sx,
-          sy,
+          baseY: mapY(localMaxY) - 8,
           label: lbl,
           color: stick.color,
           intensity: pt.y,
@@ -2574,17 +2970,88 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     }
 
     candidates.sort((a, b) => b.intensity - a.intensity);
-    const placed: typeof candidates = [];
+    const occupied: Rect2D[] = [
+      ...plotObstacles,
+      ...placedPhaseStamps.map((s) => s.rect),
+      ...annotationLayouts.placedAnnotations.map((p) => p.rect),
+      ...Array.from(annotationLayouts.verticalGuideById.values()).map((g) => g.rect),
+    ];
+    if (annotationLayouts.windowBadge && !annotationLayouts.windowBadge.anchoredAboveSpine) {
+      occupied.push(annotationLayouts.windowBadge.rect);
+    }
+    if (zoomInsetLayout) {
+      occupied.push({
+        x: zoomInsetLayout.insetX - 4,
+        y: zoomInsetLayout.insetY - 4,
+        width: zoomInsetLayout.insetW + 8,
+        height: zoomInsetLayout.insetH + 8,
+      });
+    }
+
+    const placed: Array<{
+      id: string;
+      x: number;
+      sx: number;
+      sy: number;
+      label: string;
+      color: string;
+      intensity: number;
+    }> = [];
+
     for (const c of candidates) {
-      // Avoid collision with Zoom Inset box
-      if (zoomInsetLayout) {
-        const inInsetX = c.sx >= zoomInsetLayout.insetX - 6 && c.sx <= zoomInsetLayout.insetX + zoomInsetLayout.insetW + 6;
-        const inInsetY = c.sy - 28 <= zoomInsetLayout.insetY + zoomInsetLayout.insetH + 4;
-        if (inInsetX && inInsetY) continue;
+      const estLen = Math.max(24, Math.ceil(c.label.length * fontSize * 0.65) + 4);
+      const halfThick = Math.max(6, fontSize * 0.65);
+
+      // Check if stamped phase symbols sit on this peak — start ≥10px above highest symbol
+      const nearStamps = placedPhaseStamps.filter((st) => Math.abs(st.sx - c.sx) <= 13);
+      const preferredSy =
+        nearStamps.length > 0
+          ? Math.min(...nearStamps.map((st) => st.rect.y)) - 10
+          : c.baseY;
+
+      // Candidate placements: directly above symbol/peak, or slight horizontal offset if top-clipped
+      const attempts: Array<{ sx: number; sy: number }> = [
+        { sx: c.sx, sy: preferredSy },
+      ];
+      if (preferredSy - estLen < margin.top + 4) {
+        const clampedTopSy = Math.min(margin.top + plotH - 8, margin.top + estLen + 6);
+        // Try flanking right/left of the peak/symbol so tall peaks near top spine still get 0-overlap labels
+        attempts.push({ sx: c.sx + 13, sy: clampedTopSy });
+        attempts.push({ sx: c.sx - 13, sy: clampedTopSy });
+        attempts.push({ sx: c.sx + 20, sy: clampedTopSy });
+        attempts.push({ sx: c.sx - 20, sy: clampedTopSy });
+      } else {
+        attempts.push({ sx: c.sx + 13, sy: preferredSy });
+        attempts.push({ sx: c.sx - 13, sy: preferredSy });
       }
-      // Horizontal collision filter (rotated vertical label is ~11px wide)
-      if (placed.some((p) => Math.abs(p.sx - c.sx) < 12.5)) continue;
-      placed.push(c);
+
+      for (const att of attempts) {
+        if (att.sx < margin.left + halfThick + 2 || att.sx > margin.left + plotW - halfThick - 2) {
+          continue;
+        }
+        if (att.sy - estLen < margin.top + 3 || att.sy > margin.top + plotH - 4) {
+          continue;
+        }
+        const rect: Rect2D = {
+          x: att.sx - halfThick,
+          y: att.sy - estLen,
+          width: halfThick * 2,
+          height: estLen,
+        };
+        if (!occupied.some((occ) => rectsOverlap(rect, occ, 2.5))) {
+          occupied.push(rect);
+          placed.push({
+            id: c.id,
+            x: c.x,
+            sx: att.sx,
+            sy: att.sy,
+            label: c.label,
+            color: c.color,
+            intensity: c.intensity,
+          });
+          break;
+        }
+      }
       if (placed.length >= 14) break;
     }
     return placed;
@@ -2598,7 +3065,12 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
     margin.left,
     margin.top,
     plotW,
+    plotH,
     mapY,
+    typo.scaleFactor,
+    plotObstacles,
+    placedPhaseStamps,
+    annotationLayouts,
     zoomInsetLayout,
   ]);
 
@@ -2615,34 +3087,36 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       }
       data-testid={testId}
     >
-      {/* Unified Plot Frame Toolbar */}
-      <PlotFrame
-        title={title}
-        subtitle={effectiveSubtitle}
-        frameless={frameless}
-        hasRangeSelect={Boolean(onRangeSelect)}
-        interactionMode={interactionMode}
-        onInteractionModeChange={setInteractionMode}
-        rangeSelectLabel={rangeSelectLabel}
-        showRangeControls={showRangeControls}
-        onToggleRangeControls={() => setShowRangeControls((v) => !v)}
-        isModifiedView={isModifiedView}
-        onResetView={() => {
-          setCustomX(null);
-          setCustomY(null);
-        }}
-        onZoomIn={() => handleZoomStep(0.78)}
-        onZoomOut={() => handleZoomStep(1.28)}
-        svgFilename={svgFilename}
-        getSvgString={buildStandaloneSvg}
-        csvExport={csvExport}
-        headerRight={headerRight}
-        toolbarBeforeExport={toolbarBeforeExport}
-        journalPreset={publicationStyle?.preset}
-      />
+      {/* Unified Plot Frame Toolbar (suppressed during headless off-screen journal export) */}
+      {!forcedExportSize && (
+        <PlotFrame
+          title={title}
+          subtitle={effectiveSubtitle}
+          frameless={frameless}
+          hasRangeSelect={Boolean(onRangeSelect)}
+          interactionMode={interactionMode}
+          onInteractionModeChange={setInteractionMode}
+          rangeSelectLabel={rangeSelectLabel}
+          showRangeControls={showRangeControls}
+          onToggleRangeControls={() => setShowRangeControls((v) => !v)}
+          isModifiedView={isModifiedView}
+          onResetView={() => {
+            setCustomX(null);
+            setCustomY(null);
+          }}
+          onZoomIn={() => handleZoomStep(0.78)}
+          onZoomOut={() => handleZoomStep(1.28)}
+          svgFilename={svgFilename}
+          getSvgString={buildStandaloneSvg}
+          csvExport={csvExport}
+          headerRight={headerRight}
+          toolbarBeforeExport={toolbarBeforeExport}
+          journalPreset={publicationStyle?.preset}
+        />
+      )}
 
       {/* Optional Axis Range Controls */}
-      {showRangeControls && (
+      {!forcedExportSize && showRangeControls && (
         <div className="mx-4 mt-1.5 mb-1 px-3 py-1.5 bg-[var(--bg-inspector)] border border-[var(--border-hairline)] rounded-[var(--radius-control)] flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs shrink-0">
           <div className="flex items-center gap-1.5">
             <label className="text-[var(--ink-secondary)] text-[11px] font-medium">X min</label>
@@ -2698,7 +3172,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
       )}
 
       {/* Minimal Inline Legend + Optional Clickable Per-Phase Visibility Toggles (hidden when legendPlacement !== 'top') */}
-      {legendPlacement === 'top' && (legendItems.length > 0 || legendToggleSeries.length > 0) && (
+      {!forcedExportSize &&
+        legendPlacement === 'top' &&
+        (legendItems.length > 0 || legendToggleSeries.length > 0) && (
         <div className="px-4 pt-1.5 pb-0.5 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] text-[var(--ink-secondary)] shrink-0">
           {legendItems.map((item) => (
             <div key={item.id} className="inline-flex items-center gap-1.5">
@@ -2757,17 +3233,34 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               onClick={tog.onToggle}
               aria-pressed={tog.visible}
               data-testid={`legend-toggle-${tog.id}`}
-              title={tog.visible ? `Hide ${tog.label} reference sticks` : `Show ${tog.label} reference sticks`}
+              title={
+                tog.title ??
+                (tog.visible
+                  ? `Hide ${tog.label} reference sticks`
+                  : `Show ${tog.label} reference sticks`)
+              }
               className={`min-h-[24px] inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-[3px] border text-[11px] transition-colors ${
                 tog.visible
                   ? 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:border-[var(--border-control)]'
-                  : 'border-transparent bg-transparent text-[var(--ink-muted)] opacity-55 line-through hover:opacity-80'
+                  : 'border-dashed border-[var(--border-hairline)] bg-transparent text-[var(--ink-muted)] line-through hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              <span
-                className="inline-block w-1.5 h-2.5 border-l-2 shrink-0"
-                style={{ borderColor: tog.color, opacity: tog.visible ? 1 : 0.45 }}
-              />
+              {tog.swatchType === 'line' ? (
+                <span
+                  className="inline-block w-3.5 h-0 shrink-0"
+                  style={{
+                    borderTop: `${tog.strokeWidth ?? 2}px ${tog.dashed ? 'dashed' : 'solid'} ${
+                      tog.color
+                    }`,
+                    opacity: tog.visible ? 1 : 0.45,
+                  }}
+                />
+              ) : (
+                <span
+                  className="inline-block w-1.5 h-2.5 border-l-2 shrink-0"
+                  style={{ borderColor: tog.color, opacity: tog.visible ? 1 : 0.45 }}
+                />
+              )}
               <span className="font-medium truncate max-w-[180px]">{tog.label}</span>
             </button>
           ))}
@@ -2776,7 +3269,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             {onRangeSelect
               ? interactionMode === 'select'
                 ? 'Drag horizontally to set window · Esc to pan'
-                : 'Drag edges · Scroll zoom · ←/→ step (Shift: peaks)'
+                : highlightRange
+                ? 'Drag edges · Scroll zoom · ←/→ step (Shift: peaks)'
+                : 'Scroll zoom · ←/→ step (Shift: peaks)'
               : 'Scroll zoom · Drag pan · ←/→ step (Shift: peaks)'}
           </span>
         </div>
@@ -3402,31 +3897,26 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
             )}
 
             {/* Multi-phase geometric symbol stamps above detected experimental peaks (●, ▲, ■, ◆, ★, ▼) */}
-            {publicationStyle?.stampedPhaseSymbols && publicationStyle.stampedPhaseSymbols.length > 0 && (
+            {placedPhaseStamps.length > 0 && (
               <g data-testid="phase-symbol-stamps">
-                {publicationStyle.stampedPhaseSymbols.map((stamp) => {
-                  const sx = mapXStrict(stamp.twoTheta);
-                  if (sx === null || sx < margin.left + 4 || sx > margin.left + plotW - 4) return null;
-                  const sy = Math.max(margin.top + 12, mapY(stamp.intensity) - 10 - stamp.stackIndex * 11.5);
-                  return (
-                    <text
-                      key={stamp.id}
-                      data-plot-annotation="true"
-                      x={sx}
-                      y={sy}
-                      textAnchor="middle"
-                      fontSize={10.5 * typo.scaleFactor}
-                      fontWeight={700}
-                      fill={stamp.color}
-                      stroke="#FFFFFF"
-                      strokeWidth={2.5}
-                      strokeLinejoin="round"
-                      style={{ paintOrder: 'stroke' }}
-                    >
-                      {stamp.symbol}
-                    </text>
-                  );
-                })}
+                {placedPhaseStamps.map((stamp) => (
+                  <text
+                    key={stamp.id}
+                    data-plot-annotation="true"
+                    x={stamp.sx}
+                    y={stamp.sy}
+                    textAnchor="middle"
+                    fontSize={10.5 * typo.scaleFactor}
+                    fontWeight={700}
+                    fill={stamp.color}
+                    stroke="#FFFFFF"
+                    strokeWidth={2.5}
+                    strokeLinejoin="round"
+                    style={{ paintOrder: 'stroke' }}
+                  >
+                    {stamp.symbol}
+                  </text>
+                ))}
               </g>
             )}
 
@@ -3801,63 +4291,93 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           )}
 
           {/* Dedicated Lower Residual Sub-Axis (e.g. Raman I_obs − I_fit) */}
-          {hasResidualSubBand && residualSeries && (
-            <g data-testid="residual-subaxis">
-              {/* Horizontal 1px spine separating main plot from residual track */}
-              <line
-                x1={margin.left}
-                y1={residualTop}
-                x2={margin.left + plotW}
-                y2={residualTop}
-                stroke="#141413"
-                strokeWidth={1}
-              />
-              {/* Faint dashed 0 baseline */}
-              <line
-                x1={margin.left}
-                y1={mapResidualY(0)}
-                x2={margin.left + plotW}
-                y2={mapResidualY(0)}
-                stroke="#A1A19A"
-                strokeWidth={0.9}
-                strokeDasharray="3 3"
-              />
-              {/* Symmetric Y ticks (+max, 0, -max) */}
-              {[residualDomain.maxAbs, 0, -residualDomain.maxAbs].map((val, idx) => {
-                const ty = mapResidualY(val);
-                return (
-                  <g key={`resid-tick-${idx}`}>
-                    <line
-                      x1={margin.left}
-                      y1={ty}
-                      x2={margin.left + 4}
-                      y2={ty}
-                      stroke="#141413"
-                      strokeWidth={0.9}
-                    />
-                    <line
-                      x1={margin.left + plotW}
-                      y1={ty}
-                      x2={margin.left + plotW - 4}
-                      y2={ty}
-                      stroke="#141413"
-                      strokeWidth={0.9}
-                    />
-                    <text
-                      x={margin.left - 8}
-                      y={ty + 3}
-                      textAnchor="end"
-                      className="tick-label"
-                      data-font="mono"
-                      fontSize={9}
-                      fontFamily="IBM Plex Mono, ui-monospace, monospace"
-                      fill="#575753"
-                    >
-                      {val === 0 ? '0' : `${val > 0 ? '+' : ''}${formatTickValue(val)}`}
-                    </text>
-                  </g>
-                );
-              })}
+          {hasResidualSubBand && residualSeries && (() => {
+            const visibleMainTickYs = !hideYNums
+              ? yTicks
+                  .map((t) => mapY(t))
+                  .filter((py) => py >= margin.top - 0.5 && py <= margin.top + plotH + 0.5)
+              : [];
+            const lowestMainTickY =
+              visibleMainTickYs.length > 0 ? Math.max(...visibleMainTickYs) : -Infinity;
+            return (
+              <g data-testid="residual-subaxis">
+                {/* Crisp white 10px gutter separating main plot box from residual sub-axis */}
+                {residualGap > 0 && (
+                  <rect
+                    x={margin.left - effectiveFrameStroke}
+                    y={margin.top + plotH}
+                    width={plotW + effectiveFrameStroke * 2}
+                    height={residualGap}
+                    fill="#FFFFFF"
+                  />
+                )}
+                {/* Bottom spine on main plot above the residual gap */}
+                <line
+                  x1={margin.left}
+                  y1={margin.top + plotH}
+                  x2={margin.left + plotW}
+                  y2={margin.top + plotH}
+                  stroke="#141413"
+                  strokeWidth={effectiveFrameStroke}
+                />
+                {/* Horizontal top spine on residual track */}
+                <line
+                  x1={margin.left}
+                  y1={residualTop}
+                  x2={margin.left + plotW}
+                  y2={residualTop}
+                  stroke="#141413"
+                  strokeWidth={effectiveFrameStroke}
+                />
+                {/* Faint dashed 0 baseline */}
+                <line
+                  x1={margin.left}
+                  y1={mapResidualY(0)}
+                  x2={margin.left + plotW}
+                  y2={mapResidualY(0)}
+                  stroke="#A1A19A"
+                  strokeWidth={0.9}
+                  strokeDasharray="3 3"
+                />
+                {/* Symmetric Y ticks (+max, 0, -max) with collision suppression near main 0 tick */}
+                {[residualDomain.maxAbs, 0, -residualDomain.maxAbs].map((val, idx) => {
+                  const ty = mapResidualY(val);
+                  const suppressLabel = val > 0 && Math.abs(ty - lowestMainTickY) < 16;
+                  return (
+                    <g key={`resid-tick-${idx}`}>
+                      <line
+                        x1={margin.left}
+                        y1={ty}
+                        x2={margin.left + 4}
+                        y2={ty}
+                        stroke="#141413"
+                        strokeWidth={0.9}
+                      />
+                      <line
+                        x1={margin.left + plotW}
+                        y1={ty}
+                        x2={margin.left + plotW - 4}
+                        y2={ty}
+                        stroke="#141413"
+                        strokeWidth={0.9}
+                      />
+                      {!suppressLabel && (
+                        <text
+                          x={margin.left - 8}
+                          y={ty + 3}
+                          textAnchor="end"
+                          className="tick-label"
+                          data-font="mono"
+                          fontSize={9}
+                          fontFamily="IBM Plex Mono, ui-monospace, monospace"
+                          fill="#575753"
+                        >
+                          {val === 0 ? '0' : `${val > 0 ? '+' : ''}${formatTickValue(val)}`}
+                        </text>
+                      )}
+                    </g>
+                  );
+                })}
               {/* Sub-axis title */}
               <text
                 x={16}
@@ -3871,19 +4391,20 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
               >
                 {residualSeries.label ?? 'Resid.'}
               </text>
-              {/* Clipped residual trace */}
-              <g clipPath={`url(#${clipId}-residual)`}>
-                <path
-                  d={residualPath}
-                  fill="none"
-                  stroke={residualSeries.color ?? '#575753'}
-                  strokeWidth={1.15}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                />
+                {/* Clipped residual trace */}
+                <g clipPath={`url(#${clipId}-residual)`}>
+                  <path
+                    d={residualPath}
+                    fill="none"
+                    stroke={residualSeries.color ?? '#575753'}
+                    strokeWidth={1.15}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                </g>
               </g>
-            </g>
-          )}
+            );
+          })()}
 
           {/* Dedicated Lower Reference Stick / Bragg Tick Sub-Band */}
           {hasStickSubBand && (
@@ -4108,19 +4629,31 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
 
           {/* Scientific Axis Frame: 4-Sided Closed Box or Open L-Axis */}
           {axisBox === 'closed-box' ? (
-            <rect
-              data-testid="plot-frame-box"
-              x={margin.left}
-              y={margin.top}
-              width={plotW}
-              height={totalPlotH}
-              fill="none"
-              stroke="#141413"
-              strokeWidth={effectiveFrameStroke}
-            />
+            hasResidualSubBand && residualGap > 0 ? (
+              <g data-testid="plot-frame-box" fill="none" stroke="#141413" strokeWidth={effectiveFrameStroke}>
+                <rect x={margin.left} y={margin.top} width={plotW} height={plotH} />
+                <rect x={margin.left} y={residualTop} width={plotW} height={stickBottom - residualTop} />
+              </g>
+            ) : (
+              <rect
+                data-testid="plot-frame-box"
+                x={margin.left}
+                y={margin.top}
+                width={plotW}
+                height={totalPlotH}
+                fill="none"
+                stroke="#141413"
+                strokeWidth={effectiveFrameStroke}
+              />
+            )
           ) : (
             <g data-testid="plot-frame-l-axis" stroke="#141413" strokeWidth={effectiveFrameStroke} strokeLinecap="square">
-              <line x1={margin.left} y1={margin.top} x2={margin.left} y2={stickBottom} />
+              <line x1={margin.left} y1={margin.top} x2={margin.left} y2={margin.top + plotH} />
+              {hasResidualSubBand && residualGap > 0 ? (
+                <line x1={margin.left} y1={residualTop} x2={margin.left} y2={stickBottom} />
+              ) : (
+                <line x1={margin.left} y1={margin.top + plotH} x2={margin.left} y2={stickBottom} />
+              )}
               <line x1={margin.left} y1={stickBottom} x2={margin.left + plotW} y2={stickBottom} />
             </g>
           )}
@@ -4251,134 +4784,9 @@ export const ScientificPlot: React.FC<ScientificPlotProps> = ({
           })()}
 
           {/* Inside-Plot Archival Legend Box (inside-box | inside-top-right | inside-top-left) */}
-          {(legendPlacement === 'inside-box' ||
-            legendPlacement === 'inside-top-right' ||
-            legendPlacement === 'inside-top-left') &&
-            exportLegendItems.length > 0 &&
+          {insideLegendLayout &&
             (() => {
-              const items = exportLegendItems.slice(0, 6);
-              const fontSize = 9 * typo.scaleFactor;
-              const lineH = Math.max(13, Math.round(13.5 * typo.scaleFactor));
-              const maxChars = Math.max(...items.map((it) => Math.min(26, it.label.length)));
-              const boxW = Math.min(210, Math.max(94, Math.ceil(maxChars * fontSize * 0.56) + 32));
-              const boxH = items.length * lineH + 10;
-              const hasTopBrackets = shadedBands.some((b) => b.style === 'top-bracket');
-              const by =
-                margin.top +
-                (publicationStyle?.phaseSymbolKey?.length
-                  ? 26
-                  : hasTopBrackets
-                  ? 22
-                  : 10);
-
-              const minLeft =
-                margin.left + (panelLabelText && panelLabelPlacement === 'inside' ? 34 : 10);
-              const maxLeft = Math.max(minLeft, margin.left + plotW - boxW - 10);
-
-              const activeInsetBox = zoomInsetLayout
-                ? {
-                    x: zoomInsetLayout.insetX,
-                    y: zoomInsetLayout.insetY,
-                    w: zoomInsetLayout.insetW,
-                    h: zoomInsetLayout.insetH,
-                    corner: zoomInsetLayout.cfg.corner,
-                  }
-                : customInsetLayout
-                ? {
-                    x: customInsetLayout.insetX,
-                    y: customInsetLayout.insetY,
-                    w: customInsetLayout.insetW,
-                    h: customInsetLayout.insetH,
-                    corner: customInsetLayout.cfg.corner,
-                  }
-                : null;
-
-              let bx = maxLeft;
-              if (legendPlacement === 'inside-top-left') {
-                bx = minLeft;
-                if (
-                  activeInsetBox &&
-                  bx < activeInsetBox.x + activeInsetBox.w + 8 &&
-                  bx + boxW > activeInsetBox.x - 8 &&
-                  by < activeInsetBox.y + activeInsetBox.h + 8
-                ) {
-                  bx = Math.min(maxLeft, activeInsetBox.x + activeInsetBox.w + 12);
-                }
-              } else if (legendPlacement === 'inside-top-right') {
-                bx = maxLeft;
-                if (
-                  activeInsetBox &&
-                  bx < activeInsetBox.x + activeInsetBox.w + 8 &&
-                  bx + boxW > activeInsetBox.x - 8 &&
-                  by < activeInsetBox.y + activeInsetBox.h + 8
-                ) {
-                  bx = Math.max(minLeft, activeInsetBox.x - boxW - 12);
-                }
-              } else {
-                const rawCandidates: number[] = [
-                  maxLeft,
-                  margin.left + plotW * 0.54 - boxW * 0.5,
-                  margin.left + plotW * 0.38 - boxW * 0.5,
-                  margin.left + plotW * 0.25 - boxW * 0.5,
-                  minLeft,
-                ];
-                if (activeInsetBox && activeInsetBox.corner === 'top-right') {
-                  rawCandidates.unshift(activeInsetBox.x - boxW - 14);
-                } else if (activeInsetBox && activeInsetBox.corner === 'top-left') {
-                  rawCandidates.unshift(maxLeft);
-                }
-
-                const candidates = rawCandidates
-                  .map((cx) => Math.max(minLeft, Math.min(maxLeft, cx)))
-                  .filter((cx, i, arr) => arr.findIndex((o) => Math.abs(o - cx) < 6) === i);
-
-                const scoreCandidate = (cx: number, prefIdx: number): number => {
-                  let penalty = prefIdx * 0.35;
-                  if (activeInsetBox) {
-                    const ix1 = activeInsetBox.x - 8;
-                    const ix2 = activeInsetBox.x + activeInsetBox.w + 8;
-                    const iy1 = activeInsetBox.y - 8;
-                    const iy2 = activeInsetBox.y + activeInsetBox.h + 8;
-                    if (cx < ix2 && cx + boxW > ix1 && by < iy2 && by + boxH > iy1) {
-                      penalty += 10000;
-                    }
-                  }
-                  for (const b of shadedBands) {
-                    const bx1 = mapX(Math.min(b.min, b.max));
-                    const bx2 = mapX(Math.max(b.min, b.max));
-                    if (bx1 !== null && bx2 !== null) {
-                      const l = Math.min(bx1, bx2) - 6;
-                      const r = Math.max(bx1, bx2) + 6;
-                      if (cx < r && cx + boxW > l) penalty += 180;
-                    }
-                  }
-                  for (const s of series) {
-                    const pts = s.points;
-                    const step = Math.max(1, Math.floor(pts.length / 260));
-                    for (let k = 0; k < pts.length; k += step) {
-                      const px = mapX(pts[k].x);
-                      if (px === null) continue;
-                      if (px >= cx - 4 && px <= cx + boxW + 4) {
-                        const py = mapY(pts[k].y);
-                        if (py >= by - 12 && py <= by + boxH + 14) {
-                          penalty += 25;
-                        }
-                      }
-                    }
-                  }
-                  return penalty;
-                };
-
-                let bestScore = Infinity;
-                candidates.forEach((cx, idx) => {
-                  const sc = scoreCandidate(cx, idx);
-                  if (sc < bestScore) {
-                    bestScore = sc;
-                    bx = cx;
-                  }
-                });
-              }
-
+              const { items, fontSize, lineH, boxW, boxH, bx, by } = insideLegendLayout;
               return (
                 <g data-testid="inside-plot-legend">
                   <rect
